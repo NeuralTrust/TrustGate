@@ -440,8 +440,18 @@ func writeAppError(c *fiber.Ctx, id json.RawMessage, err error) error {
 		notServing    *appmcp.ServerNotServingError
 		invalidParams *InvalidParamsError
 		clientReject  *appmcp.OAuthClientRejectedError
+		refused       *appmcp.UpstreamStatusError
 	)
 	switch {
+	case errors.As(err, &refused):
+		// The upstream answered the call with an HTTP error status. The text
+		// names the server and the status; the transport's error goes to the
+		// log. Before the RPCError case: for 429 and 5xx this wraps the SDK's
+		// "rejected by transport", which says nothing.
+		middleware.SetOpsOutcome(c, o11y.OutcomeServerError)
+		slog.Default().Warn("mcp handler: upstream answered the call with an HTTP error",
+			"method", c.Method(), "path", c.Path(), "upstream_status", refused.Status, "error", err)
+		return writeRPCError(c, id, codeInternalError, refused.Error())
 	case errors.As(err, &rpcErr):
 		switch {
 		case appmcp.IsPolicyBlockedCode(rpcErr.Code):
