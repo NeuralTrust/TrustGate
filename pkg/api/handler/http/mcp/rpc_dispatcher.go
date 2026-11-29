@@ -133,8 +133,11 @@ func (g *RPCGateway) finishSpan(span *trace.Span, err error) {
 		rpcErr       *appmcp.RPCError
 		consentErr   *appmcp.ConsentRequiredError
 		notPermitted *appmcp.ToolNotPermittedError
+		refused      *appmcp.UpstreamStatusError
 	)
 	switch {
+	case errors.As(err, &refused):
+		span.SetMCPStatus(refused.Status, codeInternalError)
 	case errors.As(err, &rpcErr):
 		span.SetMCPStatus(rpcErr.ResolvedHTTPStatus(), int(rpcErr.Code))
 	case errors.As(err, &consentErr):
