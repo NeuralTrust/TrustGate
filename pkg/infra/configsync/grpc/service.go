@@ -150,8 +150,8 @@ func (s *Service) Sync(stream snapshotpb.ConfigSync_SyncServer) error {
 	if s.revoked(identity) {
 		return errInvalidToken
 	}
-	counted := s.legacyTokens.streamOpened(ctx, identity, instanceID)
-	defer s.legacyTokens.streamClosed(ctx, identity, counted)
+	s.legacyTokens.streamOpened(ctx, identity, instanceID)
+	defer s.legacyTokens.streamClosed(identity)
 
 	if n, ok := s.currentNotice(scope, layered); ok && n.version != hello.GetLastAppliedVersion() {
 		if !conn.acceptsSecretRefs {

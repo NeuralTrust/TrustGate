@@ -197,9 +197,9 @@ func TestLegacyTokenLog_LoggerPanicNeverFailsTheCall(t *testing.T) {
 	if got := acceptUnary(t, interceptor, bearer); got != want {
 		t.Fatalf("identity = %+v, want %+v", got, want)
 	}
-	counted := interceptor.legacyTokens.streamOpened(context.Background(), want, "dp-1")
+	interceptor.legacyTokens.streamOpened(context.Background(), want, "dp-1")
 	interceptor.legacyTokens.streamAlive(context.Background(), want, "dp-1")
-	interceptor.legacyTokens.streamClosed(context.Background(), want, counted)
+	interceptor.legacyTokens.streamClosed(want)
 }
 
 func TestLegacyTokenLog_NormalTokensCostNothing(t *testing.T) {
@@ -213,9 +213,9 @@ func TestLegacyTokenLog_NormalTokensCostNothing(t *testing.T) {
 	} {
 		allocs := testing.AllocsPerRun(100, func() {
 			log.accepted(ctx, id, true)
-			counted := log.streamOpened(ctx, id, "dp-1")
+			log.streamOpened(ctx, id, "dp-1")
 			log.streamAlive(ctx, id, "dp-1")
-			log.streamClosed(ctx, id, counted)
+			log.streamClosed(id)
 		})
 		if allocs != 0 {
 			t.Fatalf("reporting %+v allocated %v times, want 0", id, allocs)
@@ -259,26 +259,6 @@ func TestLegacyTokenLog_BoundsTheHelloInstanceID(t *testing.T) {
 	}
 	if id, _ := records[0]["instance_id"].(string); len(id) != legacyTokenLogMaxAttr {
 		t.Fatalf("instance_id = %d bytes, want %d", len(id), legacyTokenLogMaxAttr)
-	}
-}
-
-func TestLegacyTokenLog_UncountedStreamIsNotTakenBack(t *testing.T) {
-	t.Parallel()
-	log, _ := newTestLegacyTokenLog(io.Discard)
-	reader := sdkmetric.NewManualReader()
-	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
-	log.meters = provider
-	id := previousKeyIdentity("gw-1")
-
-	counted := log.streamOpened(context.Background(), id, "dp-1")
-	log.streamClosed(context.Background(), id, false)
-	if got := legacyStreamGauge(t, reader)[eventTokenPreviousKey]; !counted || got != 1 {
-		t.Fatalf("gauge = %d after an uncounted close, want 1 (opened counted = %v)", got, counted)
-	}
-	log.streamClosed(context.Background(), id, counted)
-	if got := legacyStreamGauge(t, reader)[eventTokenPreviousKey]; got != 0 {
-		t.Fatalf("gauge = %d, want 0", got)
 	}
 }
 
@@ -418,7 +398,41 @@ func TestLegacyTokenLog_ConcurrentReports(t *testing.T) {
 	}
 }
 
-func legacyStreamGauge(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
+func newMeteredLegacyTokenLog(t *testing.T, w io.Writer) (*legacyTokenLog, *sdkmetric.ManualReader) {
+	t.Helper()
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	return newLegacyTokenLogWithMeters(slog.New(slog.NewJSONHandler(w, nil)), provider), reader
+}
+
+func TestLegacyTokenLog_ExportsZeroFromBoot(t *testing.T) {
+	t.Parallel()
+	_, reader := newMeteredLegacyTokenLog(t, io.Discard)
+	for _, name := range []string{legacyTokenAcceptsMetric, legacyTokenStreamsMetric} {
+		got := legacyMetric(t, reader, name)
+		for _, event := range []string{eventTokenPreviousKey, eventTokenWithoutInstanceID} {
+			if v, ok := got[event]; !ok || v != 0 {
+				t.Fatalf("%s{event=%s} = %d (present %v), want an exported 0 before any traffic", name, event, v, ok)
+			}
+		}
+	}
+}
+
+func TestLegacyTokenLog_CountsAcceptsPerEvent(t *testing.T) {
+	t.Parallel()
+	log, reader := newMeteredLegacyTokenLog(t, io.Discard)
+	log.accepted(context.Background(), configsyncrevocation.Identity{Scope: "gw-1", Signed: true, PreviousKey: true}, true)
+	log.accepted(context.Background(), previousKeyIdentity("gw-2"), true)
+	log.accepted(context.Background(), configsyncrevocation.Identity{Scope: "gw-3", Signed: true, InstanceScoped: true}, true)
+
+	got := legacyMetric(t, reader, legacyTokenAcceptsMetric)
+	if got[eventTokenPreviousKey] != 2 || got[eventTokenWithoutInstanceID] != 1 {
+		t.Fatalf("accepts = %v, want 2 previous key and 1 without instance_id", got)
+	}
+}
+
+func legacyMetric(t *testing.T, reader *sdkmetric.ManualReader, name string) map[string]int64 {
 	t.Helper()
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(context.Background(), &rm); err != nil {
@@ -428,7 +442,7 @@ func legacyStreamGauge(t *testing.T, reader *sdkmetric.ManualReader) map[string]
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
 			sum, ok := m.Data.(metricdata.Sum[int64])
-			if !ok || m.Name != legacyTokenStreamsMetric {
+			if !ok || m.Name != name {
 				continue
 			}
 			for _, dp := range sum.DataPoints {
@@ -447,7 +461,7 @@ func TestLegacyTokenLog_SyncStreamKeepsReportingUntilItCloses(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
-	interceptor.legacyTokens.meters = provider
+	interceptor.legacyTokens = newLegacyTokenLogWithMeters(slog.New(slog.NewJSONHandler(buf, nil)), provider)
 	var clock sync.Mutex
 	now := time.Unix(1_800_000_000, 0)
 	interceptor.legacyTokens.now = func() time.Time {
@@ -464,7 +478,7 @@ func TestLegacyTokenLog_SyncStreamKeepsReportingUntilItCloses(t *testing.T) {
 	t.Cleanup(gsrv.Stop)
 
 	stream := openSync(t, lis, mint(t, testSecret, jwt.SigningMethodHS256, instanceClaims("gw-1", "jti-1", 100)))
-	waitFor(t, func() bool { return legacyStreamGauge(t, reader)[eventTokenPreviousKey] == 1 })
+	waitFor(t, func() bool { return legacyMetric(t, reader, legacyTokenStreamsMetric)[eventTokenPreviousKey] == 1 })
 
 	clock.Lock()
 	now = now.Add(legacyTokenLogInterval)
@@ -483,7 +497,7 @@ func TestLegacyTokenLog_SyncStreamKeepsReportingUntilItCloses(t *testing.T) {
 	if err := stream.CloseSend(); err != nil {
 		t.Fatalf("close send: %v", err)
 	}
-	waitFor(t, func() bool { return legacyStreamGauge(t, reader)[eventTokenPreviousKey] == 0 })
+	waitFor(t, func() bool { return legacyMetric(t, reader, legacyTokenStreamsMetric)[eventTokenPreviousKey] == 0 })
 }
 
 func waitFor(t *testing.T, cond func() bool) {

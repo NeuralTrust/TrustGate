@@ -44,17 +44,26 @@ const (
 	legacyTokenLogMaxAttr  = 128
 )
 
-var (
-	legacyTokenPreviousKeyAttrs = metric.WithAttributeSet(attribute.NewSet(attribute.String("event", eventTokenPreviousKey)))
-	legacyTokenUnscopedAttrs    = metric.WithAttributeSet(attribute.NewSet(attribute.String("event", eventTokenWithoutInstanceID)))
+const (
+	legacyEventPreviousKey = iota
+	legacyEventUnscoped
+	legacyEventCount
 )
+
+var legacyEventAttrs = [legacyEventCount]metric.ObserveOption{
+	legacyEventPreviousKey: metric.WithAttributeSet(attribute.NewSet(attribute.String("event", eventTokenPreviousKey))),
+	legacyEventUnscoped:    metric.WithAttributeSet(attribute.NewSet(attribute.String("event", eventTokenWithoutInstanceID))),
+}
 
 // legacyTokenLog reports accepted tokens that block finishing a signing-key
 // rotation: ones only the previous secret verifies, and signed ones without
 // instance_id, which revocation cannot address. No single signal proves the
 // previous secret unused: legacy_token_accepts sees every RPC but a Sync
 // stream only when it opens, and legacy_token_streams sees open Sync streams
-// only. Logs are a deduplicated, capped sample.
+// only. Both are observed from atomic counts, so every replica exports both
+// events from boot, at zero while idle, and an absent series means metrics
+// are off rather than no legacy tokens. Logs are a deduplicated, capped
+// sample.
 type legacyTokenLog struct {
 	logger *slog.Logger
 	now    func() time.Time
@@ -63,11 +72,9 @@ type legacyTokenLog struct {
 	base         time.Time
 	pendingUntil atomic.Int64
 
-	meters      metric.MeterProvider
-	metricsOnce sync.Once
-	accepts     metric.Int64Counter
-	streams     metric.Int64UpDownCounter
-	panics      metric.Int64Counter
+	accepts [legacyEventCount]atomic.Int64
+	streams [legacyEventCount]atomic.Int64
+	panics  atomic.Int64
 
 	mu         sync.Mutex
 	window     time.Time
@@ -76,7 +83,50 @@ type legacyTokenLog struct {
 }
 
 func newLegacyTokenLog(logger *slog.Logger) *legacyTokenLog {
-	return &legacyTokenLog{logger: logger, now: time.Now, base: time.Now(), seen: make(map[[sha256.Size]byte]struct{})}
+	return newLegacyTokenLogWithMeters(logger, otel.GetMeterProvider())
+}
+
+func newLegacyTokenLogWithMeters(logger *slog.Logger, meters metric.MeterProvider) *legacyTokenLog {
+	l := &legacyTokenLog{logger: logger, now: time.Now, base: time.Now(), seen: make(map[[sha256.Size]byte]struct{})}
+	l.registerMetrics(meters)
+	return l
+}
+
+func (l *legacyTokenLog) registerMetrics(meters metric.MeterProvider) {
+	meter := meters.Meter("trustgate/configsync")
+	accepts, err := meter.Int64ObservableCounter(legacyTokenAcceptsMetric,
+		metric.WithDescription("Config-sync RPCs accepted with the previous signing secret or without instance_id"))
+	if err != nil {
+		l.metricError(legacyTokenAcceptsMetric, err)
+		return
+	}
+	streams, err := meter.Int64ObservableUpDownCounter(legacyTokenStreamsMetric,
+		metric.WithDescription("Open config-sync Sync streams authenticated with the previous signing secret or without instance_id"))
+	if err != nil {
+		l.metricError(legacyTokenStreamsMetric, err)
+		return
+	}
+	panics, err := meter.Int64ObservableCounter(legacyTokenPanicsMetric,
+		metric.WithDescription("Panics swallowed while reporting legacy config-sync tokens"))
+	if err != nil {
+		l.metricError(legacyTokenPanicsMetric, err)
+		return
+	}
+	_, err = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		for event, attrs := range legacyEventAttrs {
+			o.ObserveInt64(accepts, l.accepts[event].Load(), attrs)
+			o.ObserveInt64(streams, l.streams[event].Load(), attrs)
+		}
+		o.ObserveInt64(panics, l.panics.Load())
+		return nil
+	}, accepts, streams, panics)
+	if err != nil {
+		l.metricError("trustgate.configsync.legacy_token callback", err)
+	}
+}
+
+func (l *legacyTokenLog) metricError(name string, err error) {
+	l.logger.Warn("failed to create config-sync metric", slog.String("metric", name), slog.String("error", err.Error()))
 }
 
 func isLegacyToken(id configsyncrevocation.Identity) bool {
@@ -93,26 +143,20 @@ func (l *legacyTokenLog) accepted(ctx context.Context, id configsyncrevocation.I
 		l.flushIfPending(ctx)
 		return
 	}
-	defer l.recoverReport(ctx)
-	l.initMetrics()
-	l.addAccepts(ctx, id)
+	l.add(&l.accepts, id, 1)
+	defer l.recoverReport()
 	if warn {
 		l.warnAll(ctx, id, "")
 	}
 }
 
-// streamOpened reports whether the stream was counted; only then does
-// streamClosed take it back, so a recovered panic cannot unbalance the gauge.
-func (l *legacyTokenLog) streamOpened(ctx context.Context, id configsyncrevocation.Identity, instanceID string) (counted bool) {
+func (l *legacyTokenLog) streamOpened(ctx context.Context, id configsyncrevocation.Identity, instanceID string) {
 	if l == nil || !isLegacyToken(id) {
-		return false
+		return
 	}
-	defer l.recoverReport(ctx)
-	l.initMetrics()
-	l.addStreams(ctx, id, 1)
-	counted = true
+	l.add(&l.streams, id, 1)
+	defer l.recoverReport()
 	l.warnAll(ctx, id, boundInstanceID(instanceID))
-	return counted
 }
 
 func (l *legacyTokenLog) streamAlive(ctx context.Context, id configsyncrevocation.Identity, instanceID string) {
@@ -126,17 +170,15 @@ func (l *legacyTokenLog) streamAlive(ctx context.Context, id configsyncrevocatio
 	if ctx.Err() != nil {
 		return
 	}
-	defer l.recoverReport(ctx)
+	defer l.recoverReport()
 	l.warnAll(ctx, id, boundInstanceID(instanceID))
 }
 
-func (l *legacyTokenLog) streamClosed(ctx context.Context, id configsyncrevocation.Identity, counted bool) {
-	if l == nil || !counted {
+func (l *legacyTokenLog) streamClosed(id configsyncrevocation.Identity) {
+	if l == nil || !isLegacyToken(id) {
 		return
 	}
-	ctx = context.WithoutCancel(ctx)
-	defer l.recoverReport(ctx)
-	l.addStreams(ctx, id, -1)
+	l.add(&l.streams, id, -1)
 }
 
 // boundInstanceID caps the client-chosen Hello instance_id before it is
@@ -148,58 +190,12 @@ func boundInstanceID(instanceID string) string {
 	return truncateUTF8(instanceID, legacyTokenLogMaxAttr)
 }
 
-func (l *legacyTokenLog) initMetrics() {
-	l.metricsOnce.Do(func() {
-		meters := l.meters
-		if meters == nil {
-			meters = otel.GetMeterProvider()
-		}
-		meter := meters.Meter("trustgate/configsync")
-		accepts, err := meter.Int64Counter(legacyTokenAcceptsMetric,
-			metric.WithDescription("Config-sync RPCs accepted with the previous signing secret or without instance_id"))
-		if err != nil {
-			l.logger.Warn("failed to create config-sync metric", slog.String("metric", legacyTokenAcceptsMetric), slog.String("error", err.Error()))
-		} else {
-			l.accepts = accepts
-		}
-		streams, err := meter.Int64UpDownCounter(legacyTokenStreamsMetric,
-			metric.WithDescription("Open config-sync Sync streams authenticated with the previous signing secret or without instance_id"))
-		if err != nil {
-			l.logger.Warn("failed to create config-sync metric", slog.String("metric", legacyTokenStreamsMetric), slog.String("error", err.Error()))
-		} else {
-			l.streams = streams
-		}
-		panics, err := meter.Int64Counter(legacyTokenPanicsMetric,
-			metric.WithDescription("Panics swallowed while reporting legacy config-sync tokens"))
-		if err != nil {
-			l.logger.Warn("failed to create config-sync metric", slog.String("metric", legacyTokenPanicsMetric), slog.String("error", err.Error()))
-		} else {
-			l.panics = panics
-		}
-	})
-}
-
-func (l *legacyTokenLog) addAccepts(ctx context.Context, id configsyncrevocation.Identity) {
-	if l.accepts == nil {
-		return
-	}
+func (l *legacyTokenLog) add(counts *[legacyEventCount]atomic.Int64, id configsyncrevocation.Identity, delta int64) {
 	if id.PreviousKey {
-		l.accepts.Add(ctx, 1, legacyTokenPreviousKeyAttrs)
+		counts[legacyEventPreviousKey].Add(delta)
 	}
 	if !id.InstanceScoped {
-		l.accepts.Add(ctx, 1, legacyTokenUnscopedAttrs)
-	}
-}
-
-func (l *legacyTokenLog) addStreams(ctx context.Context, id configsyncrevocation.Identity, delta int64) {
-	if l.streams == nil {
-		return
-	}
-	if id.PreviousKey {
-		l.streams.Add(ctx, delta, legacyTokenPreviousKeyAttrs)
-	}
-	if !id.InstanceScoped {
-		l.streams.Add(ctx, delta, legacyTokenUnscopedAttrs)
+		counts[legacyEventUnscoped].Add(delta)
 	}
 }
 
@@ -286,7 +282,7 @@ func (l *legacyTokenLog) flushIfPending(ctx context.Context) {
 	if until := l.pendingUntil.Load(); until == 0 || int64(l.now().Sub(l.base)) < until {
 		return
 	}
-	defer l.recoverReport(ctx)
+	defer l.recoverReport()
 	l.logSuppressed(ctx, l.rollPending())
 }
 
@@ -296,16 +292,12 @@ func (l *legacyTokenLog) rollPending() int {
 	return l.rollLocked(l.now())
 }
 
-// recoverReport is deferred by every reporting entry point: a logger or
-// exporter failure must never fail a sync call. It counts instead of logging,
-// since the logger is the likely culprit.
-func (l *legacyTokenLog) recoverReport(ctx context.Context) {
-	if recover() == nil {
-		return
-	}
-	l.initMetrics()
-	if l.panics != nil {
-		l.panics.Add(context.WithoutCancel(ctx), 1)
+// recoverReport is deferred by every reporting entry point: a logger failure
+// must never fail a sync call. It counts instead of logging, since the logger
+// is the likely culprit.
+func (l *legacyTokenLog) recoverReport() {
+	if recover() != nil {
+		l.panics.Add(1)
 	}
 }
 
