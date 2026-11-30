@@ -27,10 +27,10 @@ import (
 const (
 	// eventTokenPreviousKey marks a config-sync token accepted only because
 	// CONFIG_SYNC_JWT_SECRET_PREVIOUS verified it.
-	eventTokenPreviousKey = "configsync_token_previous_key"
+	eventTokenPreviousKey = "configsync_token_previous_key" // #nosec G101 -- log event name, not a credential
 	// eventTokenWithoutInstanceID marks a signed config-sync token accepted
 	// without an instance_id claim, which revocation cannot address.
-	eventTokenWithoutInstanceID = "configsync_token_without_instance_id"
+	eventTokenWithoutInstanceID = "configsync_token_without_instance_id" // #nosec G101 -- log event name, not a credential
 
 	legacyTokenLogInterval = 10 * time.Minute
 	legacyTokenLogMaxKeys  = 10_000
