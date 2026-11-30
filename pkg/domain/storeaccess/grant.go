@@ -353,3 +353,29 @@ func (s *Set) AnyInstanceAllows(code string, groups []string, subject string) bo
 	}
 	return s.everyone.grantsAnyInstance(code) && s.everyoneReached(groups)
 }
+
+// GrantedCodes returns, sorted and de-duplicated, every code that some grant
+// names: code-level, instance-level or Everyone's, whoever it is granted to.
+func (s *Set) GrantedCodes() []string {
+	if s == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(s.byCode)+len(s.instancesByCode))
+	for code := range s.byCode {
+		seen[code] = struct{}{}
+	}
+	for code := range s.instancesByCode {
+		seen[code] = struct{}{}
+	}
+	if s.everyone != nil {
+		for _, g := range s.everyone.Grants {
+			seen[g.CatalogCode] = struct{}{}
+		}
+	}
+	codes := make([]string, 0, len(seen))
+	for code := range seen {
+		codes = append(codes, code)
+	}
+	sort.Strings(codes)
+	return codes
+}
