@@ -29,6 +29,9 @@ type Identity struct {
 	// InstanceScoped is true when Scope came from the instance_id claim.
 	// Revocations are written per instance, so only these tokens can match.
 	InstanceScoped bool
+	// PreviousKey is true when only the previous signing secret verified the
+	// token: the data plane still holds a credential minted before a rotation.
+	PreviousKey bool
 }
 
 // Reason names the rule that revoked a token.

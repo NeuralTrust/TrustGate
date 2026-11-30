@@ -148,8 +148,8 @@ func ControlConfigSync(c *container.Container) error {
 	}); err != nil {
 		return err
 	}
-	if err := c.Provide(func(hub *configsyncgrpc.Hub, holder *appsnapshot.Holder, cfg *config.Config, usage appusage.Reader, gateways gatewaydomain.Repository, logger *slog.Logger, revocations configsyncgrpc.RevocationChecker) *configsyncgrpc.Service {
-		var opts []configsyncgrpc.ServiceOption
+	if err := c.Provide(func(hub *configsyncgrpc.Hub, holder *appsnapshot.Holder, cfg *config.Config, usage appusage.Reader, gateways gatewaydomain.Repository, logger *slog.Logger, revocations configsyncgrpc.RevocationChecker, auth *configsyncgrpc.AuthInterceptor) *configsyncgrpc.Service {
+		opts := []configsyncgrpc.ServiceOption{configsyncgrpc.WithLegacyTokenReports(auth)}
 		if cfg.Usage.Enabled {
 			opts = append(opts, configsyncgrpc.WithUsage(usage, gateways))
 		}
