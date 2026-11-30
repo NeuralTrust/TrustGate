@@ -706,3 +706,30 @@ func TestInventoryTool_SaysAnOfferedServerIsNotUsableYet(t *testing.T) {
 		t.Fatalf("the offer must not read as capability the user has: %s", text)
 	}
 }
+
+func TestInventoryTool_OnTheStoreOffersOnlyUnboundCustomServers(t *testing.T) {
+	t.Parallel()
+	bound := registrydomain.CustomStoreCode(ids.New[ids.RegistryKind]())
+	unbound := registrydomain.CustomStoreCode(ids.New[ids.RegistryKind]())
+	surface := &ToolInventory{Servers: []InventoryServer{{Name: "Team Wiki", Code: bound, State: InventoryStateReady}}}
+	offer := StoreOffer{Mode: "curated", Bounded: true, Servers: []catalogdomain.MCPServer{
+		{Code: bound, DisplayName: "Team Wiki"},
+		{Code: unbound, DisplayName: "Build Bot"},
+	}}
+	tool, err := NewInventoryTool(&fakeSurfaceInventory{inventory: surface}, nil, WithInventoryStoreOffer(fakeStoreOffer{offer: offer}))
+	if err != nil {
+		t.Fatalf("new inventory tool: %v", err)
+	}
+	raw, err := tool.Call(context.Background(), routable(consumerdomain.BuildStoreConsumer(ids.New[ids.GatewayKind]())), InventoryToolName, nil)
+	if err != nil {
+		t.Fatalf("call %s: %v", InventoryToolName, err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	installable := structuredInstallable(t, result)
+	if len(installable) != 1 || installable[0]["code"] != unbound {
+		t.Fatalf("installable = %v, want only %s", installable, unbound)
+	}
+}

@@ -326,7 +326,8 @@ type rpcGatewayParams struct {
 	ModelRequests appoauth.ModelRequestPages  `optional:"true"`
 	// Vault, Revoker and Logger release a per-user OAuth credential when
 	// uninstall removes the last installation that uses it. Absent, uninstall
-	// only removes the installation row.
+	// only removes the installation row. Logger also reports the Store reads
+	// that search answers around, such as unreadable custom servers.
 	Vault   vaultdomain.Repository     `optional:"true"`
 	Revoker appstore.CredentialRevoker `optional:"true"`
 	Logger  *slog.Logger               `optional:"true"`
@@ -398,7 +399,7 @@ func provideRPCGateway(p rpcGatewayParams) (*mcphttp.RPCGateway, error) {
 		connect = p.Connect
 	}
 	modes := appstore.NewModeResolver(p.Policies)
-	storeOpts := []appmcp.StoreToolOption{appmcp.WithStoreToolModes(modes)}
+	storeOpts := []appmcp.StoreToolOption{appmcp.WithStoreToolModes(modes), appmcp.WithStoreToolLogger(p.Logger)}
 	if p.PersonalKeys != nil {
 		storeOpts = append(storeOpts, appmcp.WithStoreToolPersonalKeys(p.PersonalKeys, p.Cfg.Server.GatewayBaseDomain))
 	}

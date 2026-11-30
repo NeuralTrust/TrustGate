@@ -334,7 +334,7 @@ func matchesCatalogFilter(entry catalogdomain.MCPServer, filter string) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(entry.DisplayName), filter) ||
-		strings.Contains(strings.ToLower(entry.Code), filter) ||
+		codeMatches(entry.Code, filter) ||
 		strings.Contains(strings.ToLower(entry.Vendor), filter)
 }
 
@@ -407,7 +407,7 @@ func matchesServerFilter(server InventoryServer, filter string) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(server.Name), filter) ||
-		strings.Contains(strings.ToLower(server.Code), filter)
+		codeMatches(server.Code, filter)
 }
 
 func truncateDescription(desc string) string {
