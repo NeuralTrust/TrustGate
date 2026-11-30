@@ -172,7 +172,10 @@ func (p *Plugin) releaseLegacyClaim(ctx context.Context, w budgetWindow, err err
 	}
 	// Best effort: the caller already reports the failed carry, and a claim
 	// left in place only means this counter is not carried.
-	_ = p.redis.Del(ctx, w.legacyKey+legacyCarriedSuffix).Err()
+	if delErr := p.redis.Del(ctx, w.legacyKey+legacyCarriedSuffix).Err(); delErr != nil {
+		slog.DebugContext(ctx, "token_rate_limiter: legacy claim not released",
+			slog.String("error_class", appplugins.CounterErrorClass(delErr)))
+	}
 }
 
 // readOrSeedCounter treats a failed carry like a missing counter, since the
