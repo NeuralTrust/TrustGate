@@ -14,7 +14,10 @@
 
 package adapter
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestHasAmbiguousModelKey(t *testing.T) {
 	tests := []struct {
@@ -49,6 +52,31 @@ func TestHasAmbiguousModelKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := HasAmbiguousModelKey([]byte(tt.body)); got != tt.want {
 				t.Fatalf("HasAmbiguousModelKey(%s) = %v, want %v", tt.body, got, tt.want)
+			}
+		})
+	}
+}
+
+func BenchmarkHasAmbiguousModelKey(b *testing.B) {
+	text := strings.Repeat("lorem ipsum dolor sit amet ", 1<<15)
+	numbers := strings.TrimSuffix(strings.Repeat("0.0123456789,", 1<<16), ",")
+	bodies := map[string][]byte{
+		"chat 1MiB":       []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"` + text + `"}]}`),
+		"embeddings 1MiB": []byte(`{"model":"text-embedding-3-small","input":[[` + numbers + `]]}`),
+	}
+	for name, body := range bodies {
+		b.Run(name+" validated", func(b *testing.B) {
+			b.SetBytes(int64(len(body)))
+			b.ReportAllocs()
+			for range b.N {
+				HasAmbiguousModelKey(body)
+			}
+		})
+		b.Run(name+" keys only", func(b *testing.B) {
+			b.SetBytes(int64(len(body)))
+			b.ReportAllocs()
+			for range b.N {
+				HasAmbiguousModelKeyIn(body)
 			}
 		})
 	}

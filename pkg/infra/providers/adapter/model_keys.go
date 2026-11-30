@@ -31,9 +31,16 @@ func HasAmbiguousModelKey(b []byte) bool {
 	if looksLikeJSONObject(b) && !decodableBody(b) {
 		return true
 	}
+	return HasAmbiguousModelKeyIn(b)
+}
+
+// HasAmbiguousModelKeyIn is HasAmbiguousModelKey for a body the caller has
+// already found decodable, as HasAmbiguousKeys does for a chat body: it only
+// scans the top-level keys.
+func HasAmbiguousModelKeyIn(b []byte) bool {
 	depth := 0
 	atKey := false
-	seen := map[string]bool{}
+	var seen modelKeysSeen
 	for i := 0; i < len(b); i++ {
 		switch b[i] {
 		case ' ', '\t', '\n', '\r':
@@ -65,7 +72,7 @@ func HasAmbiguousModelKey(b []byte) bool {
 				if !ok {
 					return false
 				}
-				if ambiguousModelKey(key, seen) {
+				if seen.ambiguous(key) {
 					return true
 				}
 				atKey = false
@@ -80,15 +87,20 @@ func HasAmbiguousModelKey(b []byte) bool {
 	return false
 }
 
-func ambiguousModelKey(key string, seen map[string]bool) bool {
-	for _, field := range []string{modelKey, modelIDKey} {
-		if !strings.EqualFold(key, field) {
-			continue
-		}
-		if key != field || seen[field] {
+type modelKeysSeen struct{ model, modelID bool }
+
+func (s *modelKeysSeen) ambiguous(key string) bool {
+	switch {
+	case strings.EqualFold(key, modelKey):
+		if key != modelKey || s.model {
 			return true
 		}
-		seen[field] = true
+		s.model = true
+	case strings.EqualFold(key, modelIDKey):
+		if key != modelIDKey || s.modelID {
+			return true
+		}
+		s.modelID = true
 	}
 	return false
 }
