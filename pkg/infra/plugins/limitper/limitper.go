@@ -147,10 +147,14 @@ func (s Spec) Resolve(scope appplugins.RuntimeScope, model func() string) Counte
 
 // matchesModel reports whether a "@provider/model" ref matches a pattern. A
 // pattern that names a provider matches that provider only; one that does not
-// matches the model whatever provider serves it.
+// matches the model whatever provider serves it. A pattern is also matched
+// against the whole ref, so a wildcard in the provider ("@*/gpt-4o") holds.
 func (s Spec) matchesModel(ref string) bool {
 	provider, name := splitModelRef(ref)
 	for _, pattern := range s.Models {
+		if modelmatch.Matches(strings.TrimSpace(pattern), ref) {
+			return true
+		}
 		patternProvider, patternModel := splitModelRef(pattern)
 		if patternProvider != "" && provider != "" && patternProvider != provider {
 			continue
