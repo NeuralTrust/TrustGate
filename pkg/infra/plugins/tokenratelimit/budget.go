@@ -16,7 +16,6 @@ package tokenratelimit
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -29,11 +28,13 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/llmcost"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
-	"github.com/redis/go-redis/v9"
 )
 
 type budgetWindow struct {
 	key       string
+	legacyKey string
+	policyID  string
+	measure   string
 	max       float64
 	windowSec int
 	model     string
@@ -85,13 +86,16 @@ func (p *Plugin) clockFor(req *infracontext.RequestContext) budgetClock {
 	return budgetClock{at: now, now: now}
 }
 
-func windowsFor(cfg *config, base, model string, clock budgetClock) []budgetWindow {
+func windowsFor(cfg *config, base counterBase, model string, clock budgetClock) []budgetWindow {
 	var windows []budgetWindow
 	if cfg.PerModel {
 		if r, ok := selectRule(cfg, model); ok {
-			key, secs := periodWindow(base, r.TimeWindow, clock, ruleWindowSeconds(cfg, r))
+			keys, secs := periodWindow(base, r.TimeWindow, clock, ruleWindowSeconds(cfg, r))
 			windows = append(windows, budgetWindow{
-				key:       modelKey(key, r.Model),
+				key:       modelKey(keys.key, r.Model),
+				legacyKey: modelKey(keys.legacy, r.Model),
+				policyID:  keys.policyID,
+				measure:   keys.measure,
 				max:       counterMax(cfg, r.Max),
 				windowSec: secs,
 				model:     r.Model,
@@ -100,9 +104,12 @@ func windowsFor(cfg *config, base, model string, clock budgetClock) []budgetWind
 		}
 	}
 	if cfg.Aggregate != nil {
-		key, secs := periodWindow(base, cfg.Aggregate.TimeWindow, clock, aggregateWindowSeconds(cfg))
+		keys, secs := periodWindow(base, cfg.Aggregate.TimeWindow, clock, aggregateWindowSeconds(cfg))
 		windows = append(windows, budgetWindow{
-			key:       key,
+			key:       keys.key,
+			legacyKey: keys.legacy,
+			policyID:  keys.policyID,
+			measure:   keys.measure,
 			max:       counterMax(cfg, cfg.Aggregate.Max),
 			windowSec: secs,
 			label:     windowLabel(cfg, cfg.Aggregate.TimeWindow),
@@ -112,12 +119,15 @@ func windowsFor(cfg *config, base, model string, clock budgetClock) []budgetWind
 	return windows
 }
 
-func periodWindow(base, timeWindow string, clock budgetClock, rollingSeconds int) (string, int) {
+func periodWindow(base counterBase, timeWindow string, clock budgetClock, rollingSeconds int) (counterBase, int) {
 	period, ttl, ok := calendarPeriod(timeWindow, clock.at, clock.now)
 	if !ok {
+		base.key = rollingKey(base.key, rollingSeconds)
 		return base, rollingSeconds
 	}
-	return periodKey(base, period), ttl
+	base.key = periodKey(base.key, period)
+	base.legacy = periodKey(base.legacy, period)
+	return base, ttl
 }
 
 func windowLabel(cfg *config, timeWindow string) string {
@@ -230,7 +240,8 @@ func namesModel(ref string) bool {
 func (p *Plugin) budgetGate(
 	ctx context.Context,
 	cfg *config,
-	base, model, scope string,
+	base counterBase,
+	model, scope string,
 	req *infracontext.RequestContext,
 	mode policy.Mode,
 	event *metrics.EventContext,
@@ -271,11 +282,12 @@ func (p *Plugin) budgetGate(
 		}
 	}
 
+	failsClosed := cfg.keyPartitioned() && appplugins.Blocks(mode)
 	consumedByWindow := make([]int64, len(windows))
 	breachedIdx := -1
 	for i := range windows {
-		consumed, err := p.redis.Get(ctx, windows[i].key).Int64()
-		if err != nil && !errors.Is(err, redis.Nil) {
+		consumed, err := p.readOrSeedCounter(ctx, windows[i], failsClosed)
+		if err != nil {
 			// The window loop has not yet determined which counter is
 			// reported (that only happens once every window's read
 			// succeeds), so there is no reportWindow/reportConsumed to carry
@@ -286,7 +298,7 @@ func (p *Plugin) budgetGate(
 				failData.Model = windows[i].model
 			}
 			applyCostCapTelemetry(&failData, capTel)
-			if cfg.keyPartitioned() && appplugins.Blocks(mode) && ctx.Err() == nil {
+			if failsClosed && ctx.Err() == nil {
 				return nil, failClosed(ctx, mode, event, failData, "read_counter", err)
 			}
 			return p.counterUnavailable(ctx, policy.StagePreRequest, mode, event, failData, "read_counter", err)
@@ -372,7 +384,7 @@ func (p *Plugin) handleExceeded(
 // A ctx the caller itself canceled (or let deadline out) is not a
 // counter-store outage — HandleCounterFailure reports that back as a non-nil
 // error, and this returns it unchanged: no failed_open, no
-// counter_unavailable, no Warn, exactly the pre-RUN-1675 behavior.
+// counter_unavailable, no Warn: the caller stopped waiting, Redis did not fail.
 func (p *Plugin) counterUnavailable(
 	ctx context.Context,
 	stage policy.Stage,
@@ -454,7 +466,8 @@ func tokensRemaining(max float64, consumed int64) int {
 func (p *Plugin) accrue(
 	ctx context.Context,
 	cfg *config,
-	base, model string,
+	base counterBase,
+	model string,
 	req *infracontext.RequestContext,
 	resp *infracontext.ResponseContext,
 	mode policy.Mode,
@@ -489,6 +502,7 @@ func (p *Plugin) accrue(
 			failData := TokenRateLimiterData{Provider: provider, Model: model, TokensActual: tokens}
 			return p.counterUnavailable(ctx, policy.StagePostResponse, mode, event, failData, "record_tokens", err)
 		}
+		total = p.carryOverFresh(ctx, w, total, int64(tokens))
 		if w.key == primary.key {
 			primaryTotal = total
 		}
@@ -517,7 +531,8 @@ func (p *Plugin) accrue(
 func (p *Plugin) accrueDollars(
 	ctx context.Context,
 	cfg *config,
-	base, model string,
+	base counterBase,
+	model string,
 	req *infracontext.RequestContext,
 	resp *infracontext.ResponseContext,
 	mode policy.Mode,
@@ -579,6 +594,7 @@ func (p *Plugin) accrueDollars(
 			}
 			return p.counterUnavailable(ctx, policy.StagePostResponse, mode, event, failData, "record_cost", err)
 		}
+		total = p.carryOverFresh(ctx, w, total, micros)
 		if w.key == primary.key {
 			primaryTotal = total
 		}
