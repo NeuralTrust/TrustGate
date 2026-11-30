@@ -282,11 +282,13 @@ func (s *scoper) installedRegistries(
 	if mode == gatewaydomain.StoreModeNone {
 		return []*registrydomain.Registry{}, nil
 	}
-	// Under All every install stands; under Selected an install only stays
-	// exposed while a grant still names the principal for its code or instance.
-	enforceGrants := mode != gatewaydomain.StoreModeOpen
+	// Under All every catalog install stands; otherwise, and always for a
+	// custom server, an install only stays exposed while a grant still names
+	// the principal for its code or instance.
 	var grants *storeaccessdomain.Set
-	if enforceGrants {
+	if slices.ContainsFunc(active, func(in *installationdomain.Installation) bool {
+		return in != nil && !OpenAdmits(mode, in.CatalogCode)
+	}) {
 		if grants, err = loadGrantSet(ctx, s.grants, gatewayID); err != nil {
 			return nil, fmt.Errorf("store scoper: %w", err)
 		}
@@ -300,7 +302,7 @@ func (s *scoper) installedRegistries(
 		if !shelf.Enabled {
 			continue
 		}
-		if enforceGrants && !grants.InstanceAllows(in.CatalogCode, shelf.ID, groups, subject) {
+		if !OpenAdmits(mode, in.CatalogCode) && !grants.InstanceAllows(in.CatalogCode, shelf.ID, groups, subject) {
 			continue
 		}
 		if countByCode[in.CatalogCode] <= 1 {

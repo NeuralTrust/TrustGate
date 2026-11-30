@@ -135,7 +135,7 @@ func (l *principalConnectLinker) LinkFor(
 		return nil, err
 	}
 	var grants *storeaccessdomain.Set
-	if mode != gatewaydomain.StoreModeOpen {
+	if !OpenAdmits(mode, code) {
 		grants, err = loadGrantSet(ctx, l.grants, in.GatewayID)
 		if err != nil {
 			return nil, err
@@ -153,7 +153,7 @@ func (l *principalConnectLinker) LinkFor(
 			}
 			continue
 		}
-		if mode != gatewaydomain.StoreModeOpen && !grants.InstanceAllows(code, registry.ID, groups, principalSub) {
+		if !OpenAdmits(mode, code) && !grants.InstanceAllows(code, registry.ID, groups, principalSub) {
 			if !in.RegistryID.IsNil() {
 				return nil, fmt.Errorf("store: instance is not granted to this principal: %w", commonerrors.ErrForbidden)
 			}

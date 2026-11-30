@@ -332,3 +332,28 @@ func TestPrincipalConnectLinkerMintsForAGrantedInstance(t *testing.T) {
 		t.Fatalf("granted instance was not minted: link=%+v ticket=%+v", link, minter.got)
 	}
 }
+
+func TestPrincipalConnectLinkerOpenModeRejectsAnUngrantedCustomServer(t *testing.T) {
+	gw := ids.New[ids.GatewayKind]()
+	registry := &registrydomain.Registry{
+		ID: ids.New[ids.RegistryKind](), GatewayID: gw, Enabled: true,
+		MCPTarget: &registrydomain.MCPTarget{URL: "https://mcp.internal.acme/mcp"},
+	}
+	minter := &fakeTicketMinter{id: "must-not-mint"}
+	linker, _ := appstore.NewPrincipalConnectLinker(
+		minter,
+		connectRegistries{items: []*registrydomain.Registry{registry}},
+		connectGrants{},
+		nil,
+		connectGateway(gw, gatewaydomain.StoreModeOpen),
+	)
+	_, err := linker.LinkFor(context.Background(), appstore.PrincipalConnectRequest{
+		GatewayID: gw, PrincipalSub: "ana", Code: registrydomain.CustomStoreCode(registry.ID), RegistryID: registry.ID,
+	})
+	if !errors.Is(err, commonerrors.ErrForbidden) {
+		t.Fatalf("LinkFor error = %v, want forbidden under Open for an ungranted custom server", err)
+	}
+	if minter.got.instanceID != "" {
+		t.Fatalf("minted an ungranted custom server: %+v", minter.got)
+	}
+}
