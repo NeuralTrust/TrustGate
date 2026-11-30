@@ -219,14 +219,14 @@ func TestCalendarWindows_WithoutPartitionKey(t *testing.T) {
 			name:      "aggregate month",
 			settings:  map[string]any{"aggregate": map[string]any{"max": 100, "time_window": "calendar_month"}},
 			req:       llmRequest("", nil),
-			counter:   "trl:tk-1:consumer:c-1:p:2026-10",
+			counter:   "trl:tk-1:tokens:total:consumer:c-1:p:2026-10",
 			wantReset: strconv.Itoa(int(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).Sub(now).Seconds())),
 		},
 		{
 			name:      "aggregate day",
 			settings:  map[string]any{"aggregate": map[string]any{"max": 100, "time_window": "calendar_day"}},
 			req:       llmRequest("", nil),
-			counter:   "trl:tk-1:consumer:c-1:p:2026-10-02",
+			counter:   "trl:tk-1:tokens:total:consumer:c-1:p:2026-10-02",
 			wantReset: "43200",
 		},
 		{
@@ -235,7 +235,7 @@ func TestCalendarWindows_WithoutPartitionKey(t *testing.T) {
 				{"model": "model-a", "max": 100, "time_window": "calendar_month"},
 			}},
 			req:       llmRequest(`{"model":"model-a"}`, nil),
-			counter:   "trl:tk-1:consumer:c-1:p:2026-10:model:model-a",
+			counter:   "trl:tk-1:tokens:total:consumer:c-1:p:2026-10:model:model-a",
 			wantReset: strconv.Itoa(int(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).Sub(now).Seconds())),
 		},
 	}
@@ -274,7 +274,7 @@ func TestSecondWindow_CounterExpiresAfterOneSecond(t *testing.T) {
 	p, mr := newClockedPlugin(t, &now)
 	settings := map[string]any{"aggregate": map[string]any{"max": 100, "time_window": "1s"}}
 	spend(t, p, settings, consumerBudgetScope, llmRequest("", nil), 100)
-	assert.Equal(t, time.Second, mr.TTL("trl:tk-1:consumer:c-1"))
+	assert.Equal(t, time.Second, mr.TTL("trl:tk-1:tokens:total:consumer:c-1:w:1"))
 
 	pe := refusal(t, p, settings, consumerBudgetScope, llmRequest("", nil))
 	assert.Equal(t, []string{"1"}, pe.Headers["Retry-After"])

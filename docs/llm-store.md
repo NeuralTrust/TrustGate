@@ -450,9 +450,11 @@ limits, with every budget in dollars, attached to the consumers it manages:
 ```
 
 A budget counts on the owner's counter for its window,
-`trl:<policy>:key:owner:<owner_id>:p:<2006-01 | 2006-01-02>`, the counter an
-aggregate with the same window uses, so clearing a monthly budget under a
-`calendar_month` aggregate keeps the month's spend. Per-model `rules` still
+`trl:<policy>:<measure>:key:owner:<owner_id>:p:<2006-01 | 2006-01-02>`, where
+`<measure>` is `dollars`, `tokens:total`, `tokens:input` or `tokens:output`
+(a rolling window ends in `:w:<seconds>` instead of `:p:`), the counter an
+aggregate with the same unit and window uses, so clearing a monthly budget
+under a `calendar_month` aggregate keeps the month's spend. Per-model `rules` still
 apply, and the answers below and the rate-limit headers report a budget as they
 report an aggregate. A budget change reaches the proxies as a rotation does: on
 the next `InvalidateGatewayDataEvent` on the full plane, and with the config
@@ -741,6 +743,7 @@ the first personal consumer exists.
 | v | A group key opens the MCP Store as its group (the group's access policy and grants only). | — |
 | w | LLM events carry `auth_kind` (`trustgate.auth.kind`) on requests an API key authenticated, and `auth_group_id` (`trustgate.auth.group_id`) for a group key. Personal key events gain `group_id`. | No key kind or group. |
 | x | `key_group_budgets` and the `…/key-groups` admin routes are new; the config snapshot carries `key_group_budgets`. A group key over its group's budget answers 429 `budget_exceeded` (`block`) on `/store/v1`, and the proxies post `key_group_budget_reached` to `CONSOLE_EVENTS_URL`. Nothing changes for a gateway with no group budget. | — |
+| y | `token_rate_limiter` counter keys name the measure (`tokens:total`, `tokens:input`, `tokens:output` or `dollars`) and a rolling window's length, so editing a policy's `unit`, `counting` or window starts a fresh counter; editing only `max` keeps the usage. Until 2027-02-01 a counter of the previous release is carried into its new key once, unless the policy counts in another measure by then, and the previous release's key is left in place. A counter whose policy changed its unit or counting under the previous release already mixes both and is carried as it is, until its window ends; to start such a policy afresh, before the deploy set `trl:<policy>:legacy-measure` to `none` with an expiry after 2027-02-01, or delete its `trl:<policy>:*` keys. A Redis error while carrying a counter on the read before a request answers 503 `budget_unavailable` on a `partition: key` policy in a blocking mode; any other failed carry logs `token_rate_limiter: legacy counter not carried over` (no `failed_open` record), and the counter goes on without the carried total. A rollback reads the previous release's keys, so it misses what the new release counted since the deploy. | Editing the unit kept the counter, reading tokens as micro-USD or the reverse, and a new rolling window kept the old one's expiry. |
 
-Roll back (a) by reverting it; the rest needs no action.
-
+Roll back (a) by reverting it. After rolling back (y), budgets miss what the
+new release counted since the deploy; the rest needs no action.

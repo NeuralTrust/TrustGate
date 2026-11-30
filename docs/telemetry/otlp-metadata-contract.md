@@ -675,6 +675,14 @@ a refusal.
 Observe keeps `failed_open`, a failed accrual after the response still fails open, and every
 other partition and plugin keeps the table above.
 
+**Exception: carrying a counter of the previous key layout (until 2027-02-01).**
+`token_rate_limiter` carries a counter written before its keys named the measure into its
+new key once. A Redis error during that carry on the read before a request fails closed like
+a failed read on a `partition: key` policy in enforce. Anywhere else it records no
+`failed_open` decision and no `counter_unavailable` extras: it only logs the warning
+`token_rate_limiter: legacy counter not carried over` with `stage` and `error_class`, and the
+counter goes on without the carried total.
+
 **Exception: a canceled or timed-out request is not an outage.** When the request itself
 was already canceled or past its deadline (a client disconnect, an upstream timeout
 unwinding the chain), the counter-store call failing is a symptom of that, not evidence our

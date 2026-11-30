@@ -61,13 +61,14 @@ func TestSelectRule_NoRules(t *testing.T) {
 }
 
 func TestWindowsFor(t *testing.T) {
-	base := "trl:cfg-1:consumer:co-9"
+	base := counterBase{key: "trl:cfg-1:tokens:total:consumer:co-9", legacy: "trl:cfg-1:consumer:co-9"}
 
 	t.Run("aggregate only", func(t *testing.T) {
 		cfg := &config{Aggregate: &aggregateConfig{Max: 1000, TimeWindow: "1h"}}
 		windows := windowsFor(cfg, base, "gpt-5", budgetClock{})
 		require.Len(t, windows, 1)
-		assert.Equal(t, base, windows[0].key)
+		assert.Equal(t, base.key+":w:3600", windows[0].key)
+		assert.Equal(t, base.legacy, windows[0].legacyKey)
 		assert.Equal(t, float64(1000), windows[0].max)
 		assert.Equal(t, 3600, windows[0].windowSec)
 		assert.True(t, windows[0].aggregate)
@@ -82,7 +83,8 @@ func TestWindowsFor(t *testing.T) {
 		}
 		windows := windowsFor(cfg, base, "gpt-5", budgetClock{})
 		require.Len(t, windows, 1)
-		assert.Equal(t, base+":model:gpt-5", windows[0].key)
+		assert.Equal(t, base.key+":w:1800:model:gpt-5", windows[0].key)
+		assert.Equal(t, base.legacy+":model:gpt-5", windows[0].legacyKey)
 		assert.Equal(t, float64(100), windows[0].max)
 		assert.Equal(t, 1800, windows[0].windowSec)
 		assert.False(t, windows[0].aggregate)
@@ -95,7 +97,7 @@ func TestWindowsFor(t *testing.T) {
 		}
 		windows := windowsFor(cfg, base, "claude-opus-4", budgetClock{})
 		require.Len(t, windows, 1)
-		assert.Equal(t, base+":model:claude-opus-*", windows[0].key)
+		assert.Equal(t, base.key+":w:3600:model:claude-opus-*", windows[0].key)
 	})
 
 	t.Run("per-model and aggregate together", func(t *testing.T) {
@@ -107,7 +109,7 @@ func TestWindowsFor(t *testing.T) {
 		windows := windowsFor(cfg, base, "gpt-5", budgetClock{})
 		require.Len(t, windows, 2)
 		primary := windows[primaryWindowIndex(windows)]
-		assert.Equal(t, base, primary.key)
+		assert.Equal(t, base.key+":w:3600", primary.key)
 		assert.True(t, primary.aggregate)
 	})
 

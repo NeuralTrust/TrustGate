@@ -66,8 +66,8 @@ func TestPlugin_KeyBudget_OverridesTheAggregate(t *testing.T) {
 	spend(t, p, settings, bob, llmRequest("", nil), 100)
 	assert.Equal(t, http.StatusTooManyRequests, admit(p, settings, alice, llmRequest("", nil)))
 	assert.Equal(t, http.StatusOK, admit(p, settings, bob, llmRequest("", nil)))
-	mr.CheckGet(t, "trl:tk-1:key:owner:alice:p:2026-10", "100")
-	mr.CheckGet(t, "trl:tk-1:key:owner:bob:p:2026-10", "100")
+	mr.CheckGet(t, "trl:tk-1:tokens:total:key:owner:alice:p:2026-10", "100")
+	mr.CheckGet(t, "trl:tk-1:tokens:total:key:owner:bob:p:2026-10", "100")
 }
 
 func TestPlugin_KeyBudget_EnforcedWithoutAnAggregate(t *testing.T) {
@@ -76,9 +76,10 @@ func TestPlugin_KeyBudget_EnforcedWithoutAnAggregate(t *testing.T) {
 		settings map[string]any
 		unit     string
 		max      float64
+		counter  string
 	}{
-		"tokens":  {settings: keyBudgetsOnly(), unit: unitTokens, max: 10},
-		"dollars": {settings: map[string]any{"partition": "key", "key_budgets": true, "unit": "dollars"}, unit: unitDollars, max: 0.005},
+		"tokens":  {settings: keyBudgetsOnly(), unit: unitTokens, max: 10, counter: "trl:tk-1:tokens:total:key:owner:alice:p:2026-10-02"},
+		"dollars": {settings: map[string]any{"partition": "key", "key_budgets": true, "unit": "dollars"}, unit: unitDollars, max: 0.005, counter: "trl:tk-1:dollars:key:owner:alice:p:2026-10-02"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p, mr := newClockedPlugin(t, &now)
@@ -89,7 +90,7 @@ func TestPlugin_KeyBudget_EnforcedWithoutAnAggregate(t *testing.T) {
 			require.Equal(t, http.StatusOK, admit(p, settings, alice, req))
 			spend(t, p, settings, alice, req, 10)
 			assert.Equal(t, http.StatusTooManyRequests, admit(p, settings, alice, req))
-			assert.Equal(t, []string{"trl:tk-1:key:owner:alice:p:2026-10-02"}, mr.Keys())
+			assert.Equal(t, []string{tc.counter}, mr.Keys())
 		})
 	}
 }
@@ -118,8 +119,8 @@ func TestPlugin_KeyBudget_WindowKeys(t *testing.T) {
 		window, counter, reset string
 		ttl                    time.Duration
 	}{
-		{window: windowCalendarMonth, counter: "trl:tk-1:key:owner:alice:p:2026-10", ttl: 29*24*time.Hour + 6*time.Hour, reset: "2527200s"},
-		{window: windowCalendarDay, counter: "trl:tk-1:key:owner:alice:p:2026-10-02", ttl: 6 * time.Hour, reset: "21600s"},
+		{window: windowCalendarMonth, counter: "trl:tk-1:tokens:total:key:owner:alice:p:2026-10", ttl: 29*24*time.Hour + 6*time.Hour, reset: "2527200s"},
+		{window: windowCalendarDay, counter: "trl:tk-1:tokens:total:key:owner:alice:p:2026-10-02", ttl: 6 * time.Hour, reset: "21600s"},
 	} {
 		t.Run(tt.window, func(t *testing.T) {
 			p, mr := newClockedPlugin(t, &now)
@@ -145,14 +146,14 @@ func TestPlugin_KeyBudget_LeavesTheRulesAlone(t *testing.T) {
 	spend(t, p, settings, alice, gpt5, 50)
 	assert.Equal(t, http.StatusTooManyRequests, admit(p, settings, alice, gpt5), "the per-model rule still applies")
 	assert.Equal(t, http.StatusOK, admit(p, settings, alice, gpt4), "the key budget is not reached")
-	mr.CheckGet(t, "trl:tk-1:key:owner:alice:p:2026-10-02:model:gpt-5", "50")
-	mr.CheckGet(t, "trl:tk-1:key:owner:alice:p:2026-10", "50")
+	mr.CheckGet(t, "trl:tk-1:tokens:total:key:owner:alice:p:2026-10-02:model:gpt-5", "50")
+	mr.CheckGet(t, "trl:tk-1:tokens:total:key:owner:alice:p:2026-10", "50")
 
 	bob := aliceScope
 	bob.AuthID, bob.OwnerID = "auth-2", "bob"
 	spend(t, p, settings, bob, gpt5, 50)
 	assert.Equal(t, http.StatusTooManyRequests, admit(p, settings, bob, gpt5), "a key without a budget keeps the rules")
-	assert.False(t, mr.Exists("trl:tk-1:key:owner:bob:p:2026-10"), "and has no aggregate counter")
+	assert.False(t, mr.Exists("trl:tk-1:tokens:total:key:owner:bob:p:2026-10"), "and has no aggregate counter")
 }
 
 func TestPlugin_KeyBudget_HardLimits(t *testing.T) {
@@ -182,7 +183,7 @@ func TestPlugin_KeyBudget_IgnoredWithoutPartitionKey(t *testing.T) {
 
 	spend(t, p, settings, consumer, llmRequest("", nil), 10)
 	assert.Equal(t, http.StatusOK, admit(p, settings, consumer, llmRequest("", nil)))
-	assert.Equal(t, []string{"trl:tk-1:consumer:p-1"}, mr.Keys())
+	assert.Equal(t, []string{"trl:tk-1:tokens:total:consumer:p-1:w:3600"}, mr.Keys())
 }
 
 func TestPlugin_KeyBudget_NeverReachesTheSharedConfig(t *testing.T) {
@@ -244,7 +245,7 @@ func TestPlugin_KeyBudget_IgnoredByAPolicyThatDoesNotOptIn(t *testing.T) {
 	assert.Equal(t, []string{"1000"}, preRequestHeaders(t, p, settings, alice)["X-Ratelimit-Limit-Tokens"])
 	spend(t, p, settings, alice, llmRequest("", nil), 10)
 	assert.Equal(t, http.StatusOK, admit(p, settings, alice, llmRequest("", nil)))
-	mr.CheckGet(t, "trl:tk-1:key:owner:alice:p:2026-10", "10")
+	mr.CheckGet(t, "trl:tk-1:tokens:total:key:owner:alice:p:2026-10", "10")
 }
 
 func TestPlugin_KeyBudget_ChargesThePeriodThatAdmittedTheRequest(t *testing.T) {
@@ -259,8 +260,8 @@ func TestPlugin_KeyBudget_ChargesThePeriodThatAdmittedTheRequest(t *testing.T) {
 	now = time.Date(2026, 11, 1, 0, 0, 5, 0, time.UTC)
 	spend(t, p, keyBudgetsOnly(), alice, req, 40)
 
-	assert.Equal(t, []string{"trl:tk-1:key:owner:alice:p:2026-10"}, mr.Keys(), "a stream that ends in november is charged to october")
-	assert.Equal(t, time.Duration(minCalendarTTLSeconds)*time.Second, mr.TTL("trl:tk-1:key:owner:alice:p:2026-10"))
+	assert.Equal(t, []string{"trl:tk-1:tokens:total:key:owner:alice:p:2026-10"}, mr.Keys(), "a stream that ends in november is charged to october")
+	assert.Equal(t, time.Duration(minCalendarTTLSeconds)*time.Second, mr.TTL("trl:tk-1:tokens:total:key:owner:alice:p:2026-10"))
 }
 
 func TestPlugin_KeyBudget_RefusesDowngradeModel(t *testing.T) {

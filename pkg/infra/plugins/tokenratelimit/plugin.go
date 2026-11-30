@@ -59,7 +59,7 @@ func (p *Plugin) MutatesMetadata() bool { return false }
 
 // RewritesLocally opts into running ahead of the same-priority rewriters that
 // send content to a third party: what this plugin rewrites never leaves the
-// gateway (RUN-1745).
+// gateway.
 func (p *Plugin) RewritesLocally() bool { return true }
 
 func (p *Plugin) MandatoryStages() []policy.Stage {
@@ -112,7 +112,7 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 		cfg.ruleModel = admittedRuleModel(cfg, in.Request, "token_rate_limiter.rule_model."+in.Config.ID, in.Stage)
 		cfg.hasRuleModel = true
 	}
-	base := aggregateKey(in.Config.ID, dimension, subject, cfg.groupBy.KeySuffix(in.Request)) + counter.Suffix
+	base := newCounterBase(cfg, in.Config.ID, dimension, subject, cfg.groupBy.KeySuffix(in.Request)+counter.Suffix)
 	if counter.Dimension != "" {
 		dimension = counter.Dimension
 	}
@@ -199,7 +199,8 @@ func counterSubject(cfg *config, scope appplugins.RuntimeScope) (dimension, subj
 func (p *Plugin) preRequest(
 	ctx context.Context,
 	cfg *config,
-	base, scope string,
+	base counterBase,
+	scope string,
 	req *infracontext.RequestContext,
 	mode policy.Mode,
 	event *metrics.EventContext,
@@ -263,7 +264,7 @@ func mergeHeaderValues(dst, src map[string][]string) map[string][]string {
 func (p *Plugin) postResponse(
 	ctx context.Context,
 	cfg *config,
-	base string,
+	base counterBase,
 	req *infracontext.RequestContext,
 	resp *infracontext.ResponseContext,
 	mode policy.Mode,

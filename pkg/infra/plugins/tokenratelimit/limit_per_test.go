@@ -49,22 +49,22 @@ func TestPlugin_LimitPer_CounterKeys(t *testing.T) {
 		body     string
 		wantKeys []string // empty: the request is not counted by this policy
 	}{
-		{"absent limit_per, global", limitPerSettings(nil), aliceScope, "", []string{"trl:tk-1:global:gw-1"}},
-		{"absent limit_per, consumer", limitPerSettings(nil), consumer, "", []string{"trl:tk-1:consumer:p-1"}},
-		{"shared equals absent", limitPerSettings(map[string]any{"limit_per": "shared"}), aliceScope, "", []string{"trl:tk-1:global:gw-1"}},
-		{"partition key with shared keeps the key layout", limitPerSettings(map[string]any{"limit_per": "shared", "partition": "key"}), aliceScope, "", []string{"trl:tk-1:key:owner:alice"}},
+		{"absent limit_per, global", limitPerSettings(nil), aliceScope, "", []string{"trl:tk-1:tokens:total:global:gw-1:w:3600"}},
+		{"absent limit_per, consumer", limitPerSettings(nil), consumer, "", []string{"trl:tk-1:tokens:total:consumer:p-1:w:3600"}},
+		{"shared equals absent", limitPerSettings(map[string]any{"limit_per": "shared"}), aliceScope, "", []string{"trl:tk-1:tokens:total:global:gw-1:w:3600"}},
+		{"partition key with shared keeps the key layout", limitPerSettings(map[string]any{"limit_per": "shared", "partition": "key"}), aliceScope, "", []string{"trl:tk-1:tokens:total:key:owner:alice:w:3600"}},
 		{"application without an application", limitPerSettings(map[string]any{"limit_per": "application"}), appplugins.RuntimeScope{GatewayID: "gw-1", Global: true}, "", nil},
-		{"api_key equals the partition key", limitPerSettings(map[string]any{"limit_per": "api_key"}), aliceScope, "", []string{"trl:tk-1:key:owner:alice"}},
+		{"api_key equals the partition key", limitPerSettings(map[string]any{"limit_per": "api_key"}), aliceScope, "", []string{"trl:tk-1:tokens:total:key:owner:alice:w:3600"}},
 		{"api_key without a key is not counted", limitPerSettings(map[string]any{"limit_per": "api_key"}), noKey, "", nil},
-		{"application on a global policy", limitPerSettings(map[string]any{"limit_per": "application"}), aliceScope, "", []string{"trl:tk-1:global:gw-1:app:p-1"}},
-		{"application selected, in the list", limitPerSettings(map[string]any{"limit_per": "application", "applies_to": "selected", "selected": []string{"p-1"}}), aliceScope, "", []string{"trl:tk-1:global:gw-1:app:p-1"}},
+		{"application on a global policy", limitPerSettings(map[string]any{"limit_per": "application"}), aliceScope, "", []string{"trl:tk-1:tokens:total:global:gw-1:app:p-1:w:3600"}},
+		{"application selected, in the list", limitPerSettings(map[string]any{"limit_per": "application", "applies_to": "selected", "selected": []string{"p-1"}}), aliceScope, "", []string{"trl:tk-1:tokens:total:global:gw-1:app:p-1:w:3600"}},
 		{"application selected, outside the list", limitPerSettings(map[string]any{"limit_per": "application", "applies_to": "selected", "selected": []string{"p-2"}}), aliceScope, "", nil},
-		{"model", limitPerSettings(map[string]any{"limit_per": "model"}), aliceScope, model, []string{"trl:tk-1:global:gw-1:mdl:%40openai%2Fgpt-6-luna"}},
-		{"model filter matches", limitPerSettings(map[string]any{"limit_per": "model", "models": []string{"@openai/*"}}), aliceScope, model, []string{"trl:tk-1:global:gw-1:mdl:%40openai%2Fgpt-6-luna"}},
+		{"model", limitPerSettings(map[string]any{"limit_per": "model"}), aliceScope, model, []string{"trl:tk-1:tokens:total:global:gw-1:mdl:%40openai%2Fgpt-6-luna:w:3600"}},
+		{"model filter matches", limitPerSettings(map[string]any{"limit_per": "model", "models": []string{"@openai/*"}}), aliceScope, model, []string{"trl:tk-1:tokens:total:global:gw-1:mdl:%40openai%2Fgpt-6-luna:w:3600"}},
 		{"model filter misses", limitPerSettings(map[string]any{"limit_per": "model", "models": []string{"claude-*"}}), aliceScope, model, nil},
-		{"a bare pattern matches the model on any provider", limitPerSettings(map[string]any{"limit_per": "model", "models": []string{"gpt-6-luna"}}), aliceScope, model, []string{"trl:tk-1:global:gw-1:mdl:%40openai%2Fgpt-6-luna"}},
-		{"model not named counts against the policy's own counter", limitPerSettings(map[string]any{"limit_per": "model"}), aliceScope, "", []string{"trl:tk-1:global:gw-1"}},
-		{"header through limit_per", limitPerSettings(map[string]any{"limit_per": "header", "group_by_header": "X-Team"}), consumer, "", []string{"trl:tk-1:consumer:p-1"}},
+		{"a bare pattern matches the model on any provider", limitPerSettings(map[string]any{"limit_per": "model", "models": []string{"gpt-6-luna"}}), aliceScope, model, []string{"trl:tk-1:tokens:total:global:gw-1:mdl:%40openai%2Fgpt-6-luna:w:3600"}},
+		{"model not named counts against the policy's own counter", limitPerSettings(map[string]any{"limit_per": "model"}), aliceScope, "", []string{"trl:tk-1:tokens:total:global:gw-1:w:3600"}},
+		{"header through limit_per", limitPerSettings(map[string]any{"limit_per": "header", "group_by_header": "X-Team"}), consumer, "", []string{"trl:tk-1:tokens:total:consumer:p-1:w:3600"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -141,7 +141,7 @@ func TestPlugin_LimitPer_ModelCountsTheServedDefault(t *testing.T) {
 	req.DefaultModel = "gpt-default"
 
 	spend(t, p, limitPerSettings(map[string]any{"limit_per": "model"}), aliceScope, req, 10)
-	assert.Equal(t, []string{"trl:tk-1:global:gw-1:mdl:%40openai%2Fgpt-default"}, mr.Keys())
+	assert.Equal(t, []string{"trl:tk-1:tokens:total:global:gw-1:mdl:%40openai%2Fgpt-default:w:3600"}, mr.Keys())
 }
 
 // A downgrade rewrites the body between the stages: the spend must land on the
@@ -162,7 +162,7 @@ func TestPlugin_LimitPer_ModelSpendStaysOnTheAdmittedCounterAfterDowngrade(t *te
 	req.Body = []byte(`{"model":"gpt-4o-mini"}`)
 	spend(t, p, settings, aliceScope, req, 10)
 
-	assert.Equal(t, []string{"trl:tk-1:global:gw-1:mdl:%40openai%2Fgpt-4o"}, mr.Keys())
+	assert.Equal(t, []string{"trl:tk-1:tokens:total:global:gw-1:mdl:%40openai%2Fgpt-4o:w:3600"}, mr.Keys())
 }
 
 func TestPlugin_LimitPer_ModelLessRequestStillMeetsTheAggregate(t *testing.T) {
