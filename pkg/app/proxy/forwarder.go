@@ -60,9 +60,11 @@ var (
 	// ErrAmbiguousRequestBody refuses a chat request whose body
 	// adapter.HasAmbiguousKeys reports: one that is not valid JSON, starts
 	// with a byte order mark, repeats a key, or has two keys the decoder
-	// reads as one struct field. The plugins would judge what the decoder
-	// reads, and the upstream may read another body or another copy.
-	ErrAmbiguousRequestBody = errors.New("request body is not valid JSON, repeats a key, or has keys that differ only in case where the gateway decodes it")
+	// reads as one struct field. It also refuses any request whose top-level
+	// model field adapter.HasAmbiguousModelKey reports. The plugins would
+	// judge what the decoder reads, and the upstream may read another body or
+	// another copy.
+	ErrAmbiguousRequestBody = errors.New("request body is not valid JSON, repeats a key, has keys that differ only in case where the gateway decodes it, or does not spell its model field \"model\"")
 )
 
 type ForwardInput struct {
@@ -349,6 +351,17 @@ func ambiguousChatBody(req *infracontext.RequestContext) bool {
 	}
 	format := sourceFormatFromRequest(req)
 	return adapter.IsChatRequest(req.ProxyCapability, format) && adapter.HasAmbiguousKeys(format, req.Body)
+}
+
+// ambiguousModelBody reports a JSON body whose top-level model field is not
+// spelled one way. It holds for every capability, not only chat: routing,
+// budgets and the model allowlist read the model one way and the upstream
+// another. A native Bedrock body names its model in the path.
+func ambiguousModelBody(req *infracontext.RequestContext) bool {
+	if req == nil || len(req.Body) == 0 || req.IsBedrockNative() {
+		return false
+	}
+	return adapter.HasAmbiguousModelKey(req.Body)
 }
 
 // malformedChatMessages reports a chat body whose messages field is present

@@ -1,0 +1,86 @@
+// Copyright 2026 NeuralTrust
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package adapter
+
+import "strings"
+
+// HasAmbiguousModelKey reports a JSON object body whose top-level model field
+// is not spelled one way: a key that is "model" or "modelId" but for case, or
+// either repeated. The gateway reads the model both with case-insensitive
+// struct decoding and by exact key, and the upstream by exact key, so such a
+// body could be routed, limited and priced as one model and served as another.
+// A body that is not a JSON object reports false.
+func HasAmbiguousModelKey(b []byte) bool {
+	depth := 0
+	atKey := false
+	seen := map[string]bool{}
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case ' ', '\t', '\n', '\r':
+		case '{', '[':
+			if depth == 0 && b[i] != '{' {
+				return false
+			}
+			depth++
+			atKey = depth == 1
+		case '}', ']':
+			depth--
+			if depth <= 0 {
+				return false
+			}
+		case ',':
+			if depth == 1 {
+				atKey = true
+			}
+		case '"':
+			if depth == 0 {
+				return false
+			}
+			end, err := rawStringEnd(b, i)
+			if err != nil {
+				return false
+			}
+			if depth == 1 && atKey {
+				key, ok := rawString(b, rawSpan{i, end})
+				if !ok {
+					return false
+				}
+				if ambiguousModelKey(key, seen) {
+					return true
+				}
+				atKey = false
+			}
+			i = end - 1
+		default:
+			if depth == 0 {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+func ambiguousModelKey(key string, seen map[string]bool) bool {
+	for _, field := range []string{modelKey, modelIDKey} {
+		if !strings.EqualFold(key, field) {
+			continue
+		}
+		if key != field || seen[field] {
+			return true
+		}
+		seen[field] = true
+	}
+	return false
+}

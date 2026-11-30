@@ -346,3 +346,10 @@ func TestStoreSelector_RefusesAnAmbiguousChatBody(t *testing.T) {
 	require.ErrorIs(t, err, appproxy.ErrAmbiguousRequestBody)
 	assert.Nil(t, sel)
 }
+
+func TestStoreSelector_RefusesAModelFieldNotSpelledModel(t *testing.T) {
+	req := &infracontext.RequestContext{ProxyCapability: "embeddings", Body: []byte(`{"model":"gpt6","Model":"gpt-4.1","input":"hi"}`)}
+	sel, err := newStoreFixture(grantD).choose(newStoreSelector(workedCatalog), req)
+	require.ErrorIs(t, err, appproxy.ErrAmbiguousRequestBody)
+	assert.Nil(t, sel)
+}

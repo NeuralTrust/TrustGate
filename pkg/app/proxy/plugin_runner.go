@@ -81,7 +81,7 @@ func (f *forwarder) runPreRequest(
 // rate-limit token and never reaches a guardrail. Then the gateway plan
 // limit is charged.
 func (f *forwarder) Precheck(ctx context.Context, gatewayID ids.GatewayID, req *infracontext.RequestContext) (*ForwardResult, error) {
-	if ambiguousChatBody(req) {
+	if ambiguousChatBody(req) || ambiguousModelBody(req) {
 		return nil, ErrAmbiguousRequestBody
 	}
 	if malformedChatMessages(req) {
