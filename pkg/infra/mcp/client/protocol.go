@@ -144,6 +144,21 @@ func mapRPCError(err error) error {
 	return err
 }
 
+// transportRejectedCode and transportRejectedMessage are how the MCP SDK
+// reports a call its transport refused (its jsonrpc2.ErrRejected, which is
+// internal): among others, one the server answered with 429 or 5xx.
+const (
+	transportRejectedCode    = -32005
+	transportRejectedMessage = "rejected by transport"
+)
+
+// isTransportRejection reports whether the first JSON-RPC error in err is the
+// SDK's own transport rejection rather than an error the upstream sent.
+func isTransportRejection(err error) bool {
+	je, ok := errors.AsType[*jsonrpc.Error](err)
+	return ok && je.Code == transportRejectedCode && je.Message == transportRejectedMessage
+}
+
 // upstreamData keeps what the upstream sent, nested, next to the code it used,
 // so a client reading the relayed error finds none of the fields it would read
 // from the gateway's own answer under that code.

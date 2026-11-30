@@ -389,15 +389,16 @@ func (d *RPCDispatcher) programCall(
 	}
 	if isGatewayToolName(call.Name) || IsCodeModeToolName(call.Name) {
 		res := callError("NotAllowedError", call.Name+" is one of the gateway's own tools; a program calls the user's tools only.")
-		finishProgramSpan(span, res, nil)
+		finishProgramSpan(span, res, nil, 0)
 		return done(res, nil)
 	}
-	res, err := d.programCallTraced(ctx, req, program, call, &target)
-	finishProgramSpan(span, res, err)
+	var upstreamStatus int
+	res, err := d.programCallTraced(ctx, req, program, call, &target, &upstreamStatus)
+	finishProgramSpan(span, res, err, upstreamStatus)
 	return done(res, err)
 }
 
-func (d *RPCDispatcher) programCallTraced(ctx context.Context, req dispatchRequest, program string, call jsrun.Call, resolved **ResolvedTool) (jsrun.CallResult, error) {
+func (d *RPCDispatcher) programCallTraced(ctx context.Context, req dispatchRequest, program string, call jsrun.Call, resolved **ResolvedTool, upstreamStatus *int) (jsrun.CallResult, error) {
 	if err := d.checkRateLimit(ctx, req.consumer); err != nil {
 		return jsrun.CallResult{}, err
 	}
@@ -410,6 +411,10 @@ func (d *RPCDispatcher) programCallTraced(ctx context.Context, req dispatchReque
 	d.searchStats.called(ctx, req.consumer, program, call.Name, toolInvocation{target: target}, nil)
 	result, _, err := d.invokeResolved(ctx, req, target, call.Arguments, nil)
 	if err != nil {
+		var refused *UpstreamStatusError
+		if errors.As(err, &refused) {
+			*upstreamStatus = refused.Status
+		}
 		return invokeFailure(err, call.Name)
 	}
 	return programValue(result), nil
@@ -454,10 +459,13 @@ func callerSafeText(tool string, err error) string {
 		notServing     *ServerNotServingError
 		notPermitted   *ToolNotPermittedError
 		rejectedClient *OAuthClientRejectedError
+		refused        *UpstreamStatusError
 	)
 	switch {
 	case errors.As(err, &rejectedClient):
 		return rejectedClient.Error()
+	case errors.As(err, &refused):
+		return refused.Error()
 	case errors.As(err, &notConnected):
 		return notConnected.Error()
 	case errors.As(err, &notServing):
@@ -488,6 +496,12 @@ func invokeFailure(err error, tool string) (jsrun.CallResult, error) {
 	var consent *ConsentRequiredError
 	if errors.As(err, &consent) {
 		return jsrun.CallResult{}, err
+	}
+	// Before the RPCError case: for 429 and 5xx this wraps the SDK's
+	// "rejected by transport", which says nothing.
+	var refused *UpstreamStatusError
+	if errors.As(err, &refused) {
+		return callError("ToolError", refused.Error()), nil
 	}
 	var rpcErr *RPCError
 	if errors.As(err, &rpcErr) {
@@ -652,8 +666,9 @@ func startProgramSpan(ctx context.Context, program, tool string) *trace.Span {
 }
 
 // finishProgramSpan records how a program's call ended, on the terms the
-// request's own span uses for a direct call.
-func finishProgramSpan(span *trace.Span, res jsrun.CallResult, err error) {
+// request's own span uses for a direct call. upstreamStatus is the HTTP error
+// status the upstream answered with, when it refused or failed the call.
+func finishProgramSpan(span *trace.Span, res jsrun.CallResult, err error, upstreamStatus int) {
 	if span == nil {
 		return
 	}
@@ -682,6 +697,10 @@ func finishProgramSpan(span *trace.Span, res jsrun.CallResult, err error) {
 		case "PolicyError":
 			span.SetMCPStatus(http.StatusForbidden, int(CodePolicyBlocked))
 		default:
+			if upstreamStatus != 0 {
+				span.SetMCPStatus(upstreamStatus, 0)
+				return
+			}
 			// The tool answered, with an error: the call reached it.
 			span.SetMCPStatus(http.StatusOK, 0)
 		}

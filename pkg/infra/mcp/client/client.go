@@ -448,8 +448,34 @@ func (s *Session) Ping(ctx context.Context) error {
 
 type unauthorizedTrackerKey struct{}
 
+// refusalTrackerKey holds the operation's *refusalTracker.
+type refusalTrackerKey struct{}
+
+// refusalTracker holds the HTTP error status (other than 401) an upstream
+// answered one of an operation's requests with.
+type refusalTracker struct {
+	mu     sync.Mutex
+	status int
+}
+
+func (t *refusalTracker) record(status int) {
+	t.mu.Lock()
+	t.status = status
+	t.mu.Unlock()
+}
+
+func (t *refusalTracker) recorded() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.status
+}
+
+// trackUnauthorized marks ctx so the transport records, for this operation, a
+// 401 (the refresh retry's signal) and any other HTTP error status (read by
+// mapSessionError).
 func trackUnauthorized(ctx context.Context) (context.Context, *atomic.Bool) {
 	tracker := &atomic.Bool{}
+	ctx = context.WithValue(ctx, refusalTrackerKey{}, &refusalTracker{})
 	return context.WithValue(ctx, unauthorizedTrackerKey{}, tracker), tracker
 }
 
@@ -460,7 +486,20 @@ func mapSessionError(ctx context.Context, err error, unauthorized *atomic.Bool) 
 	if err != nil && unauthorized.Load() {
 		return fmt.Errorf("%w: %w", appmcp.ErrUpstreamUnauthorized, err)
 	}
-	return mapRPCError(err)
+	mapped := mapRPCError(err)
+	if mapped == nil || (appmcp.IsRPCError(mapped) && !isTransportRejection(err)) {
+		return mapped
+	}
+	// The upstream answered with an HTTP error status and no JSON-RPC error of
+	// its own. The SDK reduces that to the status text, or to "rejected by
+	// transport" for 429 and 5xx; say which status, so the caller is not told
+	// "internal error".
+	if tracker, ok := ctx.Value(refusalTrackerKey{}).(*refusalTracker); ok {
+		if status := tracker.recorded(); status != 0 {
+			return &appmcp.UpstreamStatusError{Status: status, Err: mapped}
+		}
+	}
+	return mapped
 }
 
 func (s *Session) lock() error {
