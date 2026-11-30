@@ -52,7 +52,7 @@ func invokeUpstream[T any](
 }
 
 func invokeResolvedUpstream[T any](c *composer, ctx context.Context, rc *appconsumer.RoutableConsumer, reg *registrydomain.Registry, target Target, invoke func(Upstream) (T, error)) (T, error) {
-	out, err := invokeTarget(c, ctx, target, invoke)
+	out, err := invokeTarget(c, ctx, reg, target, invoke)
 	if !errors.Is(err, ErrUpstreamUnauthorized) || c.creds == nil {
 		return out, err
 	}
@@ -80,7 +80,7 @@ func invokeResolvedUpstream[T any](c *composer, ctx context.Context, rc *appcons
 		var zero T
 		return zero, ctxErr
 	}
-	out, err = invokeTarget(c, ctx, target, invoke)
+	out, err = invokeTarget(c, ctx, reg, target, invoke)
 	if errors.Is(err, ErrUpstreamUnauthorized) {
 		return out, rejectRefreshed(c, ctx, rc, reg, err)
 	}
@@ -106,6 +106,7 @@ func rejectRefreshed(c *composer, ctx context.Context, rc *appconsumer.RoutableC
 func invokeTarget[T any](
 	c *composer,
 	ctx context.Context,
+	reg *registrydomain.Registry,
 	target Target,
 	invoke func(Upstream) (T, error),
 ) (T, error) {
@@ -121,5 +122,21 @@ func invokeTarget[T any](
 		var zero T
 		return zero, err
 	}
-	return invoke(up)
+	out, err := invoke(up)
+	return out, nameUpstreamRefusal(err, reg)
+}
+
+// nameUpstreamRefusal names reg on an UpstreamStatusError the client returned
+// without a server. It builds a new error instead of setting the field: a
+// discovery error can be cached and handed to several callers.
+func nameUpstreamRefusal(err error, reg *registrydomain.Registry) error {
+	var refused *UpstreamStatusError
+	if reg == nil || !errors.As(err, &refused) || refused.Server != "" {
+		return err
+	}
+	named := &UpstreamStatusError{Server: inventoryServerName(reg), Status: refused.Status, Err: refused.Err}
+	if err != error(refused) {
+		named.Err = err
+	}
+	return named
 }

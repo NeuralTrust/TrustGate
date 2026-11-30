@@ -109,12 +109,12 @@ func (e *OAuthClientRejectedError) Error() string {
 		"an administrator updates its client ID or secret on the server in the console", e.Server, code)
 }
 
-// UpstreamStatusError is a call an upstream answered with an HTTP error status
-// instead of a result: refused (403, often a firewall in front of the server
-// objecting to what the arguments contain), throttled (429) or failing (5xx).
-// The text names the server and the status, never the upstream's body, so it
-// can be told to the caller as it is; Err keeps the transport's own error for
-// the log.
+// UpstreamStatusError is a request an upstream answered with an HTTP error
+// status instead of a result: refused (403, often a firewall in front of the
+// server objecting to what the arguments contain), throttled (429) or failing
+// (5xx). The text names the server and the status, never the upstream's body,
+// so it can be told to the caller as it is; Err keeps the transport's own
+// error for the log.
 type UpstreamStatusError struct {
 	Server string
 	Status int
@@ -126,14 +126,17 @@ func (e *UpstreamStatusError) Error() string {
 	if server == "" {
 		server = "the upstream MCP server"
 	}
-	status := fmt.Sprintf("HTTP %d %s", e.Status, http.StatusText(e.Status))
+	status := fmt.Sprintf("HTTP %d", e.Status)
+	if text := http.StatusText(e.Status); text != "" {
+		status += " " + text
+	}
 	switch {
 	case e.Status == http.StatusTooManyRequests:
-		return fmt.Sprintf("%s is limiting calls (%s); try again later", server, status)
+		return fmt.Sprintf("%s is limiting requests (%s); try again later", server, status)
 	case e.Status >= http.StatusInternalServerError:
-		return fmt.Sprintf("%s failed the call (%s)", server, status)
+		return fmt.Sprintf("%s failed the request (%s)", server, status)
 	}
-	return fmt.Sprintf("%s refused the call (%s)", server, status)
+	return fmt.Sprintf("%s refused the request (%s)", server, status)
 }
 
 func (e *UpstreamStatusError) Unwrap() error { return e.Err }

@@ -690,9 +690,6 @@ func TestSessionCloseCancelsActiveCall(t *testing.T) {
 	}
 }
 
-// ClickHouse Cloud's firewall answered a tools/call carrying "../../" in its
-// query with 403. The SDK reduces that to "sending tools/call: Forbidden", and
-// the caller was told "internal error". The status now travels with the error.
 func TestSession_NamesAnHTTPErrorStatusOnACall(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{http.StatusForbidden, http.StatusBadGateway} {
@@ -725,8 +722,6 @@ func TestSession_NamesAnHTTPErrorStatusOnACall(t *testing.T) {
 	}
 }
 
-// An HTTP error that carries the upstream's own JSON-RPC error is that error,
-// relayed as before: its message says more than the status does.
 func TestSession_KeepsTheUpstreamsJSONRPCErrorBehindAnHTTPError(t *testing.T) {
 	t.Parallel()
 	srv := newUpstream(t, addEchoTool, func(next http.Handler) http.Handler {
@@ -750,5 +745,28 @@ func TestSession_KeepsTheUpstreamsJSONRPCErrorBehindAnHTTPError(t *testing.T) {
 	var rpcErr *appmcp.RPCError
 	if !errors.As(err, &rpcErr) || rpcErr.Code != -32602 || rpcErr.Message != "unknown table events_v9" {
 		t.Fatalf("error = %v, want RPCError -32602 \"unknown table events_v9\"", err)
+	}
+}
+
+func TestSession_AnExpiredSessionIsNotARefusal(t *testing.T) {
+	t.Parallel()
+	srv := newUpstream(t, addEchoTool, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if readRequestMethod(t, req) == "tools/call" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
+	sess := connect(t, appmcp.Target{URL: srv.URL})
+
+	_, err := sess.CallTool(context.Background(), "echo", json.RawMessage(`{"text":"x"}`))
+	if err == nil {
+		t.Fatal("a call on an expired session succeeded")
+	}
+	var refused *appmcp.UpstreamStatusError
+	if errors.As(err, &refused) {
+		t.Fatalf("error = %q, want the expired session, not a refusal", refused.Error())
 	}
 }

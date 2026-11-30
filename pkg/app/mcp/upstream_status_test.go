@@ -32,10 +32,11 @@ func TestUpstreamStatusError_NamesTheServerAndTheStatus(t *testing.T) {
 		err  *UpstreamStatusError
 		want string
 	}{
-		{&UpstreamStatusError{Server: "ClickHouse", Status: http.StatusForbidden}, "ClickHouse refused the call (HTTP 403 Forbidden)"},
-		{&UpstreamStatusError{Server: "ClickHouse", Status: http.StatusBadGateway}, "ClickHouse failed the call (HTTP 502 Bad Gateway)"},
-		{&UpstreamStatusError{Server: "ClickHouse", Status: http.StatusTooManyRequests}, "ClickHouse is limiting calls (HTTP 429 Too Many Requests); try again later"},
-		{&UpstreamStatusError{Status: http.StatusNotFound}, "the upstream MCP server refused the call (HTTP 404 Not Found)"},
+		{&UpstreamStatusError{Server: "ClickHouse", Status: http.StatusForbidden}, "ClickHouse refused the request (HTTP 403 Forbidden)"},
+		{&UpstreamStatusError{Server: "ClickHouse", Status: http.StatusBadGateway}, "ClickHouse failed the request (HTTP 502 Bad Gateway)"},
+		{&UpstreamStatusError{Server: "ClickHouse", Status: http.StatusTooManyRequests}, "ClickHouse is limiting requests (HTTP 429 Too Many Requests); try again later"},
+		{&UpstreamStatusError{Status: http.StatusNotFound}, "the upstream MCP server refused the request (HTTP 404 Not Found)"},
+		{&UpstreamStatusError{Server: "ClickHouse", Status: 599}, "ClickHouse failed the request (HTTP 599)"},
 	} {
 		if got := tc.err.Error(); got != tc.want {
 			t.Errorf("Error() = %q, want %q", got, tc.want)
@@ -43,8 +44,6 @@ func TestUpstreamStatusError_NamesTheServerAndTheStatus(t *testing.T) {
 	}
 }
 
-// The client knows the status, not the server; the composer, which routed the
-// call, names it.
 func TestComposer_InvokeNamesTheServerThatRefusedTheCall(t *testing.T) {
 	t.Parallel()
 	reg := mcpRegistry(t, "ClickHouse", "https://mcp.clickhouse.example/mcp")
@@ -65,13 +64,11 @@ func TestComposer_InvokeNamesTheServerThatRefusedTheCall(t *testing.T) {
 	if !errors.As(err, &refused) {
 		t.Fatalf("Invoke error = %v, want UpstreamStatusError", err)
 	}
-	if want := "ClickHouse refused the call (HTTP 403 Forbidden)"; refused.Error() != want {
+	if want := "ClickHouse refused the request (HTTP 403 Forbidden)"; refused.Error() != want {
 		t.Fatalf("Invoke error = %q, want %q", refused.Error(), want)
 	}
 }
 
-// A program is told what a direct caller is told, even for a 5xx the SDK
-// reports as a JSON-RPC "rejected by transport".
 func TestCodeMode_AnHTTPErrorIsNamedToTheProgram(t *testing.T) {
 	t.Parallel()
 	for _, err := range []error{
@@ -90,8 +87,6 @@ func TestCodeMode_AnHTTPErrorIsNamedToTheProgram(t *testing.T) {
 	}
 }
 
-// The program's span for a refused call carries the upstream's status, as a
-// direct call's does, not the 200 of a tool that answered with an error.
 func TestCodeMode_ARefusedCallsSpanCarriesTheUpstreamStatus(t *testing.T) {
 	t.Parallel()
 	refused := &UpstreamStatusError{Server: "ClickHouse", Status: http.StatusForbidden}
@@ -108,5 +103,42 @@ func TestCodeMode_ARefusedCallsSpanCarriesTheUpstreamStatus(t *testing.T) {
 	finishProgramSpan(answered, callError("ToolError", "no such table"), nil, 0)
 	if attrs, _ := answered.MCPAttrsCopy(); attrs.UpstreamStatus != http.StatusOK {
 		t.Fatalf("a tool that answered with an error: span = %+v, want 200", attrs)
+	}
+}
+
+func TestComposer_AFailClosedListNamesTheServerThatRefusedIt(t *testing.T) {
+	t.Parallel()
+	reg := mcpRegistry(t, "ClickHouse", "https://mcp.clickhouse.example/mcp")
+	cause := &UpstreamStatusError{Status: http.StatusForbidden, Err: errors.New("sending tools/list: Forbidden")}
+	up := &fakeUpstream{listErr: cause}
+	c := newTestComposer(&fakeDialer{upstreams: map[string]*fakeUpstream{"https://mcp.clickhouse.example/mcp": up}})
+	rc := routable(&consumerdomain.Consumer{Type: consumerdomain.TypeMCP, MCP: &consumerdomain.MCPPolicy{FailMode: consumerdomain.FailModeClosed}}, reg)
+
+	_, err := c.ListTools(context.Background(), rc)
+	var refused *UpstreamStatusError
+	if !errors.Is(err, ErrUpstreamUnavailable) || !errors.As(err, &refused) {
+		t.Fatalf("ListTools error = %v, want ErrUpstreamUnavailable wrapping an UpstreamStatusError", err)
+	}
+	if want := "ClickHouse refused the request (HTTP 403 Forbidden)"; refused.Error() != want {
+		t.Fatalf("ListTools error = %q, want %q", refused.Error(), want)
+	}
+	if cause.Server != "" {
+		t.Fatalf("the upstream's error was changed in place: Server = %q", cause.Server)
+	}
+}
+
+func TestComposer_AnyUpstreamRequestNamesTheServerThatRefusedIt(t *testing.T) {
+	t.Parallel()
+	reg := mcpRegistry(t, "ClickHouse", "https://mcp.clickhouse.example/mcp")
+	up := &fakeUpstream{callErr: &UpstreamStatusError{Status: http.StatusForbidden}}
+	c := newTestComposer(&fakeDialer{upstreams: map[string]*fakeUpstream{"https://mcp.clickhouse.example/mcp": up}})
+	rc := routable(&consumerdomain.Consumer{Type: consumerdomain.TypeMCP, MCP: &consumerdomain.MCPPolicy{FailMode: consumerdomain.FailModeOpen}}, reg)
+
+	_, err := invokeUpstream(c.(*composer), context.Background(), rc, reg, func(up Upstream) (json.RawMessage, error) {
+		return up.CallTool(context.Background(), "read", nil)
+	})
+	var refused *UpstreamStatusError
+	if !errors.As(err, &refused) || refused.Server != "ClickHouse" {
+		t.Fatalf("error = %v, want an UpstreamStatusError naming ClickHouse", err)
 	}
 }

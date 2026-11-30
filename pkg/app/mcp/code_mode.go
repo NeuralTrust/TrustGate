@@ -497,8 +497,6 @@ func invokeFailure(err error, tool string) (jsrun.CallResult, error) {
 	if errors.As(err, &consent) {
 		return jsrun.CallResult{}, err
 	}
-	// Before the RPCError case: for 429 and 5xx this wraps the SDK's
-	// "rejected by transport", which says nothing.
 	var refused *UpstreamStatusError
 	if errors.As(err, &refused) {
 		return callError("ToolError", refused.Error()), nil
@@ -667,7 +665,7 @@ func startProgramSpan(ctx context.Context, program, tool string) *trace.Span {
 
 // finishProgramSpan records how a program's call ended, on the terms the
 // request's own span uses for a direct call. upstreamStatus is the HTTP error
-// status the upstream answered with, when it refused or failed the call.
+// status the upstream answered with, when it refused or failed the request.
 func finishProgramSpan(span *trace.Span, res jsrun.CallResult, err error, upstreamStatus int) {
 	if span == nil {
 		return
