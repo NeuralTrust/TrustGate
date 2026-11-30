@@ -194,3 +194,29 @@ func TestPlugin_LimitPer_AutoMeetsTheServedModelsRule(t *testing.T) {
 
 	assert.Equal(t, http.StatusTooManyRequests, admit(p, settings, aliceScope, auto()))
 }
+
+// A failover between the stages restamps the default model; the spend stays on
+// the per_model rule of the model the request was admitted under.
+func TestPlugin_LimitPer_ModelRuleSurvivesAFailover(t *testing.T) {
+	now := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
+	p, _ := newClockedPlugin(t, &now)
+	settings := limitPerSettings(map[string]any{
+		"limit_per": "model",
+		"per_model": true,
+		"rules":     []map[string]any{{"model": "gpt-default", "max": 50, "time_window": "1h"}},
+	})
+	auto := func() *infracontext.RequestContext {
+		req := llmRequest(`{}`, nil)
+		req.RequestedModel = "auto"
+		req.DefaultModel = "gpt-default"
+		return req
+	}
+
+	req := auto()
+	_, err := p.Execute(context.Background(), scopedInput(policy.StagePreRequest, settings, req, &infracontext.ResponseContext{}, aliceScope))
+	require.NoError(t, err)
+	req.DefaultModel = "gpt-other"
+	spend(t, p, settings, aliceScope, req, 60)
+
+	assert.Equal(t, http.StatusTooManyRequests, admit(p, settings, aliceScope, auto()))
+}

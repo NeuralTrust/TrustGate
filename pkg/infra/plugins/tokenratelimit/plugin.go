@@ -108,6 +108,10 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 	if !cfg.limits() {
 		return &appplugins.Result{StatusCode: http.StatusOK}, nil
 	}
+	if cfg.Mode() == limitper.Model {
+		cfg.ruleModel = admittedRuleModel(cfg, in.Request, "token_rate_limiter.rule_model."+in.Config.ID, in.Stage)
+		cfg.hasRuleModel = true
+	}
 	base := aggregateKey(in.Config.ID, dimension, subject, cfg.groupBy.KeySuffix(in.Request)) + counter.Suffix
 	if counter.Dimension != "" {
 		dimension = counter.Dimension
@@ -143,6 +147,22 @@ func (c *config) counterFor(scope appplugins.RuntimeScope, req *infracontext.Req
 	default:
 		return limitper.Counter{Applies: true}
 	}
+}
+
+func admittedRuleModel(cfg *config, req *infracontext.RequestContext, metaKey string, stage policy.Stage) string {
+	if stage == policy.StagePostResponse {
+		if m, ok := req.Metadata[metaKey].(string); ok {
+			return m
+		}
+	}
+	m := modelFor(cfg, req)
+	if stage == policy.StagePreRequest {
+		if req.Metadata == nil {
+			req.Metadata = map[string]any{}
+		}
+		req.Metadata[metaKey] = m
+	}
+	return m
 }
 
 func admittedModel(req *infracontext.RequestContext, metaKey string, stage policy.Stage) string {

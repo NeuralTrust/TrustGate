@@ -93,6 +93,11 @@ type config struct {
 	limitper.Spec `mapstructure:",squash"`
 
 	groupBy appplugins.GroupBy
+	// ruleModel is the model a limit_per model request was admitted under,
+	// fixed for the whole request so a failover cannot move its spend to
+	// another model's rule.
+	ruleModel    string
+	hasRuleModel bool
 }
 
 var limitModes = []string{limitper.Shared, limitper.Application, limitper.APIKey, limitper.Model, limitper.Header}

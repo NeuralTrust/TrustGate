@@ -198,11 +198,15 @@ func resolvedModel(req *infracontext.RequestContext) string {
 }
 
 // modelFor names the model a request is counted against. A key-partitioned
-// policy falls back to the default model of the routed registry when the
-// request names none (no model, auto, a pool), so a hard limit cannot be
-// dodged by leaving the model out; every other policy keeps counting such a
-// request under the requested ref, as it always has.
+// or limit_per model policy falls back to the default model of the routed
+// registry when the request names none (no model, auto, a pool), so a limit
+// cannot be dodged by leaving the model out; every other policy keeps counting
+// such a request under the requested ref, as it always has. A limit_per model
+// policy keeps the model the request was admitted under.
 func modelFor(cfg *config, req *infracontext.RequestContext) string {
+	if cfg.hasRuleModel {
+		return cfg.ruleModel
+	}
 	return chargedModel(req, cfg.keyPartitioned() || cfg.Mode() == limitper.Model)
 }
 
