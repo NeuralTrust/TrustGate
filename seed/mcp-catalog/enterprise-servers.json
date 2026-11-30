@@ -6316,6 +6316,22 @@
           "name": "create_draft"
         },
         {
+          "description": "Updates an existing draft email in the authenticated user's Gmail account.",
+          "name": "update_draft"
+        },
+        {
+          "description": "Sends a new email message immediately from the authenticated user's Gmail account.",
+          "name": "send_message"
+        },
+        {
+          "description": "Replies to a specific email message in the authenticated user's Gmail account.",
+          "name": "reply"
+        },
+        {
+          "description": "Forwards a specific email message in the authenticated user's Gmail account.",
+          "name": "forward"
+        },
+        {
           "description": "List draft emails in the mailbox.",
           "name": "list_drafts"
         },
@@ -6402,6 +6418,18 @@
         {
           "description": "Create a new Gmail label.",
           "name": "create_label"
+        },
+        {
+          "description": "Creates a new email filter and routing rule in the authenticated user's Gmail account.",
+          "name": "create_filter"
+        },
+        {
+          "description": "Modifies an existing label's name, color, and visibility settings in the user's Gmail account.",
+          "name": "update_label"
+        },
+        {
+          "description": "Lists the user-defined email filters and routing rules in the authenticated user's Gmail account.",
+          "name": "list_filters"
         }
       ]
     },
@@ -6529,16 +6557,44 @@
           "name": "get_file_permissions"
         },
         {
+          "description": "Call this tool to find general metadata about a user's shared drive.",
+          "name": "get_shared_drive_metadata"
+        },
+        {
+          "description": "Call this tool to list the revisions of a Google Drive file.",
+          "name": "list_file_revisions"
+        },
+        {
           "description": "Call this tool to find recent files for a user specified a sort order.",
           "name": "list_recent_files"
+        },
+        {
+          "description": "Search for shared drives using a structured query (syntax: `query_term operator values`).",
+          "name": "list_shared_drives"
         },
         {
           "description": "Read the content of a Drive file.",
           "name": "read_file_content"
         },
         {
+          "description": "Call this tool to request access to a Google Drive file.",
+          "name": "request_access"
+        },
+        {
           "description": "Search Drive files matching a query.",
           "name": "search_files"
+        },
+        {
+          "description": "Moves a Google Drive file to the user's trash.",
+          "name": "trash_file"
+        },
+        {
+          "description": "Call this tool to update the metadata of, or lock/unlock, a Google Drive file.",
+          "name": "update_file"
+        },
+        {
+          "description": "Call this tool to upload a new content revision for an existing blob file in Google Drive.",
+          "name": "upload_file_revision"
         }
       ]
     },
