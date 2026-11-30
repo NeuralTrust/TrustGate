@@ -353,10 +353,12 @@ func ambiguousChatBody(req *infracontext.RequestContext) bool {
 	return adapter.IsChatRequest(req.ProxyCapability, format) && adapter.HasAmbiguousKeys(format, req.Body)
 }
 
-// ambiguousModelBody reports a JSON body whose top-level model field is not
-// spelled one way. It holds for every capability, not only chat: routing,
-// budgets and the model allowlist read the model one way and the upstream
-// another. A native Bedrock body names its model in the path.
+// ambiguousRequestBody is the body check every entry point runs before routing.
+func ambiguousRequestBody(req *infracontext.RequestContext) bool {
+	return ambiguousChatBody(req) || ambiguousModelBody(req)
+}
+
+// A native Bedrock body names its model in the path.
 func ambiguousModelBody(req *infracontext.RequestContext) bool {
 	if req == nil || len(req.Body) == 0 || req.IsBedrockNative() {
 		return false

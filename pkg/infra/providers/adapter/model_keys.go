@@ -14,15 +14,23 @@
 
 package adapter
 
-import "strings"
+import (
+	"bytes"
+	"strings"
+)
 
 // HasAmbiguousModelKey reports a JSON object body whose top-level model field
 // is not spelled one way: a key that is "model" or "modelId" but for case, or
 // either repeated. The gateway reads the model both with case-insensitive
 // struct decoding and by exact key, and the upstream by exact key, so such a
 // body could be routed, limited and priced as one model and served as another.
+// A body that opens a JSON object but is not valid JSON, or starts with a byte
+// order mark, reports true as well: the gateway would read no model from it.
 // A body that is not a JSON object reports false.
 func HasAmbiguousModelKey(b []byte) bool {
+	if looksLikeJSONObject(b) && !decodableBody(b) {
+		return true
+	}
 	depth := 0
 	atKey := false
 	seen := map[string]bool{}
@@ -83,4 +91,13 @@ func ambiguousModelKey(key string, seen map[string]bool) bool {
 		seen[field] = true
 	}
 	return false
+}
+
+// looksLikeJSONObject reports a body that opens a JSON object, with or
+// without a byte order mark, so a malformed one is refused rather than read
+// as having no model.
+func looksLikeJSONObject(b []byte) bool {
+	b = bytes.TrimPrefix(b, utf8BOM)
+	b = bytes.TrimLeft(b, " \t\r\n")
+	return len(b) > 0 && b[0] == '{'
 }

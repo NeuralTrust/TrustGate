@@ -38,6 +38,10 @@ func TestHasAmbiguousModelKey(t *testing.T) {
 		{"model inside a string value", `{"model":"a","input":"\"Model\":\"b\""}`, false},
 		{"similar keys", `{"models":["a"],"model_name":"b","model":"c"}`, false},
 		{"array body", `[{"Model":"a"}]`, false},
+		{"byte order mark", "\xef\xbb\xbf{\"model\":\"a\"}", true},
+		{"invalid escape before the model", `{"\q":0,"model":"a","Model":"b"}`, true},
+		{"two objects", `{"model":"a"}{"model":"b"}`, true},
+		{"truncated object", `{"model":"a"`, true},
 		{"not json", `--boundary\r\nContent-Disposition: form-data; name="Model"`, false},
 		{"empty", ``, false},
 	}
