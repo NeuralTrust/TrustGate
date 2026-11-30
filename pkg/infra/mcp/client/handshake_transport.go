@@ -87,8 +87,8 @@ func (t *handshakeRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 		// ("sending tools/call: Forbidden"): the status itself is recorded for
 		// the operation that sent the request (see trackUnauthorized). A 401
 		// is the refresh retry's signal and is recorded apart, below.
-		if tracker, ok := req.Context().Value(refusalTrackerKey{}).(*atomic.Int32); ok {
-			tracker.Store(int32(resp.StatusCode))
+		if tracker, ok := req.Context().Value(refusalTrackerKey{}).(*refusalTracker); ok {
+			tracker.record(resp.StatusCode)
 		}
 	}
 	if err == nil {
