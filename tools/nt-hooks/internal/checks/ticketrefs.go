@@ -24,7 +24,17 @@ import (
 // DefaultTicketPrefixes are the issue-tracker keys blocked when none are given.
 var DefaultTicketPrefixes = []string{"ENG", "RUN"}
 
-var trackerURL = regexp.MustCompile(`(?i)(linear\.app/|atlassian\.net)`)
+var trackerHosts = []string{"linear.app/", "atlassian.net"}
+
+func trackerLink(text string) string {
+	lower := strings.ToLower(text)
+	for _, host := range trackerHosts {
+		if strings.Contains(lower, host) {
+			return host
+		}
+	}
+	return ""
+}
 
 // TicketPattern builds the case-insensitive key pattern for prefixes.
 func TicketPattern(prefixes []string) *regexp.Regexp {
@@ -49,7 +59,7 @@ func ScanTicketRefs(lines []gitx.Line, prefixes []string) []Finding {
 			out = append(out, at(l, "ticket key "+m+" in content; keep ticket keys in branch names, commits and PRs"))
 			continue
 		}
-		if m := trackerURL.FindString(l.Text); m != "" {
+		if m := trackerLink(l.Text); m != "" {
 			out = append(out, at(l, "issue-tracker link ("+m+") in content"))
 		}
 	}
