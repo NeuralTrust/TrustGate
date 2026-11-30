@@ -448,8 +448,28 @@ func (s *Session) Ping(ctx context.Context) error {
 
 type unauthorizedTrackerKey struct{}
 
+type refusalTrackerKey struct{}
+
+type refusalTracker struct {
+	mu     sync.Mutex
+	status int
+}
+
+func (t *refusalTracker) record(status int) {
+	t.mu.Lock()
+	t.status = status
+	t.mu.Unlock()
+}
+
+func (t *refusalTracker) recorded() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.status
+}
+
 func trackUnauthorized(ctx context.Context) (context.Context, *atomic.Bool) {
 	tracker := &atomic.Bool{}
+	ctx = context.WithValue(ctx, refusalTrackerKey{}, &refusalTracker{})
 	return context.WithValue(ctx, unauthorizedTrackerKey{}, tracker), tracker
 }
 
@@ -460,7 +480,22 @@ func mapSessionError(ctx context.Context, err error, unauthorized *atomic.Bool) 
 	if err != nil && unauthorized.Load() {
 		return fmt.Errorf("%w: %w", appmcp.ErrUpstreamUnauthorized, err)
 	}
-	return mapRPCError(err)
+	mapped := mapRPCError(err)
+	if mapped == nil || (appmcp.IsRPCError(mapped) && !isTransportRejection(err)) {
+		return mapped
+	}
+	// The SDK reduces an HTTP error status with no JSON-RPC error to the
+	// status text, or to "rejected by transport" for 429 and 5xx. A 404 on a
+	// known session is an expired session, not a refusal.
+	if errors.Is(err, sdk.ErrSessionMissing) {
+		return mapped
+	}
+	if tracker, ok := ctx.Value(refusalTrackerKey{}).(*refusalTracker); ok {
+		if status := tracker.recorded(); status != 0 {
+			return &appmcp.UpstreamStatusError{Status: status, Err: mapped}
+		}
+	}
+	return mapped
 }
 
 func (s *Session) lock() error {
