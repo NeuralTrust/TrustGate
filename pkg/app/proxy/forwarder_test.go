@@ -1248,6 +1248,32 @@ func TestForward_RefusesAChatBodyWithAmbiguousKeys(t *testing.T) {
 	}
 }
 
+func TestForward_RefusesAModelFieldNotSpelledModel(t *testing.T) {
+	gatewayID := ids.New[ids.GatewayKind]()
+	rc := routableConsumerWith(gatewayID, backendFor(gatewayID, "openai"))
+	fwd := newTestForwarder(t, proxymocks.NewProviderInvoker(t))
+
+	for name, req := range map[string]*infracontext.RequestContext{
+		"embeddings model and Model": {ProxyCapability: "embeddings", SourceFormat: "openai_embeddings",
+			Body: []byte(`{"model":"text-embedding-3-small","Model":"text-embedding-3-large","input":"hi"}`)},
+		"embeddings only Model": {ProxyCapability: "embeddings", SourceFormat: "openai_embeddings",
+			Body: []byte(`{"Model":"text-embedding-3-large","input":"hi"}`)},
+		"images json MODEL": {ProxyCapability: "images", SourceFormat: "openai_images",
+			Body: []byte(`{"MODEL":"gpt-image-1","prompt":"a cat"}`)},
+		"chat only Model": {ProxyCapability: "chat", SourceFormat: "openai",
+			Body: []byte(`{"Model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`)},
+		"embeddings with a byte order mark": {ProxyCapability: "embeddings", SourceFormat: "openai_embeddings",
+			Body: []byte("\xef\xbb\xbf{\"model\":\"text-embedding-3-large\",\"input\":\"hi\"}")},
+		"embeddings that is not valid json": {ProxyCapability: "embeddings", SourceFormat: "openai_embeddings",
+			Body: []byte(`{"model":"text-embedding-3-small"}{"model":"text-embedding-3-large"}`)},
+		"auto with a leftover Model": {ProxyCapability: "chat", SourceFormat: "openai",
+			Body: []byte(`{"model":"auto","Model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`)},
+	} {
+		_, err := fwd.Forward(context.Background(), appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: req})
+		assert.ErrorIs(t, err, appproxy.ErrAmbiguousRequestBody, name)
+	}
+}
+
 func TestForward_LetsOtherBodiesThrough(t *testing.T) {
 	gatewayID := ids.New[ids.GatewayKind]()
 	rc := routableConsumerWith(gatewayID, backendFor(gatewayID, "openai"))
@@ -1419,6 +1445,23 @@ func TestForward_NonArrayMessagesNeverReachesTheUpstream(t *testing.T) {
 	assert.Nil(t, res)
 	invoker.AssertNotCalled(t, "Invoke", mock.Anything, mock.Anything, mock.Anything)
 	invoker.AssertNotCalled(t, "InvokeStream", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestPrecheck_ModelKeyCheckSkipsBodiesWithoutAJSONModelField(t *testing.T) {
+	gatewayID := ids.New[ids.GatewayKind]()
+	for name, req := range map[string]*infracontext.RequestContext{
+		"multipart images": {ProxyCapability: "images", SourceFormat: "openai_images",
+			Headers: map[string][]string{"Content-Type": {"multipart/form-data; boundary=x"}},
+			Body:    []byte("--x\r\nContent-Disposition: form-data; name=\"Model\"\r\n\r\ngpt-image-1\r\n--x--\r\n")},
+		"native bedrock names its model in the path": nativeForwardRequest("invoke", nativeModel, `{"prompt":"hi","Model":"x"}`),
+		"embeddings nested Model": {ProxyCapability: "embeddings", SourceFormat: "openai_embeddings",
+			Body: []byte(`{"model":"text-embedding-3-small","input":"hi","metadata":{"Model":"x"}}`)},
+	} {
+		limiter := ratelimitmocks.NewChecker(t)
+		limiter.EXPECT().Check(mock.Anything, gatewayID).Return(nil).Once()
+		_, err := newTestForwarderWithLimiter(t, proxymocks.NewProviderInvoker(t), limiter).Precheck(context.Background(), gatewayID, req)
+		assert.NoError(t, err, name)
+	}
 }
 
 func TestPrecheck_RefusesAnAmbiguousBodyBeforeTheRateLimit(t *testing.T) {

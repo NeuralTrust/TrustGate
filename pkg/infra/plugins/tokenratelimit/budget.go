@@ -26,6 +26,7 @@ import (
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/limitper"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/llmcost"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 )
@@ -40,6 +41,9 @@ type budgetWindow struct {
 	model     string
 	label     string
 	aggregate bool
+	// resetAt is when a calendar window's counter resets; zero for a rolling
+	// window, which resets when its counter key expires.
+	resetAt time.Time
 }
 
 func selectRule(cfg *config, model string) (budgetRule, bool) {
@@ -90,7 +94,7 @@ func windowsFor(cfg *config, base counterBase, model string, clock budgetClock) 
 	var windows []budgetWindow
 	if cfg.PerModel {
 		if r, ok := selectRule(cfg, model); ok {
-			keys, secs := periodWindow(base, r.TimeWindow, clock, ruleWindowSeconds(cfg, r))
+			keys, secs, resetAt := periodWindow(base, r.TimeWindow, clock, ruleWindowSeconds(cfg, r))
 			windows = append(windows, budgetWindow{
 				key:       modelKey(keys.key, r.Model),
 				legacyKey: modelKey(keys.legacy, r.Model),
@@ -100,11 +104,12 @@ func windowsFor(cfg *config, base counterBase, model string, clock budgetClock) 
 				windowSec: secs,
 				model:     r.Model,
 				label:     windowLabel(cfg, r.TimeWindow),
+				resetAt:   resetAt,
 			})
 		}
 	}
 	if cfg.Aggregate != nil {
-		keys, secs := periodWindow(base, cfg.Aggregate.TimeWindow, clock, aggregateWindowSeconds(cfg))
+		keys, secs, resetAt := periodWindow(base, cfg.Aggregate.TimeWindow, clock, aggregateWindowSeconds(cfg))
 		windows = append(windows, budgetWindow{
 			key:       keys.key,
 			legacyKey: keys.legacy,
@@ -114,20 +119,22 @@ func windowsFor(cfg *config, base counterBase, model string, clock budgetClock) 
 			windowSec: secs,
 			label:     windowLabel(cfg, cfg.Aggregate.TimeWindow),
 			aggregate: true,
+			resetAt:   resetAt,
 		})
 	}
 	return windows
 }
 
-func periodWindow(base counterBase, timeWindow string, clock budgetClock, rollingSeconds int) (counterBase, int) {
+func periodWindow(base counterBase, timeWindow string, clock budgetClock, rollingSeconds int) (keys counterBase, ttlSeconds int, resetAt time.Time) {
 	period, ttl, ok := calendarPeriod(timeWindow, clock.at, clock.now)
 	if !ok {
 		base.key = rollingKey(base.key, rollingSeconds)
-		return base, rollingSeconds
+		return base, rollingSeconds, time.Time{}
 	}
+	_, end, _, _ := calendarBounds(timeWindow, clock.at)
 	base.key = periodKey(base.key, period)
 	base.legacy = periodKey(base.legacy, period)
-	return base, ttl
+	return base, ttl, end
 }
 
 func windowLabel(cfg *config, timeWindow string) string {
@@ -201,12 +208,16 @@ func resolvedModel(req *infracontext.RequestContext) string {
 }
 
 // modelFor names the model a request is counted against. A key-partitioned
-// policy falls back to the default model of the routed registry when the
-// request names none (no model, auto, a pool), so a hard limit cannot be
-// dodged by leaving the model out; every other policy keeps counting such a
-// request under the requested ref, as it always has.
+// or limit_per model policy falls back to the default model of the routed
+// registry when the request names none (no model, auto, a pool), so a limit
+// cannot be dodged by leaving the model out; every other policy keeps counting
+// such a request under the requested ref, as it always has. A limit_per model
+// policy keeps the model the request was admitted under.
 func modelFor(cfg *config, req *infracontext.RequestContext) string {
-	return chargedModel(req, cfg.keyPartitioned())
+	if cfg.hasRuleModel {
+		return cfg.ruleModel
+	}
+	return chargedModel(req, cfg.keyPartitioned() || cfg.Mode() == limitper.Model)
 }
 
 // chargedModel is the model a request is counted against. With
@@ -216,15 +227,8 @@ func chargedModel(req *infracontext.RequestContext, servedDefault bool) string {
 	if req == nil {
 		return ""
 	}
-	if req.IsBedrockNative() {
-		// The model of a native Bedrock call is the identifier in its path, a
-		// literal one: never a routing reference, and never a field of its body.
-		return req.BedrockNative.ModelID
-	}
-	if len(req.Body) > 0 {
-		if m, err := adapter.ExtractModel(req.Body); err == nil && m != "" {
-			return m
-		}
+	if m, ok := limitper.ExplicitModel(req); ok {
+		return m
 	}
 	if servedDefault && req.DefaultModel != "" && !namesModel(req.RequestedModel) {
 		return req.DefaultModel
@@ -251,7 +255,8 @@ func (p *Plugin) budgetGate(
 	if req != nil {
 		provider = req.Provider
 	}
-	windows := windowsFor(cfg, base, model, p.clockFor(req))
+	clock := p.clockFor(req)
+	windows := windowsFor(cfg, base, model, clock)
 	if len(windows) == 0 {
 		if capTel != nil {
 			data := TokenRateLimiterData{
@@ -345,7 +350,17 @@ func (p *Plugin) budgetGate(
 	setTokenExtras(event, data)
 	appplugins.SetDecision(event, mode)
 
-	return p.handleExceeded(cfg, reportWindow, scope, model, req, mode, headers)
+	// A client retrying after Retry-After must clear every breached window.
+	retryAfter := func() int {
+		longest := 1
+		for i := range windows {
+			if exceeds(consumedByWindow[i], windows[i].max) {
+				longest = max(longest, p.windowReset(ctx, windows[i], clock.now))
+			}
+		}
+		return longest
+	}
+	return p.handleExceeded(cfg, reportWindow, scope, model, req, mode, headers, retryAfter)
 }
 
 func (p *Plugin) handleExceeded(
@@ -355,6 +370,7 @@ func (p *Plugin) handleExceeded(
 	req *infracontext.RequestContext,
 	mode policy.Mode,
 	headers map[string][]string,
+	retryAfter func() int,
 ) (*appplugins.Result, error) {
 	if !appplugins.Blocks(mode) {
 		return &appplugins.Result{StatusCode: http.StatusOK, Headers: headers}, nil
@@ -365,9 +381,9 @@ func (p *Plugin) handleExceeded(
 		if _, body, hdr, ok := llmcost.ApplyDowngrade(req, model, cfg.DowngradeTo); ok {
 			return &appplugins.Result{StatusCode: http.StatusOK, RequestBody: body, Headers: mergeHeaderValues(headers, hdr)}, nil
 		}
-		return nil, budgetExceededError(cfg.Unit, scope, w.label, withBudgetMeta(headers, cfg.Unit, scope, w.label))
+		return nil, budgetExceededError(cfg.Unit, scope, w.label, withBudgetMeta(headers, cfg.Unit, scope, w.label), retryAfter())
 	default:
-		return nil, budgetExceededError(cfg.Unit, scope, w.label, withBudgetMeta(headers, cfg.Unit, scope, w.label))
+		return nil, budgetExceededError(cfg.Unit, scope, w.label, withBudgetMeta(headers, cfg.Unit, scope, w.label), retryAfter())
 	}
 }
 

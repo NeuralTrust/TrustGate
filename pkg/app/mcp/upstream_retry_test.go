@@ -146,7 +146,7 @@ func TestInvokeTargetClosesWithLiveBoundedContext(t *testing.T) {
 	c := &composer{dialer: DialerFunc(func(context.Context, Target) (Upstream, error) { return up, nil })}
 	ctx, cancel := context.WithCancel(context.Background())
 
-	_, err := invokeTarget(c, ctx, Target{}, func(Upstream) ([]Tool, error) {
+	_, err := invokeTarget(c, ctx, nil, Target{}, func(Upstream) ([]Tool, error) {
 		cancel()
 		return nil, nil
 	})

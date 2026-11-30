@@ -297,7 +297,13 @@ upstream may read the other. Keys that differ in case stay allowed inside
 the objects the formats carry as free-form maps (JSON schemas, tool call
 arguments, `metadata`, `labels`, MCP `headers`), where both copies reach the
 decoder and the upstream alike. Embeddings, files, images and audio requests
-are not checked. The tool plugins still never forward such a body when they
+are not checked for those keys, but every JSON request body, whatever the
+capability, is refused the same way when its top-level model field is not
+spelled `model` once: `Model`, `MODEL`, a `modelId` key written in any other
+case (`ModelID`, `modelid`), or `model` or `modelId` repeated. A single exact
+`modelId` key passes this check, and routing still refuses it outside the
+formats that use it. A native Bedrock body, which names its model in the path,
+and a multipart body are not checked. The tool plugins still never forward such a body when they
 run outside the proxy: they send their own encoding of it instead.
 
 | Plugin | Changes | Effect on the cached prefix |
