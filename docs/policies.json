@@ -265,7 +265,7 @@
                       "key": "time_window",
                       "label": "Time Window",
                       "type": "string",
-                      "description": "Window duration such as 30s, 30m, 1h, or 1d, one second or longer. calendar_month and calendar_day reset at the start of each UTC month or day."
+                      "description": "Window duration such as 30s, 30m, 1h, or 1d, one second or longer. calendar_month and calendar_day reset at the start of each UTC month or day, and cannot be split by a request header (group_by_header)."
                     }
                   ]
                 }
@@ -287,7 +287,7 @@
                     "key": "time_window",
                     "label": "Time Window",
                     "type": "string",
-                    "description": "Window duration such as 30s, 30m, 1h, or 1d, one second or longer. calendar_month and calendar_day reset at the start of each UTC month or day."
+                    "description": "Window duration such as 30s, 30m, 1h, or 1d, one second or longer. calendar_month and calendar_day reset at the start of each UTC month or day, and cannot be split by a request header (group_by_header)."
                   }
                 ]
               },

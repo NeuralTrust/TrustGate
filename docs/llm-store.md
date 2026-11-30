@@ -509,7 +509,7 @@ served with (the route's default for `auto`). `api_key` does not limit
 requests without a key, and `application` and `group` do not limit requests
 without an application. On `token_rate_limiter`, `limit_per: api_key` is `partition: key`, and
 `partition: key` cannot be combined with another `limit_per`. A counter's key
-gains `:app:<id>`, `:grp:<id>` or `:mdl:@<provider>/<model>` for these modes (and
+gains `:app:<id>`, `:grp:<id>` or `:mdl:@<provider>/<model>` (a model ref over 128 bytes is keyed `:mdl:h<sha256>`) for these modes (and
 `:key:<kind>:<id>` on `rate_limiter`) and is unchanged for `shared`; a budget
 per API key keeps the `key:<kind>:<id>` layout above.
 
