@@ -197,9 +197,9 @@ func TestLegacyTokenLog_LoggerPanicNeverFailsTheCall(t *testing.T) {
 	if got := acceptUnary(t, interceptor, bearer); got != want {
 		t.Fatalf("identity = %+v, want %+v", got, want)
 	}
-	interceptor.legacyTokens.streamOpened(context.Background(), want, "dp-1")
+	counted := interceptor.legacyTokens.streamOpened(context.Background(), want, "dp-1")
 	interceptor.legacyTokens.streamAlive(context.Background(), want, "dp-1")
-	interceptor.legacyTokens.streamClosed(context.Background(), want)
+	interceptor.legacyTokens.streamClosed(context.Background(), want, counted)
 }
 
 func TestLegacyTokenLog_NormalTokensCostNothing(t *testing.T) {
@@ -213,13 +213,72 @@ func TestLegacyTokenLog_NormalTokensCostNothing(t *testing.T) {
 	} {
 		allocs := testing.AllocsPerRun(100, func() {
 			log.accepted(ctx, id, true)
-			log.streamOpened(ctx, id, "dp-1")
+			counted := log.streamOpened(ctx, id, "dp-1")
 			log.streamAlive(ctx, id, "dp-1")
-			log.streamClosed(ctx, id)
+			log.streamClosed(ctx, id, counted)
 		})
 		if allocs != 0 {
 			t.Fatalf("reporting %+v allocated %v times, want 0", id, allocs)
 		}
+	}
+}
+
+func TestLegacyTokenLog_PendingCountKeepsNormalTokensLockFree(t *testing.T) {
+	log, _ := newTestLegacyTokenLog(io.Discard)
+	for i := 0; i < legacyTokenLogMaxLines+1; i++ {
+		log.accepted(context.Background(), previousKeyIdentity("gw-"+strconv.Itoa(i)), true)
+	}
+	if log.pendingUntil.Load() == 0 {
+		t.Fatal("no suppressed count is pending")
+	}
+	log.mu.Lock() // a lock taken on this path would deadlock the test
+	defer log.mu.Unlock()
+	current := configsyncrevocation.Identity{Scope: "gw-ok", Signed: true, InstanceScoped: true}
+	allocs := testing.AllocsPerRun(100, func() {
+		log.accepted(context.Background(), current, true)
+		log.streamAlive(context.Background(), current, "dp-ok")
+	})
+	if allocs != 0 {
+		t.Fatalf("normal tokens allocated %v times while a count is pending, want 0", allocs)
+	}
+}
+
+func TestLegacyTokenLog_BoundsTheHelloInstanceID(t *testing.T) {
+	t.Parallel()
+	buf := &syncBuffer{}
+	log, _ := newTestLegacyTokenLog(buf)
+	shared := configsyncrevocation.Identity{Scope: "gw-1", Signed: true}
+	huge := strings.Repeat("i", 1<<20)
+
+	log.streamOpened(context.Background(), shared, huge+"a")
+	log.streamAlive(context.Background(), shared, huge+"b")
+
+	records := legacyTokenWarnings(t, buf)
+	if len(records) != 1 {
+		t.Fatalf("warnings = %d, want one: ids that share their first %d bytes are one data plane in the logs", len(records), legacyTokenLogMaxAttr)
+	}
+	if id, _ := records[0]["instance_id"].(string); len(id) != legacyTokenLogMaxAttr {
+		t.Fatalf("instance_id = %d bytes, want %d", len(id), legacyTokenLogMaxAttr)
+	}
+}
+
+func TestLegacyTokenLog_UncountedStreamIsNotTakenBack(t *testing.T) {
+	t.Parallel()
+	log, _ := newTestLegacyTokenLog(io.Discard)
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	log.meters = provider
+	id := previousKeyIdentity("gw-1")
+
+	counted := log.streamOpened(context.Background(), id, "dp-1")
+	log.streamClosed(context.Background(), id, false)
+	if got := legacyStreamGauge(t, reader)[eventTokenPreviousKey]; !counted || got != 1 {
+		t.Fatalf("gauge = %d after an uncounted close, want 1 (opened counted = %v)", got, counted)
+	}
+	log.streamClosed(context.Background(), id, counted)
+	if got := legacyStreamGauge(t, reader)[eventTokenPreviousKey]; got != 0 {
+		t.Fatalf("gauge = %d, want 0", got)
 	}
 }
 

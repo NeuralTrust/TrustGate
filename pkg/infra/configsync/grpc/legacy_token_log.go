@@ -49,26 +49,18 @@ var (
 	legacyTokenUnscopedAttrs    = metric.WithAttributeSet(attribute.NewSet(attribute.String("event", eventTokenWithoutInstanceID)))
 )
 
-// legacyTokenLog reports accepted config-sync tokens that stand in the way of
-// finishing a key rotation: ones only the previous signing secret verifies,
-// and signed ones without instance_id, which revocation cannot address.
-//
-// Metrics carry the complete picture: legacy_token_streams counts the open
-// Sync streams per event and drops back only when they close, so it reaches
-// zero on every replica only once no data plane still depends on the
-// previous secret. Logs name a sample: each (event, scope, data plane) at most
-// once per interval, re-logged while its Sync stream keeps sending
-// heartbeats, and at most legacyTokenLogMaxLines lines per interval in all.
-// Data planes older than stream heartbeats are logged only when they connect
-// or fetch a snapshot, so log silence never proves the previous secret is
-// unused; the streams metric does.
-//
-// It never changes a sync call. Tokens signed with the current key and bound
-// to an instance cost one atomic load, and a panic while reporting is
-// swallowed and counted.
+// legacyTokenLog reports accepted tokens that block finishing a signing-key
+// rotation: ones only the previous secret verifies, and signed ones without
+// instance_id, which revocation cannot address. No single signal proves the
+// previous secret unused: legacy_token_accepts sees every RPC but a Sync
+// stream only when it opens, and legacy_token_streams sees open Sync streams
+// only. Logs are a deduplicated, capped sample.
 type legacyTokenLog struct {
-	logger       *slog.Logger
-	now          func() time.Time
+	logger *slog.Logger
+	now    func() time.Time
+	// base anchors pendingUntil to the monotonic clock: the lock-free flush
+	// check compares offsets from it, so a wall-clock step cannot move it.
+	base         time.Time
 	pendingUntil atomic.Int64
 
 	meters      metric.MeterProvider
@@ -84,7 +76,7 @@ type legacyTokenLog struct {
 }
 
 func newLegacyTokenLog(logger *slog.Logger) *legacyTokenLog {
-	return &legacyTokenLog{logger: logger, now: time.Now, seen: make(map[[sha256.Size]byte]struct{})}
+	return &legacyTokenLog{logger: logger, now: time.Now, base: time.Now(), seen: make(map[[sha256.Size]byte]struct{})}
 }
 
 func isLegacyToken(id configsyncrevocation.Identity) bool {
@@ -101,7 +93,7 @@ func (l *legacyTokenLog) accepted(ctx context.Context, id configsyncrevocation.I
 		l.flushIfPending(ctx)
 		return
 	}
-	defer l.recoverReport()
+	defer l.recoverReport(ctx)
 	l.initMetrics()
 	l.addAccepts(ctx, id)
 	if warn {
@@ -109,14 +101,18 @@ func (l *legacyTokenLog) accepted(ctx context.Context, id configsyncrevocation.I
 	}
 }
 
-func (l *legacyTokenLog) streamOpened(ctx context.Context, id configsyncrevocation.Identity, instanceID string) {
+// streamOpened reports whether the stream was counted; only then does
+// streamClosed take it back, so a recovered panic cannot unbalance the gauge.
+func (l *legacyTokenLog) streamOpened(ctx context.Context, id configsyncrevocation.Identity, instanceID string) (counted bool) {
 	if l == nil || !isLegacyToken(id) {
-		return
+		return false
 	}
-	defer l.recoverReport()
+	defer l.recoverReport(ctx)
 	l.initMetrics()
 	l.addStreams(ctx, id, 1)
-	l.warnAll(ctx, id, instanceID)
+	counted = true
+	l.warnAll(ctx, id, boundInstanceID(instanceID))
+	return counted
 }
 
 func (l *legacyTokenLog) streamAlive(ctx context.Context, id configsyncrevocation.Identity, instanceID string) {
@@ -127,16 +123,29 @@ func (l *legacyTokenLog) streamAlive(ctx context.Context, id configsyncrevocatio
 		l.flushIfPending(ctx)
 		return
 	}
-	defer l.recoverReport()
-	l.warnAll(ctx, id, instanceID)
-}
-
-func (l *legacyTokenLog) streamClosed(ctx context.Context, id configsyncrevocation.Identity) {
-	if l == nil || !isLegacyToken(id) {
+	if ctx.Err() != nil {
 		return
 	}
-	defer l.recoverReport()
-	l.addStreams(context.WithoutCancel(ctx), id, -1)
+	defer l.recoverReport(ctx)
+	l.warnAll(ctx, id, boundInstanceID(instanceID))
+}
+
+func (l *legacyTokenLog) streamClosed(ctx context.Context, id configsyncrevocation.Identity, counted bool) {
+	if l == nil || !counted {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	defer l.recoverReport(ctx)
+	l.addStreams(ctx, id, -1)
+}
+
+// boundInstanceID caps the client-chosen Hello instance_id before it is
+// hashed or logged, so a huge id costs nothing per heartbeat.
+func boundInstanceID(instanceID string) string {
+	if len(instanceID) <= legacyTokenLogMaxAttr {
+		return instanceID
+	}
+	return truncateUTF8(instanceID, legacyTokenLogMaxAttr)
 }
 
 func (l *legacyTokenLog) initMetrics() {
@@ -223,7 +232,7 @@ func (l *legacyTokenLog) warn(ctx context.Context, event, msg string, id configs
 		attrs = append(attrs, slog.Bool("scope_truncated", true))
 	}
 	if instanceID != "" {
-		attrs = append(attrs, slog.String("instance_id", truncateUTF8(instanceID, legacyTokenLogMaxAttr)))
+		attrs = append(attrs, slog.String("instance_id", instanceID))
 	}
 	if id.JTI != "" {
 		attrs = append(attrs, slog.String("jti_ref", logref.Opaque(id.JTI)))
@@ -248,7 +257,7 @@ func (l *legacyTokenLog) admit(key [sha256.Size]byte) (ok bool, dropped int) {
 	}
 	if len(l.seen) >= legacyTokenLogMaxLines {
 		l.suppressed++
-		l.markPendingLocked(now)
+		l.markPendingLocked()
 		return false, dropped
 	}
 	l.seen[key] = struct{}{}
@@ -266,37 +275,37 @@ func (l *legacyTokenLog) rollLocked(now time.Time) int {
 	return dropped
 }
 
-// markPendingLocked records when the current interval ends in wall-clock
-// time, measured from the monotonic window start, so a wall-clock step cannot
-// keep the lock-free check reporting an interval that has not ended.
-func (l *legacyTokenLog) markPendingLocked(now time.Time) {
-	l.pendingUntil.Store(now.Add(legacyTokenLogInterval - now.Sub(l.window)).UnixNano())
+func (l *legacyTokenLog) markPendingLocked() {
+	l.pendingUntil.Store(int64(l.window.Add(legacyTokenLogInterval).Sub(l.base)))
 }
 
 // flushIfPending reports the suppressed count of an interval that has ended,
 // so it is not lost when no further legacy token arrives. Until then it costs
 // one atomic load, and one clock read while a count waits.
 func (l *legacyTokenLog) flushIfPending(ctx context.Context) {
-	if until := l.pendingUntil.Load(); until == 0 || l.now().UnixNano() < until {
+	if until := l.pendingUntil.Load(); until == 0 || int64(l.now().Sub(l.base)) < until {
 		return
 	}
-	defer l.recoverReport()
+	defer l.recoverReport(ctx)
+	l.logSuppressed(ctx, l.rollPending())
+}
+
+func (l *legacyTokenLog) rollPending() int {
 	l.mu.Lock()
-	now := l.now()
-	dropped := l.rollLocked(now)
-	if l.suppressed > 0 {
-		l.markPendingLocked(now)
-	}
-	l.mu.Unlock()
-	l.logSuppressed(ctx, dropped)
+	defer l.mu.Unlock()
+	return l.rollLocked(l.now())
 }
 
 // recoverReport is deferred by every reporting entry point: a logger or
 // exporter failure must never fail a sync call. It counts instead of logging,
 // since the logger is the likely culprit.
-func (l *legacyTokenLog) recoverReport() {
-	if recover() != nil && l.panics != nil {
-		l.panics.Add(context.Background(), 1)
+func (l *legacyTokenLog) recoverReport(ctx context.Context) {
+	if recover() == nil {
+		return
+	}
+	l.initMetrics()
+	if l.panics != nil {
+		l.panics.Add(context.WithoutCancel(ctx), 1)
 	}
 }
 
