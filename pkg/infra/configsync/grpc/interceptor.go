@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/config"
+	snapshotpb "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -76,7 +77,7 @@ func NewAuthInterceptor(cfg *config.Config, logger *slog.Logger, admitter TokenA
 
 func (a *AuthInterceptor) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		scoped, err := a.authorize(ctx)
+		scoped, err := a.authorize(ctx, true)
 		if err != nil {
 			return nil, err
 		}
@@ -85,8 +86,8 @@ func (a *AuthInterceptor) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 }
 
 func (a *AuthInterceptor) StreamServerInterceptor() grpc.StreamServerInterceptor {
-	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		scoped, err := a.authorize(ss.Context())
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		scoped, err := a.authorize(ss.Context(), info.FullMethod != snapshotpb.ConfigSync_Sync_FullMethodName)
 		if err != nil {
 			return err
 		}
@@ -94,7 +95,7 @@ func (a *AuthInterceptor) StreamServerInterceptor() grpc.StreamServerInterceptor
 	}
 }
 
-func (a *AuthInterceptor) authorize(ctx context.Context) (context.Context, error) {
+func (a *AuthInterceptor) authorize(ctx context.Context, warnLegacy bool) (context.Context, error) {
 	id, err := a.authenticator.verify(bearerFromContext(ctx))
 	if err != nil {
 		if errors.Is(err, errAuthNotConfigured) {
@@ -107,7 +108,7 @@ func (a *AuthInterceptor) authorize(ctx context.Context) (context.Context, error
 	if a.admitter != nil && !a.admitter.Admit(ctx, id) {
 		return ctx, errInvalidToken
 	}
-	a.legacyTokens.observe(ctx, id)
+	a.legacyTokens.accepted(ctx, id, warnLegacy)
 	return WithIdentity(WithScope(ctx, id.Scope), id), nil
 }
 

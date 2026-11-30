@@ -71,17 +71,22 @@ func (s *sharedAuthenticator) verify(bearer string) (configsyncrevocation.Identi
 }
 
 type jwtAuthenticator struct {
-	parser  *jwt.Parser
-	secrets [][]byte
+	parser *jwt.Parser
+	keys   []signingKey
+}
+
+type signingKey struct {
+	secret   []byte
+	previous bool
 }
 
 func newJWTAuthenticator(cfg config.ConfigSyncConfig) (*jwtAuthenticator, error) {
 	if cfg.JWTSecret == "" {
 		return nil, errors.New("config-sync signed mode requires a JWT shared secret")
 	}
-	secrets := [][]byte{[]byte(cfg.JWTSecret)}
+	keys := []signingKey{{secret: []byte(cfg.JWTSecret)}}
 	if cfg.JWTSecretPrevious != "" {
-		secrets = append(secrets, []byte(cfg.JWTSecretPrevious))
+		keys = append(keys, signingKey{secret: []byte(cfg.JWTSecretPrevious), previous: true})
 	}
 	opts := []jwt.ParserOption{
 		jwt.WithValidMethods(signedTokenAlgorithms),
@@ -94,8 +99,8 @@ func newJWTAuthenticator(cfg config.ConfigSyncConfig) (*jwtAuthenticator, error)
 		opts = append(opts, jwt.WithAudience(cfg.JWTAudience))
 	}
 	return &jwtAuthenticator{
-		parser:  jwt.NewParser(opts...),
-		secrets: secrets,
+		parser: jwt.NewParser(opts...),
+		keys:   keys,
 	}, nil
 }
 
@@ -103,16 +108,16 @@ func (j *jwtAuthenticator) verify(bearer string) (configsyncrevocation.Identity,
 	if bearer == "" {
 		return configsyncrevocation.Identity{}, errUnauthenticated
 	}
-	for i, secret := range j.secrets {
+	for _, key := range j.keys {
 		claims := jwt.MapClaims{}
-		if _, err := j.parser.ParseWithClaims(bearer, claims, func(*jwt.Token) (any, error) { return secret, nil }); err != nil {
+		if _, err := j.parser.ParseWithClaims(bearer, claims, func(*jwt.Token) (any, error) { return key.secret, nil }); err != nil {
 			continue
 		}
 		id := identityFromClaims(claims)
 		if id.Scope == "" {
 			return configsyncrevocation.Identity{}, errUnauthenticated
 		}
-		id.PreviousKey = i > 0
+		id.PreviousKey = key.previous
 		return id, nil
 	}
 	return configsyncrevocation.Identity{}, errUnauthenticated

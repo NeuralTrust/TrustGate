@@ -32,6 +32,7 @@ import (
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	storeaccessdomain "github.com/NeuralTrust/TrustGate/pkg/domain/storeaccess"
 	vaultdomain "github.com/NeuralTrust/TrustGate/pkg/domain/vault"
+	configsyncgrpc "github.com/NeuralTrust/TrustGate/pkg/infra/configsync/grpc"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/database"
 	authrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/auth"
@@ -257,6 +258,7 @@ func TestDISmoke_ControlPlane_ResolvesConfigSyncRevocation(t *testing.T) {
 				_ *configsynchttp.RevokeTokensHandler,
 				_ appconfigsyncrevocation.Refresher,
 				_ appconfigsyncrevocation.Gate,
+				_ *configsyncgrpc.Server,
 			) {
 			}); err != nil {
 				t.Fatalf("Invoke(config-sync revocation graph): %v", err)

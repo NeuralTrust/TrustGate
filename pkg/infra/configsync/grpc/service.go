@@ -57,6 +57,7 @@ type Service struct {
 	logger       *slog.Logger
 	helloTimeout time.Duration
 	refs         *refGate
+	legacyTokens *legacyTokenLog
 
 	usage         UsageSource
 	usageGateways GatewayResolver
@@ -139,7 +140,8 @@ func (s *Service) Sync(stream snapshotpb.ConfigSync_SyncServer) error {
 		identity = configsyncrevocation.Identity{Scope: scope}
 	}
 	layered := hello.GetAcceptsLayered() && s.layeredSource() != nil
-	conn := s.hub.registerStream(identity, hello.GetInstanceId(), layered, hello.GetAcceptsSecretRefs())
+	instanceID := hello.GetInstanceId()
+	conn := s.hub.registerStream(identity, instanceID, layered, hello.GetAcceptsSecretRefs())
 	defer s.hub.teardown(conn)
 	// The interceptor admitted this token before the stream registered. A
 	// revocation loaded in between is caught here: the refresher swaps the
@@ -148,6 +150,8 @@ func (s *Service) Sync(stream snapshotpb.ConfigSync_SyncServer) error {
 	if s.revoked(identity) {
 		return errInvalidToken
 	}
+	s.legacyTokens.streamOpened(ctx, identity, instanceID)
+	defer s.legacyTokens.streamClosed(ctx, identity)
 
 	if n, ok := s.currentNotice(scope, layered); ok && n.version != hello.GetLastAppliedVersion() {
 		if !conn.acceptsSecretRefs {
@@ -187,6 +191,7 @@ func (s *Service) Sync(stream snapshotpb.ConfigSync_SyncServer) error {
 			}
 			if hb := msg.GetHeartbeat(); hb != nil {
 				s.hub.markHeartbeat(conn, heartbeatFromProto(hb))
+				s.legacyTokens.streamAlive(ctx, identity, instanceID)
 			}
 		}
 	}()
