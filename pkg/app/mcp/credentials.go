@@ -713,7 +713,7 @@ func (r *credentialResolver) consentRequired(
 	// server's. The answer is still "consent required", but the caller will
 	// discard it unless this server owns the name, and the owning path does
 	// not probe — so minting a ticket here would hand out a connect link
-	// nobody is going to see (ENG-2178).
+	// nobody is going to see.
 	if resolveProbe(ctx) {
 		return &ConsentRequiredError{Provider: provider, Path: consumerPath, Cause: cause}
 	}
