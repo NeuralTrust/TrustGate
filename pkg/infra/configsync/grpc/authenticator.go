@@ -103,7 +103,7 @@ func (j *jwtAuthenticator) verify(bearer string) (configsyncrevocation.Identity,
 	if bearer == "" {
 		return configsyncrevocation.Identity{}, errUnauthenticated
 	}
-	for _, secret := range j.secrets {
+	for i, secret := range j.secrets {
 		claims := jwt.MapClaims{}
 		if _, err := j.parser.ParseWithClaims(bearer, claims, func(*jwt.Token) (any, error) { return secret, nil }); err != nil {
 			continue
@@ -112,6 +112,7 @@ func (j *jwtAuthenticator) verify(bearer string) (configsyncrevocation.Identity,
 		if id.Scope == "" {
 			return configsyncrevocation.Identity{}, errUnauthenticated
 		}
+		id.PreviousKey = i > 0
 		return id, nil
 	}
 	return configsyncrevocation.Identity{}, errUnauthenticated
@@ -125,6 +126,7 @@ func identityFromClaims(claims jwt.MapClaims) configsyncrevocation.Identity {
 		id.Scope = scope
 	}
 	id.JTI, _ = claims["jti"].(string)
+	id.Subject, _ = claims["sub"].(string)
 	id.IssuedAt = issuedAtUnix(claims)
 	return id
 }

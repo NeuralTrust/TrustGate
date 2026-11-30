@@ -40,13 +40,14 @@ type AuthInterceptor struct {
 	authenticator tokenAuthenticator
 	admitter      TokenAdmitter
 	logger        *slog.Logger
+	legacyTokens  *legacyTokenLog
 }
 
 func NewAuthInterceptor(cfg *config.Config, logger *slog.Logger, admitter TokenAdmitter) (*AuthInterceptor, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	interceptor := &AuthInterceptor{admitter: admitter, logger: logger}
+	interceptor := &AuthInterceptor{admitter: admitter, logger: logger, legacyTokens: newLegacyTokenLog(logger)}
 	switch cfg.ConfigSync.AuthMode {
 	case config.ConfigSyncAuthModeSigned:
 		authenticator, err := newJWTAuthenticator(cfg.ConfigSync)
@@ -106,6 +107,7 @@ func (a *AuthInterceptor) authorize(ctx context.Context) (context.Context, error
 	if a.admitter != nil && !a.admitter.Admit(ctx, id) {
 		return ctx, errInvalidToken
 	}
+	a.legacyTokens.observe(ctx, id)
 	return WithIdentity(WithScope(ctx, id.Scope), id), nil
 }
 
