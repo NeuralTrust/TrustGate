@@ -89,19 +89,13 @@ func TestJWTAuthenticator_RotationAcceptsPreviousSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newJWTAuthenticator: %v", err)
 	}
-	for _, tc := range []struct {
-		secret      string
-		previousKey bool
-	}{{"new-secret", false}, {testSecret, true}} {
-		id, err := auth.verify(mint(t, tc.secret, jwt.SigningMethodHS256, validClaims()))
+	for _, secret := range []string{"new-secret", testSecret} {
+		scope, err := authenticate(auth, mint(t, secret, jwt.SigningMethodHS256, validClaims()))
 		if err != nil {
-			t.Fatalf("verify with %q: %v", tc.secret, err)
+			t.Fatalf("authenticate with %q: %v", secret, err)
 		}
-		if id.Scope != "org_1" {
-			t.Fatalf("scope = %q, want org_1", id.Scope)
-		}
-		if id.PreviousKey != tc.previousKey {
-			t.Fatalf("verify with %q: PreviousKey = %v, want %v", tc.secret, id.PreviousKey, tc.previousKey)
+		if scope != "org_1" {
+			t.Fatalf("scope = %q, want org_1", scope)
 		}
 	}
 }

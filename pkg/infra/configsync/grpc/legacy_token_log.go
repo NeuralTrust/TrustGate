@@ -26,62 +26,43 @@ import (
 )
 
 const (
-	// eventTokenPreviousKey marks a config-sync token accepted only because
-	// CONFIG_SYNC_JWT_SECRET_PREVIOUS verified it.
-	eventTokenPreviousKey = "configsync_token_previous_key" // #nosec G101 -- log event name, not a credential
-	// eventTokenWithoutInstanceID marks a signed config-sync token accepted
-	// without an instance_id claim, which revocation cannot address.
-	eventTokenWithoutInstanceID = "configsync_token_without_instance_id" // #nosec G101 -- log event name, not a credential
-	// eventTokenWarningsSuppressed reports how many of the warnings above the
-	// global budget dropped in the interval that just ended.
+	eventTokenPreviousKey        = "configsync_token_previous_key"        // #nosec G101 -- log event name, not a credential
+	eventTokenWithoutInstanceID  = "configsync_token_without_instance_id" // #nosec G101 -- log event name, not a credential
 	eventTokenWarningsSuppressed = "configsync_token_warnings_suppressed" // #nosec G101 -- log event name, not a credential
+	legacyTokenComponent         = "configsync-auth"                      // #nosec G101 -- log component name, not a credential
 
-	// legacyTokenComponent is shared with TrustGuard, so one filter finds
-	// these events in both products.
-	legacyTokenComponent = "configsync-auth" // #nosec G101 -- log component name, not a credential
-
-	legacyTokenLogInterval       = 10 * time.Minute
-	legacyTokenLogMaxKeys        = 1024
-	legacyTokenLogMaxLines       = 200
-	legacyTokenLogMaxScopeLength = 128
+	legacyTokenLogInterval = 10 * time.Minute
+	legacyTokenLogMaxLines = 200
+	legacyTokenLogMaxScope = 128
 )
 
 // legacyTokenLog warns about accepted config-sync tokens that stand in the way
-// of finishing a key rotation. It never changes whether a token is accepted.
+// of finishing a key rotation: ones only the previous signing secret verifies,
+// and signed ones without instance_id, which revocation cannot address.
 //
-// The scope is chosen by whoever signs the token, so nothing here grows with
-// it: the throttle remembers a fixed-size digest per (event, scope), at most
-// legacyTokenLogMaxKeys of them; each warning is logged at most once per scope
-// per interval; at most legacyTokenLogMaxLines warnings are logged per
-// interval in total, and the first warning of a later interval is preceded by
-// a count of the ones dropped; and the logged scope is truncated.
+// It never changes a sync call. A current-key instance token returns before
+// any lock or allocation, and a panic while logging is swallowed. Per interval
+// it logs each (event, scope) once and at most legacyTokenLogMaxLines lines in
+// all, remembering only fixed-size digests, then reports how many it dropped.
 type legacyTokenLog struct {
-	logger   *slog.Logger
-	interval time.Duration
-	maxLines int
-	now      func() time.Time
+	logger *slog.Logger
+	now    func() time.Time
 
-	mu          sync.Mutex
-	last        map[[sha256.Size]byte]time.Time
-	windowStart time.Time
-	lines       int
-	suppressed  int
+	mu         sync.Mutex
+	window     time.Time
+	seen       map[[sha256.Size]byte]struct{}
+	suppressed int
 }
 
 func newLegacyTokenLog(logger *slog.Logger) *legacyTokenLog {
-	return &legacyTokenLog{
-		logger:   logger,
-		interval: legacyTokenLogInterval,
-		maxLines: legacyTokenLogMaxLines,
-		now:      time.Now,
-		last:     make(map[[sha256.Size]byte]time.Time),
-	}
+	return &legacyTokenLog{logger: logger, now: time.Now, seen: make(map[[sha256.Size]byte]struct{})}
 }
 
 func (l *legacyTokenLog) observe(ctx context.Context, id configsyncrevocation.Identity) {
-	if l == nil || !id.Signed {
+	if l == nil || !id.Signed || (!id.PreviousKey && id.InstanceScoped) {
 		return
 	}
+	defer func() { _ = recover() }()
 	if id.PreviousKey {
 		l.warn(ctx, eventTokenPreviousKey, "config-sync token accepted with the previous signing secret", id)
 	}
@@ -91,80 +72,44 @@ func (l *legacyTokenLog) observe(ctx context.Context, id configsyncrevocation.Id
 }
 
 func (l *legacyTokenLog) warn(ctx context.Context, event, msg string, id configsyncrevocation.Identity) {
-	ok, dropped := l.admit(event, id.Scope)
+	ok, dropped := l.admit(sha256.Sum256([]byte(event + "\x00" + id.Scope)))
 	if dropped > 0 {
-		l.logger.WarnContext(ctx, "config-sync token warnings suppressed",
-			slog.String("component", legacyTokenComponent),
-			slog.String("event", eventTokenWarningsSuppressed),
-			slog.Int("suppressed", dropped),
-			slog.Duration("interval", l.interval))
+		l.logger.WarnContext(ctx, "config-sync token warnings suppressed", slog.String("component", legacyTokenComponent),
+			slog.String("event", eventTokenWarningsSuppressed), slog.Int("suppressed", dropped))
 	}
-	if ok {
-		l.logger.WarnContext(ctx, msg, legacyTokenAttrs(event, id)...)
+	if !ok {
+		return
 	}
-}
-
-// admit reports whether this warning may be logged now, and how many warnings
-// the global budget dropped in the interval that just ended, if one did.
-func (l *legacyTokenLog) admit(event, scope string) (ok bool, dropped int) {
-	key := legacyTokenKey(event, scope)
-	now := l.now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if now.Sub(l.windowStart) >= l.interval {
-		dropped = l.suppressed
-		l.windowStart, l.lines, l.suppressed = now, 0, 0
-	}
-	if last, seen := l.last[key]; seen && now.Sub(last) < l.interval {
-		return false, dropped
-	}
-	if l.lines >= l.maxLines {
-		l.suppressed++
-		return false, dropped
-	}
-	if len(l.last) >= legacyTokenLogMaxKeys {
-		clear(l.last)
-	}
-	l.last[key] = now
-	l.lines++
-	return true, dropped
-}
-
-func legacyTokenKey(event, scope string) [sha256.Size]byte {
-	h := sha256.New()
-	h.Write([]byte(event))
-	h.Write([]byte{0})
-	h.Write([]byte(scope))
-	var key [sha256.Size]byte
-	h.Sum(key[:0])
-	return key
-}
-
-// legacyTokenAttrs names the credential without exposing it: the jti and the
-// subject are reduced to opaque references, the scope is truncated, and the
-// token itself is never logged.
-func legacyTokenAttrs(event string, id configsyncrevocation.Identity) []any {
-	scope := truncateUTF8(id.Scope, legacyTokenLogMaxScopeLength)
-	truncated := len(id.Scope) > legacyTokenLogMaxScopeLength
-	attrs := []any{
-		slog.String("component", legacyTokenComponent),
-		slog.String("event", event),
-		slog.String("scope", scope),
-	}
-	if truncated {
-		attrs = append(attrs, slog.Bool("scope_truncated", true), slog.String("scope_ref", logref.Opaque(id.Scope)))
+	scope := truncateUTF8(id.Scope, legacyTokenLogMaxScope)
+	attrs := []any{slog.String("component", legacyTokenComponent), slog.String("event", event), slog.String("scope", scope)}
+	if len(id.Scope) > legacyTokenLogMaxScope {
+		attrs = append(attrs, slog.Bool("scope_truncated", true))
 	}
 	if id.InstanceScoped {
 		attrs = append(attrs, slog.String("instance_id", scope))
 	}
-	if id.Subject != "" {
-		attrs = append(attrs, slog.String("principal_ref", logref.Opaque(id.Subject)))
-	}
 	if id.JTI != "" {
 		attrs = append(attrs, slog.String("jti_ref", logref.Opaque(id.JTI)))
 	}
-	if id.IssuedAt > 0 {
-		attrs = append(attrs, slog.Time("issued_at", time.Unix(id.IssuedAt, 0).UTC()))
+	l.logger.WarnContext(ctx, msg, attrs...)
+}
+
+// admit reports whether a warning with this key may be logged, and how many
+// warnings the previous interval dropped when this call opens a new one.
+func (l *legacyTokenLog) admit(key [sha256.Size]byte) (ok bool, dropped int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now := l.now(); now.Sub(l.window) >= legacyTokenLogInterval {
+		dropped, l.window, l.suppressed = l.suppressed, now, 0
+		clear(l.seen)
 	}
-	return attrs
+	if _, dup := l.seen[key]; dup {
+		return false, dropped
+	}
+	if len(l.seen) >= legacyTokenLogMaxLines {
+		l.suppressed++
+		return false, dropped
+	}
+	l.seen[key] = struct{}{}
+	return true, dropped
 }

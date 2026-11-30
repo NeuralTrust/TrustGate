@@ -126,7 +126,6 @@ func identityFromClaims(claims jwt.MapClaims) configsyncrevocation.Identity {
 		id.Scope = scope
 	}
 	id.JTI, _ = claims["jti"].(string)
-	id.Subject, _ = claims["sub"].(string)
 	id.IssuedAt = issuedAtUnix(claims)
 	return id
 }

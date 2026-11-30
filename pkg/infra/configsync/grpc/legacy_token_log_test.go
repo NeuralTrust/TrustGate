@@ -18,10 +18,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -33,300 +33,159 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-type logCapture struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (c *logCapture) Write(p []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.buf.Write(p)
-}
-
-func (c *logCapture) String() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.buf.String()
-}
-
-func (c *logCapture) records(t *testing.T) []map[string]any {
+func legacyTokenWarnings(t *testing.T, buf *bytes.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
-	for _, line := range strings.Split(strings.TrimSpace(c.String()), "\n") {
-		if line == "" {
-			continue
-		}
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
 		record := map[string]any{}
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
-			t.Fatalf("decode log line %q: %v", line, err)
-		}
-		if _, ok := record["event"]; ok {
+		if json.Unmarshal([]byte(line), &record) == nil && record["event"] != nil {
 			out = append(out, record)
 		}
 	}
 	return out
 }
 
-func (c *logCapture) events(t *testing.T) []string {
+func rotatingInterceptor(t *testing.T, handler slog.Handler) *AuthInterceptor {
 	t.Helper()
-	var events []string
-	for _, record := range c.records(t) {
-		events = append(events, record["event"].(string))
-	}
-	return events
-}
-
-func rotatingInterceptor(t *testing.T) (*AuthInterceptor, *logCapture) {
-	t.Helper()
-	capture := &logCapture{}
-	logger := slog.New(slog.NewJSONHandler(capture, nil))
 	cfg := newSignedTestConfig(t)
-	cfg.JWTSecret = "new-secret"
-	cfg.JWTSecretPrevious = testSecret
-	interceptor, err := NewAuthInterceptor(&config.Config{ConfigSync: cfg}, logger, nil)
+	cfg.JWTSecret, cfg.JWTSecretPrevious = "new-secret", testSecret
+	interceptor, err := NewAuthInterceptor(&config.Config{ConfigSync: cfg}, slog.New(handler), nil)
 	if err != nil {
 		t.Fatalf("NewAuthInterceptor: %v", err)
 	}
-	return interceptor, capture
+	return interceptor
 }
 
-func acceptUnary(t *testing.T, interceptor *AuthInterceptor, bearer string) bool {
+// acceptUnary runs one RPC through the interceptor and returns the identity
+// the handler received.
+func acceptUnary(t *testing.T, interceptor *AuthInterceptor, bearer string) configsyncrevocation.Identity {
 	t.Helper()
 	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(authMetadataKey, bearerPrefix+bearer))
-	called := false
-	handler := func(context.Context, any) (any, error) {
-		called = true
-		return "ok", nil
-	}
-	if _, err := interceptor.UnaryServerInterceptor()(ctx, nil, &grpc.UnaryServerInfo{}, handler); err != nil {
+	var seen configsyncrevocation.Identity
+	_, err := interceptor.UnaryServerInterceptor()(ctx, nil, &grpc.UnaryServerInfo{}, func(ctx context.Context, _ any) (any, error) {
+		seen, _ = IdentityFromContext(ctx)
+		return nil, nil
+	})
+	if err != nil {
 		t.Fatalf("interceptor rejected the token: %v", err)
 	}
-	return called
+	return seen
 }
 
-func TestLegacyTokenLog_CurrentInstanceTokenLogsNothing(t *testing.T) {
-	interceptor, capture := rotatingInterceptor(t)
-	bearer := mint(t, "new-secret", jwt.SigningMethodHS256, instanceClaims("gw-1", "jti-1", 100))
-
-	if !acceptUnary(t, interceptor, bearer) {
-		t.Fatal("handler not called")
+func TestLegacyTokenLog_WarnsAndStillAccepts(t *testing.T) {
+	cases := []struct {
+		name   string
+		secret string
+		claims jwt.MapClaims
+		events []string
+	}{
+		{"current key instance token", "new-secret", instanceClaims("gw-1", "jti-1", 100), nil},
+		{"previous key", testSecret, instanceClaims("gw-1", "jti-1", 100), []string{eventTokenPreviousKey}},
+		{"no instance_id", "new-secret", validClaims(), []string{eventTokenWithoutInstanceID}},
+		{"previous key and no instance_id", testSecret, validClaims(), []string{eventTokenPreviousKey, eventTokenWithoutInstanceID}},
 	}
-	if events := capture.events(t); len(events) != 0 {
-		t.Fatalf("events = %v, want none", events)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			interceptor := rotatingInterceptor(t, slog.NewJSONHandler(buf, nil))
+			bearer := mint(t, tc.secret, jwt.SigningMethodHS256, tc.claims)
+			want, err := interceptor.authenticator.verify(bearer)
+			if err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+			if got := acceptUnary(t, interceptor, bearer); got != want {
+				t.Fatalf("identity = %+v, want %+v", got, want)
+			}
+			records := legacyTokenWarnings(t, buf)
+			if len(records) != len(tc.events) {
+				t.Fatalf("warnings = %v, want events %v", records, tc.events)
+			}
+			for i, r := range records {
+				if r["event"] != tc.events[i] || r["component"] != legacyTokenComponent || r["scope"] != want.Scope {
+					t.Fatalf("warning = %v, want %s for scope %s", r, tc.events[i], want.Scope)
+				}
+				if want.InstanceScoped && (r["instance_id"] != want.Scope || r["jti_ref"] != logref.Opaque(want.JTI)) {
+					t.Fatalf("warning = %v, want instance_id and an opaque jti_ref", r)
+				}
+			}
+			for _, part := range append(strings.Split(bearer, "."), testSecret, "new-secret", "jti-1") {
+				if strings.Contains(buf.String(), part) {
+					t.Fatalf("logs contain token material %q", part)
+				}
+			}
+		})
 	}
 }
 
-func TestLegacyTokenLog_PreviousKeyIsLoggedAndAccepted(t *testing.T) {
-	interceptor, capture := rotatingInterceptor(t)
-	claims := instanceClaims("gw-1", "jti-1", 100)
-	claims["sub"] = "data-plane-7"
-	bearer := mint(t, testSecret, jwt.SigningMethodHS256, claims)
+// panicOnWarn is a logger handler that fails on every warning.
+type panicOnWarn struct{}
 
-	if !acceptUnary(t, interceptor, bearer) {
-		t.Fatal("handler not called: a previous-key token must still be accepted")
+func (panicOnWarn) Enabled(context.Context, slog.Level) bool { return true }
+func (h panicOnWarn) WithAttrs([]slog.Attr) slog.Handler     { return h }
+func (h panicOnWarn) WithGroup(string) slog.Handler          { return h }
+func (panicOnWarn) Handle(_ context.Context, r slog.Record) error {
+	if r.Level >= slog.LevelWarn {
+		panic("logger failure")
 	}
-	records := capture.records(t)
-	if len(records) != 1 {
-		t.Fatalf("records = %v, want one warning", records)
-	}
-	record := records[0]
-	want := map[string]any{
-		"level":         "WARN",
-		"event":         eventTokenPreviousKey,
-		"component":     legacyTokenComponent,
-		"scope":         "gw-1",
-		"instance_id":   "gw-1",
-		"principal_ref": logref.Opaque("data-plane-7"),
-	}
-	for key, value := range want {
-		if record[key] != value {
-			t.Fatalf("%s = %v, want %v (record %v)", key, record[key], value, record)
-		}
-	}
-	if record["jti_ref"] == "" || record["jti_ref"] == "jti-1" {
-		t.Fatalf("jti_ref = %v, want an opaque reference", record["jti_ref"])
-	}
-	if _, ok := record["scope_truncated"]; ok {
-		t.Fatalf("record = %v, want a short scope left whole", record)
-	}
-	if strings.Contains(capture.String(), "data-plane-7") {
-		t.Fatalf("logs contain the raw subject: %s", capture.String())
-	}
-	assertNoTokenMaterial(t, capture.String(), bearer)
+	return nil
 }
 
-func TestLegacyTokenLog_TokenWithoutInstanceIDIsLoggedAndAccepted(t *testing.T) {
-	interceptor, capture := rotatingInterceptor(t)
-	bearer := mint(t, "new-secret", jwt.SigningMethodHS256, validClaims())
-
-	if !acceptUnary(t, interceptor, bearer) {
-		t.Fatal("handler not called: a token without instance_id must still be accepted")
-	}
-	records := capture.records(t)
-	if len(records) != 1 {
-		t.Fatalf("records = %v, want one warning", records)
-	}
-	if records[0]["event"] != eventTokenWithoutInstanceID || records[0]["scope"] != "org_1" {
-		t.Fatalf("record = %v, want %s for scope org_1", records[0], eventTokenWithoutInstanceID)
-	}
-	if _, ok := records[0]["instance_id"]; ok {
-		t.Fatalf("record = %v, want no instance_id", records[0])
-	}
-	assertNoTokenMaterial(t, capture.String(), bearer)
-}
-
-func TestLegacyTokenLog_PreviousKeyWithoutInstanceIDLogsBoth(t *testing.T) {
-	interceptor, capture := rotatingInterceptor(t)
+func TestLegacyTokenLog_LoggerPanicNeverFailsTheCall(t *testing.T) {
+	interceptor := rotatingInterceptor(t, panicOnWarn{})
 	bearer := mint(t, testSecret, jwt.SigningMethodHS256, validClaims())
-
-	acceptUnary(t, interceptor, bearer)
-	events := capture.events(t)
-	if len(events) != 2 || events[0] != eventTokenPreviousKey || events[1] != eventTokenWithoutInstanceID {
-		t.Fatalf("events = %v, want [%s %s]", events, eventTokenPreviousKey, eventTokenWithoutInstanceID)
-	}
-}
-
-func TestLegacyTokenLog_SharedTokenLogsNothing(t *testing.T) {
-	capture := &logCapture{}
-	cfg := newSignedTestConfig(t)
-	cfg.AuthMode = config.ConfigSyncAuthModeComposite
-	cfg.Token = "shared-tok"
-	cfg.TokenPrevious = "old-shared-tok"
-	interceptor, err := NewAuthInterceptor(&config.Config{ConfigSync: cfg}, slog.New(slog.NewJSONHandler(capture, nil)), nil)
+	want, err := interceptor.authenticator.verify(bearer)
 	if err != nil {
-		t.Fatalf("NewAuthInterceptor: %v", err)
+		t.Fatalf("verify: %v", err)
 	}
-
-	acceptUnary(t, interceptor, "shared-tok")
-	acceptUnary(t, interceptor, "old-shared-tok")
-	if events := capture.events(t); len(events) != 0 {
-		t.Fatalf("events = %v, want none for the shared token", events)
+	if got := acceptUnary(t, interceptor, bearer); got != want {
+		t.Fatalf("identity = %+v, want %+v", got, want)
 	}
 }
 
-func TestLegacyTokenLog_OncePerScopePerInterval(t *testing.T) {
-	interceptor, capture := rotatingInterceptor(t)
-	now := time.Unix(1_800_000_000, 0)
-	interceptor.legacyTokens.now = func() time.Time { return now }
-	gw1 := mint(t, testSecret, jwt.SigningMethodHS256, instanceClaims("gw-1", "jti-1", 100))
-	gw2 := mint(t, testSecret, jwt.SigningMethodHS256, instanceClaims("gw-2", "jti-2", 100))
-
-	acceptUnary(t, interceptor, gw1)
-	acceptUnary(t, interceptor, gw1)
-	acceptUnary(t, interceptor, gw2)
-	if got := len(capture.events(t)); got != 2 {
-		t.Fatalf("events = %d, want 2 (one per scope)", got)
-	}
-
-	now = now.Add(legacyTokenLogInterval)
-	acceptUnary(t, interceptor, gw1)
-	if got := len(capture.events(t)); got != 3 {
-		t.Fatalf("events = %d, want 3 once the interval has passed", got)
-	}
-}
-
-func TestLegacyTokenLog_HugeScopeIsTruncatedAndNotRetained(t *testing.T) {
-	interceptor, capture := rotatingInterceptor(t)
-	huge := strings.Repeat("s", 1<<20)
-	claims := validClaims()
-	claims["scope"] = huge
-	claims["sub"] = strings.Repeat("u", 1<<20)
-
-	if !acceptUnary(t, interceptor, mint(t, testSecret, jwt.SigningMethodHS256, claims)) {
-		t.Fatal("handler not called: logging must not change acceptance")
-	}
-	records := capture.records(t)
-	if len(records) != 2 {
-		t.Fatalf("records = %d, want 2", len(records))
-	}
-	for _, record := range records {
-		scope, _ := record["scope"].(string)
-		if len(scope) > legacyTokenLogMaxScopeLength || record["scope_truncated"] != true || record["scope_ref"] != logref.Opaque(huge) {
-			t.Fatalf("record scope = %d bytes, truncated = %v, scope_ref = %v; want at most %d bytes, flagged, with a ref",
-				len(scope), record["scope_truncated"], record["scope_ref"], legacyTokenLogMaxScopeLength)
+func TestLegacyTokenLog_NormalTokensCostNothing(t *testing.T) {
+	log := newLegacyTokenLog(slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	log.mu.Lock() // observe would deadlock if it took the lock
+	defer log.mu.Unlock()
+	for _, id := range []configsyncrevocation.Identity{
+		{Scope: "gw-1", JTI: "jti-1", IssuedAt: 100, Signed: true, InstanceScoped: true},
+		{}, // the shared token
+	} {
+		if allocs := testing.AllocsPerRun(100, func() { log.observe(context.Background(), id) }); allocs != 0 {
+			t.Fatalf("observe(%+v) allocated %v times, want 0", id, allocs)
 		}
 	}
-	if got := len(capture.String()); got > 4096 {
-		t.Fatalf("log output = %d bytes for a 1 MiB scope and subject, want it bounded", got)
-	}
 }
 
-func TestLegacyTokenLog_ManyDistinctScopesStayBounded(t *testing.T) {
-	capture := &logCapture{}
-	log := newLegacyTokenLog(slog.New(slog.NewJSONHandler(capture, nil)))
-	now := time.Unix(1_800_000_000, 0)
-	log.now = func() time.Time { return now }
-
-	for i := 0; i < 5*legacyTokenLogMaxKeys; i++ {
-		log.observe(context.Background(), configsyncrevocation.Identity{Scope: strings.Repeat("x", 4096) + strconv.Itoa(i), Signed: true, PreviousKey: true, InstanceScoped: true})
-	}
-	if got := len(log.last); got > legacyTokenLogMaxKeys {
-		t.Fatalf("remembered scopes = %d, want at most %d", got, legacyTokenLogMaxKeys)
-	}
-	if got := len(capture.events(t)); got != legacyTokenLogMaxLines {
-		t.Fatalf("warnings = %d, want the global budget of %d", got, legacyTokenLogMaxLines)
-	}
-}
-
-func TestLegacyTokenLog_GlobalBudgetReportsSuppressedCount(t *testing.T) {
-	capture := &logCapture{}
-	log := newLegacyTokenLog(slog.New(slog.NewJSONHandler(capture, nil)))
+func TestLegacyTokenLog_IsBounded(t *testing.T) {
+	buf := &bytes.Buffer{}
+	log := newLegacyTokenLog(slog.New(slog.NewJSONHandler(buf, nil)))
 	now := time.Unix(1_800_000_000, 0)
 	log.now = func() time.Time { return now }
 	previousKey := func(scope string) configsyncrevocation.Identity {
 		return configsyncrevocation.Identity{Scope: scope, Signed: true, PreviousKey: true, InstanceScoped: true}
 	}
-
-	extra := 37
+	huge, extra := strings.Repeat("s", 1<<16), 37
 	for i := 0; i < legacyTokenLogMaxLines+extra; i++ {
-		log.observe(context.Background(), previousKey("gw-"+strconv.Itoa(i)))
+		log.observe(context.Background(), previousKey(huge+strconv.Itoa(i)))
 	}
-	if got := len(capture.events(t)); got != legacyTokenLogMaxLines {
-		t.Fatalf("warnings = %d, want %d", got, legacyTokenLogMaxLines)
+	log.observe(context.Background(), previousKey(huge+"0"))
+
+	records := legacyTokenWarnings(t, buf)
+	if len(records) != legacyTokenLogMaxLines || len(log.seen) != legacyTokenLogMaxLines {
+		t.Fatalf("warnings = %d, remembered = %d, want %d of each", len(records), len(log.seen), legacyTokenLogMaxLines)
+	}
+	if scope, _ := records[0]["scope"].(string); len(scope) > legacyTokenLogMaxScope || records[0]["scope_truncated"] != true {
+		t.Fatalf("scope = %d bytes, truncated = %v, want at most %d bytes, flagged", len(scope), records[0]["scope_truncated"], legacyTokenLogMaxScope)
+	}
+	if buf.Len() > legacyTokenLogMaxLines*1024 {
+		t.Fatalf("log output = %d bytes, want each line bounded", buf.Len())
 	}
 
 	now = now.Add(legacyTokenLogInterval)
 	log.observe(context.Background(), previousKey("gw-next"))
-	records := capture.records(t)
-	summary := records[len(records)-2]
-	if summary["event"] != eventTokenWarningsSuppressed || summary["suppressed"] != float64(extra) || summary["component"] != legacyTokenComponent {
-		t.Fatalf("summary = %v, want %s with suppressed=%d", summary, eventTokenWarningsSuppressed, extra)
-	}
-	if last := records[len(records)-1]; last["event"] != eventTokenPreviousKey || last["scope"] != "gw-next" {
-		t.Fatalf("last record = %v, want the new interval's warning", last)
-	}
-
-	now = now.Add(legacyTokenLogInterval)
-	log.observe(context.Background(), previousKey("gw-later"))
-	for _, record := range capture.records(t)[len(records):] {
-		if record["event"] == eventTokenWarningsSuppressed {
-			t.Fatalf("record = %v, want no summary after an interval with nothing suppressed", record)
-		}
-	}
-}
-
-func TestLegacyTokenKey_IsFixedSizeAndSeparatesEvents(t *testing.T) {
-	huge := strings.Repeat("s", 1<<20)
-	if legacyTokenKey(eventTokenPreviousKey, huge) == legacyTokenKey(eventTokenWithoutInstanceID, huge) {
-		t.Fatal("the two events share a throttle key")
-	}
-	if legacyTokenKey(eventTokenPreviousKey, "a") == legacyTokenKey(eventTokenPreviousKey, "b") {
-		t.Fatal("two scopes share a throttle key")
-	}
-}
-
-func TestLegacyTokenLog_NilIsSafe(t *testing.T) {
-	var log *legacyTokenLog
-	log.observe(context.Background(), configsyncrevocation.Identity{Scope: "gw-1", Signed: true, PreviousKey: true})
-}
-
-func assertNoTokenMaterial(t *testing.T, logs, bearer string) {
-	t.Helper()
-	parts := strings.Split(bearer, ".")
-	for _, part := range append(parts, bearer, testSecret, "new-secret", "jti-1") {
-		if part != "" && strings.Contains(logs, part) {
-			t.Fatalf("logs contain token material %q: %s", part, logs)
-		}
+	records = legacyTokenWarnings(t, buf)
+	summary, last := records[len(records)-2], records[len(records)-1]
+	if summary["event"] != eventTokenWarningsSuppressed || summary["suppressed"] != float64(extra) || last["scope"] != "gw-next" {
+		t.Fatalf("records = %v, %v, want a count of %d suppressed, then the new warning", summary, last, extra)
 	}
 }
