@@ -70,9 +70,15 @@ func createLinkedLLMKey(t *testing.T, gatewayID, owner string, consumerIDs ...st
 	return fmt.Sprint(created["api_key"])
 }
 
-func ownerCounter(t *testing.T, policyID, owner string) int64 {
+// hourlyOwnerCounter is the counter of an owner under a partition key policy
+// with a 1h window that counts measure ("tokens:total" or "dollars").
+func hourlyOwnerCounter(policyID, measure, owner string) string {
+	return fmt.Sprintf("trl:%s:%s:key:owner:%s:w:3600", policyID, measure, owner)
+}
+
+func ownerCounter(t *testing.T, counter string) int64 {
 	t.Helper()
-	spent, err := redisDB.Get(context.Background(), fmt.Sprintf("trl:%s:key:owner:%s", policyID, owner)).Int64()
+	spent, err := redisDB.Get(context.Background(), counter).Int64()
 	if errors.Is(err, redis.Nil) {
 		return 0
 	}
@@ -80,9 +86,9 @@ func ownerCounter(t *testing.T, policyID, owner string) int64 {
 	return spent
 }
 
-func waitForOwnerSpend(t *testing.T, policyID, owner string, spent int64) {
+func waitForOwnerSpend(t *testing.T, counter string, spent int64) {
 	t.Helper()
-	require.Eventually(t, func() bool { return ownerCounter(t, policyID, owner) == spent }, 10*time.Second, 50*time.Millisecond,
+	require.Eventually(t, func() bool { return ownerCounter(t, counter) == spent }, 10*time.Second, 50*time.Millisecond,
 		"the owner's counter never reached %d", spent)
 }
 
@@ -276,11 +282,11 @@ func TestLLMStore_KeyBudget(t *testing.T) {
 	}
 
 	require.Equal(t, http.StatusOK, chat(anaKey, "gpt-4o-mini"))
-	waitForOwnerSpend(t, policyID, ana, 8)
+	waitForOwnerSpend(t, hourlyOwnerCounter(policyID, "tokens:total", ana), 8)
 	require.Equal(t, http.StatusTooManyRequests, chat(anaKey, "gpt-4o"), "one owner spends one budget across the consumers that serve her")
-	counters, err := redisDB.Keys(context.Background(), fmt.Sprintf("trl:%s:key:*", policyID)).Result()
+	counters, err := redisDB.Keys(context.Background(), fmt.Sprintf("trl:%s:*", policyID)).Result()
 	require.NoError(t, err)
-	assert.Equal(t, []string{fmt.Sprintf("trl:%s:key:owner:%s", policyID, ana)}, counters, "the counter is keyed by the owner")
+	assert.Equal(t, []string{hourlyOwnerCounter(policyID, "tokens:total", ana)}, counters, "the counter is keyed by the owner")
 	require.Equal(t, http.StatusOK, chat(bobKey, "gpt-4o"), "another owner has a budget of his own")
 
 	status, rotated := RotateLLMKey(t, gatewayID, ana, nil)
@@ -299,7 +305,7 @@ func TestLLMStore_KeyBudget(t *testing.T) {
 		return status == http.StatusOK && len(decodeModelsList(t, raw).Data) == 2
 	}, "the re-created key's links never reached the proxy")
 	require.Equal(t, http.StatusTooManyRequests, chat(recreatedKey, "gpt-4o-mini"), "the owner's counter survives a revoke and re-create")
-	assert.Equal(t, int64(8), ownerCounter(t, policyID, ana), "a refused request is not charged")
+	assert.Equal(t, int64(8), ownerCounter(t, hourlyOwnerCounter(policyID, "tokens:total", ana)), "a refused request is not charged")
 	assert.Equal(t, 2, up.Hits(), "a refused request never reaches the upstream")
 }
 
@@ -320,7 +326,7 @@ func TestLLMStore_DollarKeyBudgetPricesTheServedModel(t *testing.T) {
 	status, body := storeChat(t, ProxyURL, gatewayID, key, "")
 	require.Equal(t, http.StatusOK, status, "a request without a model is priced at the default it is served with: %s", body)
 	assert.Contains(t, string(up.LastBody()), `"gpt-4o-mini"`)
-	waitForOwnerSpend(t, policyID, owner, 800)
+	waitForOwnerSpend(t, hourlyOwnerCounter(policyID, "dollars", owner), 800)
 	status, body = storeChat(t, ProxyURL, gatewayID, key, "")
 	require.Equal(t, http.StatusTooManyRequests, status, "the 800 micro-USD charged exceed the 500 budget: %s", body)
 	assert.Equal(t, 1, up.Hits())
@@ -345,7 +351,7 @@ func TestLLMStore_PerKeyBudgetReplacesTheAggregate(t *testing.T) {
 		return status
 	}
 	monthCounter := func(owner string) string {
-		return fmt.Sprintf("trl:%s:key:owner:%s:p:%s", policyID, owner, time.Now().UTC().Format("2006-01"))
+		return fmt.Sprintf("trl:%s:dollars:key:owner:%s:p:%s", policyID, owner, time.Now().UTC().Format("2006-01"))
 	}
 	spent := func(key string) int64 {
 		v, err := redisDB.Get(context.Background(), key).Int64()
@@ -367,7 +373,7 @@ func TestLLMStore_PerKeyBudgetReplacesTheAggregate(t *testing.T) {
 	for range 3 {
 		require.Equal(t, http.StatusOK, chat(bobKey), "a key without a budget is not held by a policy without aggregate")
 	}
-	counters, err := redisDB.Keys(context.Background(), fmt.Sprintf("trl:%s:key:owner:%s*", policyID, bob)).Result()
+	counters, err := redisDB.Keys(context.Background(), fmt.Sprintf("trl:%s:*:owner:%s*", policyID, bob)).Result()
 	require.NoError(t, err)
 	assert.Empty(t, counters, "nor counted")
 
