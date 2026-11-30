@@ -19,11 +19,13 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/NeuralTrust/TrustGate/pkg/common/logref"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/configsyncrevocation"
 	"github.com/golang-jwt/jwt/v5"
@@ -130,12 +132,12 @@ func TestLegacyTokenLog_PreviousKeyIsLoggedAndAccepted(t *testing.T) {
 	}
 	record := records[0]
 	want := map[string]any{
-		"level":       "WARN",
-		"event":       eventTokenPreviousKey,
-		"component":   component,
-		"scope":       "gw-1",
-		"instance_id": "gw-1",
-		"sub":         "data-plane-7",
+		"level":         "WARN",
+		"event":         eventTokenPreviousKey,
+		"component":     legacyTokenComponent,
+		"scope":         "gw-1",
+		"instance_id":   "gw-1",
+		"principal_ref": logref.Opaque("data-plane-7"),
 	}
 	for key, value := range want {
 		if record[key] != value {
@@ -144,6 +146,12 @@ func TestLegacyTokenLog_PreviousKeyIsLoggedAndAccepted(t *testing.T) {
 	}
 	if record["jti_ref"] == "" || record["jti_ref"] == "jti-1" {
 		t.Fatalf("jti_ref = %v, want an opaque reference", record["jti_ref"])
+	}
+	if _, ok := record["scope_truncated"]; ok {
+		t.Fatalf("record = %v, want a short scope left whole", record)
+	}
+	if strings.Contains(capture.String(), "data-plane-7") {
+		t.Fatalf("logs contain the raw subject: %s", capture.String())
 	}
 	assertNoTokenMaterial(t, capture.String(), bearer)
 }
@@ -218,13 +226,93 @@ func TestLegacyTokenLog_OncePerScopePerInterval(t *testing.T) {
 	}
 }
 
-func TestLegacyTokenLog_BoundsRememberedScopes(t *testing.T) {
-	log := newLegacyTokenLog(slog.New(slog.NewJSONHandler(&logCapture{}, nil)))
-	for i := 0; i < legacyTokenLogMaxKeys+5; i++ {
-		log.due(eventTokenPreviousKey, string(rune('a'+i%26))+strings.Repeat("x", i/26))
+func TestLegacyTokenLog_HugeScopeIsTruncatedAndNotRetained(t *testing.T) {
+	interceptor, capture := rotatingInterceptor(t)
+	huge := strings.Repeat("s", 1<<20)
+	claims := validClaims()
+	claims["scope"] = huge
+	claims["sub"] = strings.Repeat("u", 1<<20)
+
+	if !acceptUnary(t, interceptor, mint(t, testSecret, jwt.SigningMethodHS256, claims)) {
+		t.Fatal("handler not called: logging must not change acceptance")
+	}
+	records := capture.records(t)
+	if len(records) != 2 {
+		t.Fatalf("records = %d, want 2", len(records))
+	}
+	for _, record := range records {
+		scope, _ := record["scope"].(string)
+		if len(scope) > legacyTokenLogMaxScopeLength || record["scope_truncated"] != true || record["scope_ref"] != logref.Opaque(huge) {
+			t.Fatalf("record scope = %d bytes, truncated = %v, scope_ref = %v; want at most %d bytes, flagged, with a ref",
+				len(scope), record["scope_truncated"], record["scope_ref"], legacyTokenLogMaxScopeLength)
+		}
+	}
+	if got := len(capture.String()); got > 4096 {
+		t.Fatalf("log output = %d bytes for a 1 MiB scope and subject, want it bounded", got)
+	}
+}
+
+func TestLegacyTokenLog_ManyDistinctScopesStayBounded(t *testing.T) {
+	capture := &logCapture{}
+	log := newLegacyTokenLog(slog.New(slog.NewJSONHandler(capture, nil)))
+	now := time.Unix(1_800_000_000, 0)
+	log.now = func() time.Time { return now }
+
+	for i := 0; i < 5*legacyTokenLogMaxKeys; i++ {
+		log.observe(context.Background(), configsyncrevocation.Identity{Scope: strings.Repeat("x", 4096) + strconv.Itoa(i), Signed: true, PreviousKey: true, InstanceScoped: true})
 	}
 	if got := len(log.last); got > legacyTokenLogMaxKeys {
 		t.Fatalf("remembered scopes = %d, want at most %d", got, legacyTokenLogMaxKeys)
+	}
+	if got := len(capture.events(t)); got != legacyTokenLogMaxLines {
+		t.Fatalf("warnings = %d, want the global budget of %d", got, legacyTokenLogMaxLines)
+	}
+}
+
+func TestLegacyTokenLog_GlobalBudgetReportsSuppressedCount(t *testing.T) {
+	capture := &logCapture{}
+	log := newLegacyTokenLog(slog.New(slog.NewJSONHandler(capture, nil)))
+	now := time.Unix(1_800_000_000, 0)
+	log.now = func() time.Time { return now }
+	previousKey := func(scope string) configsyncrevocation.Identity {
+		return configsyncrevocation.Identity{Scope: scope, Signed: true, PreviousKey: true, InstanceScoped: true}
+	}
+
+	extra := 37
+	for i := 0; i < legacyTokenLogMaxLines+extra; i++ {
+		log.observe(context.Background(), previousKey("gw-"+strconv.Itoa(i)))
+	}
+	if got := len(capture.events(t)); got != legacyTokenLogMaxLines {
+		t.Fatalf("warnings = %d, want %d", got, legacyTokenLogMaxLines)
+	}
+
+	now = now.Add(legacyTokenLogInterval)
+	log.observe(context.Background(), previousKey("gw-next"))
+	records := capture.records(t)
+	summary := records[len(records)-2]
+	if summary["event"] != eventTokenWarningsSuppressed || summary["suppressed"] != float64(extra) || summary["component"] != legacyTokenComponent {
+		t.Fatalf("summary = %v, want %s with suppressed=%d", summary, eventTokenWarningsSuppressed, extra)
+	}
+	if last := records[len(records)-1]; last["event"] != eventTokenPreviousKey || last["scope"] != "gw-next" {
+		t.Fatalf("last record = %v, want the new interval's warning", last)
+	}
+
+	now = now.Add(legacyTokenLogInterval)
+	log.observe(context.Background(), previousKey("gw-later"))
+	for _, record := range capture.records(t)[len(records):] {
+		if record["event"] == eventTokenWarningsSuppressed {
+			t.Fatalf("record = %v, want no summary after an interval with nothing suppressed", record)
+		}
+	}
+}
+
+func TestLegacyTokenKey_IsFixedSizeAndSeparatesEvents(t *testing.T) {
+	huge := strings.Repeat("s", 1<<20)
+	if legacyTokenKey(eventTokenPreviousKey, huge) == legacyTokenKey(eventTokenWithoutInstanceID, huge) {
+		t.Fatal("the two events share a throttle key")
+	}
+	if legacyTokenKey(eventTokenPreviousKey, "a") == legacyTokenKey(eventTokenPreviousKey, "b") {
+		t.Fatal("two scopes share a throttle key")
 	}
 }
 
