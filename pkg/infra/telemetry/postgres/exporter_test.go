@@ -33,7 +33,7 @@ func TestBuildInsertSQL(t *testing.T) {
 	t.Parallel()
 	want := "INSERT INTO " + metrics.TableName + " (trace_id, gateway_id, tenant_id, occurred_on, schema_version, request_body, response_body, client_trace_id, mcp_session_id) " +
 		"VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (trace_id) DO NOTHING"
-	assert.Equal(t, want, buildInsertSQL(metrics.TableName))
+	assert.Equal(t, want, buildInsertSQL())
 }
 
 func TestToRecordMapsSensibleViewAndStampsSchemaVersion(t *testing.T) {

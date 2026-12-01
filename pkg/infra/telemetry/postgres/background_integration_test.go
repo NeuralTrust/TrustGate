@@ -404,7 +404,7 @@ func TestCloseStopsTheBackgroundWork(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, runMigrations(context.Background(), pool, discardLogger()))
 
-	e := newExporter(pool, metrics.TableName, discardLogger())
+	e := newExporter(pool, discardLogger())
 	e.startBackground(time.Hour, nil)
 
 	done := make(chan struct{})

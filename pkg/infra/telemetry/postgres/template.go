@@ -107,7 +107,7 @@ func (t *Template) withSettings(settings map[string]interface{}, tenant bool, ow
 		pool.Close()
 		return nil, err
 	}
-	e := newExporter(pool, s.Table, t.logger)
+	e := newExporter(pool, t.logger)
 	var scope *pruneScope
 	if tenant {
 		scope = &pruneScope{tenantID: owner.TenantID, gatewayID: owner.GatewayID}
