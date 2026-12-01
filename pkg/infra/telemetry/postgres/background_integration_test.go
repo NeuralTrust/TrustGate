@@ -24,6 +24,7 @@ import (
 
 	appmetrics "github.com/NeuralTrust/TrustGate/pkg/app/metrics"
 	telemetrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/telemetry"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics/events"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/netguard/netguardtest"
 	infratelemetry "github.com/NeuralTrust/TrustGate/pkg/infra/telemetry"
 	"github.com/NeuralTrust/TrustGate/pkg/metrics"
@@ -268,6 +269,17 @@ func TestTenantExporterWithoutDSNUsesTheTelemetryConnectionBudget(t *testing.T) 
 	e := tenantExporter(t, ownerA, nil)
 
 	require.LessOrEqual(t, e.pool.Config().MaxConns, telemetryMaxConns)
+}
+
+func TestStoredNoDSNTenantConfigWithShortRetentionStillBuilds(t *testing.T) {
+	freshStore(t)
+	settings := map[string]interface{}{"retention": "1m"}
+
+	e := tenantExporter(t, ownerA, settings)
+
+	require.Nil(t, e.pruner, "the retention is ignored on the shared table")
+	require.NoError(t, e.Publish(context.Background(), &events.Event{TraceID: "stored-0", GatewayID: "gw-1", TenantID: "tenant-a"}))
+	require.Equal(t, 1, countPrefix(t, e.pool, "stored"))
 }
 
 func TestTenantExporterOnItsOwnDatabasePrunesOnlyItsOwnRecords(t *testing.T) {

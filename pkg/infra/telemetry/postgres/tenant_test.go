@@ -30,8 +30,10 @@ import (
 	"testing"
 	"time"
 
+	telemetrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/telemetry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/netguard"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/netguard/netguardtest"
+	infratelemetry "github.com/NeuralTrust/TrustGate/pkg/infra/telemetry"
 	"github.com/stretchr/testify/require"
 )
 
@@ -351,4 +353,12 @@ func TestValidateTenantConfig_SharedTableRetentionFloor(t *testing.T) {
 
 	require.NoError(t, tpl.ValidateConfig(map[string]interface{}{"retention": "1m"}),
 		"an operator's own retention is not limited")
+}
+
+func TestLocatorValidateTenantStillRejectsShortRetentionWithoutADSN(t *testing.T) {
+	locator := infratelemetry.NewExporterLocator(infratelemetry.WithExporter(ExporterName, NewTemplate(testLogger(), nil)))
+
+	err := locator.ValidateTenant(telemetrydomain.ExporterConfig{Name: ExporterName, Settings: map[string]interface{}{"retention": "1m"}})
+
+	require.ErrorContains(t, err, "below the minimum")
 }
