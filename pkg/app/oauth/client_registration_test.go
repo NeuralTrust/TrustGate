@@ -17,10 +17,12 @@ package oauth
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 
 	authdomain "github.com/NeuralTrust/TrustGate/pkg/domain/auth"
+	"github.com/stretchr/testify/require"
 )
 
 const testBaseURL = "https://gw.example.com"
@@ -269,4 +271,81 @@ func TestRegistrationOnAnUnknownClient(t *testing.T) {
 	if _, err := svc.ReadClient(ctx, testBaseURL, "", registrationTokenPrefix+"x"); !errors.Is(err, ErrClientNotFound) {
 		t.Fatalf("read with no client id: error = %v, want ErrClientNotFound", err)
 	}
+}
+
+func TestRegistrationMetadataLimits(t *testing.T) {
+	t.Parallel()
+	const prefix = "https://client.example/"
+	uri := func(size int) string { return prefix + strings.Repeat("a", size-len(prefix)) }
+	repeat := func(n int, value string) []string {
+		uris := make([]string, n)
+		for i := range uris {
+			uris[i] = value
+		}
+		return uris
+	}
+
+	for _, tc := range []struct {
+		name      string
+		request   RegisterRequest
+		wantError bool
+	}{
+		{"client name at limit", RegisterRequest{ClientName: strings.Repeat("a", maxClientNameBytes), RedirectURIs: []string{prefix}}, false},
+		{"client name above limit in bytes", RegisterRequest{ClientName: strings.Repeat("é", maxClientNameBytes/2+1), RedirectURIs: []string{prefix}}, true},
+		{"URI count at limit", RegisterRequest{RedirectURIs: repeat(maxClientRedirects, prefix)}, false},
+		{"URI count above limit", RegisterRequest{RedirectURIs: repeat(maxClientRedirects+1, prefix)}, true},
+		{"aggregate at limit", RegisterRequest{RedirectURIs: repeat(maxClientMetadataBytes/maxRedirectURIBytes, uri(maxRedirectURIBytes))}, false},
+		{"aggregate above limit", RegisterRequest{ClientName: "a", RedirectURIs: repeat(maxClientMetadataBytes/maxRedirectURIBytes, uri(maxRedirectURIBytes))}, true},
+		{"single URI above limit", RegisterRequest{RedirectURIs: []string{uri(maxRedirectURIBytes + 1)}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc, store := registrationService(t)
+			ctx := t.Context()
+			original := register(t, svc, "cursor")
+			_, createErr := svc.RegisterClient(ctx, testBaseURL, tc.request)
+			_, updateErr := svc.UpdateClient(ctx, testBaseURL, original.ClientID, original.RegistrationAccessToken, tc.request)
+			if (createErr != nil) != tc.wantError || (updateErr != nil) != tc.wantError {
+				t.Fatalf("create error = %v, update error = %v, want error %t", createErr, updateErr, tc.wantError)
+			}
+			if tc.wantError {
+				got, err := store.GetGatewayClient(ctx, original.ClientID)
+				if err != nil || got == nil || got.ClientName != "cursor" || len(store.clients) != 1 {
+					t.Fatalf("rejected metadata changed stored registrations, count %d, error %v", len(store.clients), err)
+				}
+			}
+		})
+	}
+}
+
+func TestManagedRegistrationSupportsBrokeredLoginAndRefresh(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	svc, store := registrationService(t)
+	client := register(t, svc, "desktop")
+	const callback = "cursor://anysphere.cursor-mcp/oauth/callback"
+	_, err := svc.UpdateClient(ctx, testBaseURL, client.ClientID, client.RegistrationAccessToken, RegisterRequest{
+		ClientName: "Cursor", RedirectURIs: []string{callback},
+	})
+	require.NoError(t, err)
+	idp, _ := fakeIdP(t)
+	proxy := newProxyUnderTest(t, idp.URL, store)
+	location, err := authorizeLocation(proxy, ctx, testBaseURL, AuthorizeRequest{
+		ResponseType: "code", ClientID: client.ClientID, RedirectURI: callback,
+		State: "client-state", CodeChallenge: s256("client-verifier"), CodeChallengeMethod: "S256",
+	})
+	require.NoError(t, err)
+	redirect, err := url.Parse(location)
+	require.NoError(t, err)
+	callbackURL, err := proxy.Callback(ctx, testBaseURL, redirect.Query().Get("state"), "idp-code", "", "")
+	require.NoError(t, err)
+	token, err := proxy.Exchange(ctx, testBaseURL, TokenRequest{
+		GrantType: "authorization_code", Code: exchangeCodeFrom(t, callbackURL), ClientID: client.ClientID, RedirectURI: callback, CodeVerifier: "client-verifier",
+	})
+	require.NoError(t, err)
+	refreshToken, ok := token["refresh_token"].(string)
+	require.True(t, ok)
+	refreshed, err := proxy.Exchange(ctx, testBaseURL, TokenRequest{GrantType: "refresh_token", ClientID: client.ClientID, RefreshToken: refreshToken})
+	require.NoError(t, err)
+	require.Equal(t, "idp-access-token", refreshed["access_token"])
 }

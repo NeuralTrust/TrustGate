@@ -21,6 +21,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/config"
 	"github.com/NeuralTrust/TrustGate/pkg/server/router"
 	"github.com/gofiber/fiber/v2"
+	"github.com/valyala/fasthttp"
 )
 
 // Server is the lifecycle contract for an HTTP listener.
@@ -66,7 +67,13 @@ func NewBaseServer(name, addr string, cfg config.ServerConfig, logger *slog.Logg
 	r.Server().NoDefaultContentType = true
 	// Registered before any router so no handler on any plane, authenticated or
 	// not, ever reads an encoded body.
-	r.Use(decodeRequestBody(bodyLimit, logger))
+	mcp := name == "mcp"
+	if mcp {
+		r.Server().HeaderReceived = func(h *fasthttp.RequestHeader) fasthttp.RequestConfig {
+			return fasthttp.RequestConfig{MaxRequestBodySize: mcpRequestBodyLimit(h)}
+		}
+	}
+	r.Use(decodeRequestBody(bodyLimit, maxConcurrentDecodes, logger, mcp))
 
 	return &BaseServer{Name: name, Addr: addr, Router: r, logger: logger}
 }

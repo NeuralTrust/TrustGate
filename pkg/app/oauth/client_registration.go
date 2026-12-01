@@ -26,8 +26,20 @@ import (
 )
 
 var (
-	ErrClientNotFound        = errors.New("oauth: client registration not found")
-	ErrRegistrationForbidden = errors.New("oauth: registration access token does not match this client")
+	ErrRegistrationCapacity         = errors.New("oauth: registration capacity reached")
+	ErrRegistrationStoreUnavailable = errors.New("oauth: registration store unavailable")
+	ErrClientNotFound               = errors.New("oauth: client registration not found")
+	ErrRegistrationForbidden        = errors.New("oauth: registration access token does not match this client")
+)
+
+// MaxRegistrationBodyBytes bounds a dynamic registration request before JSON parsing.
+const MaxRegistrationBodyBytes = 16 << 10
+
+const (
+	maxClientNameBytes     = 256
+	maxClientRedirects     = 16
+	maxRedirectURIBytes    = 2 << 10
+	maxClientMetadataBytes = 8 << 10
 )
 
 const registrationTokenPrefix = "gwrat_" // #nosec G101 -- token name prefix, not a credential
@@ -69,7 +81,7 @@ func (s *metadataService) authorizeRegistration(ctx context.Context, clientID, t
 	if clientID == "" {
 		return nil, ErrClientNotFound
 	}
-	client, err := s.clients.GetGatewayClient(ctx, clientID)
+	client, err := s.clients.PeekGatewayClient(ctx, clientID)
 	if err != nil {
 		return nil, fmt.Errorf("oauth: load client registration: %w", err)
 	}
@@ -94,6 +106,13 @@ func (s *metadataService) ReadClient(ctx context.Context, baseURL, clientID, tok
 	if err != nil {
 		return nil, err
 	}
+	client, err = s.clients.GetGatewayClient(ctx, client.ClientID)
+	if err != nil {
+		return nil, fmt.Errorf("oauth: read client registration: %w", err)
+	}
+	if client == nil {
+		return nil, ErrClientNotFound
+	}
 	return registrationResponse(baseURL, *client, ""), nil
 }
 
@@ -105,16 +124,13 @@ func (s *metadataService) UpdateClient(ctx context.Context, baseURL, clientID, t
 	if err != nil {
 		return nil, err
 	}
-	if len(req.RedirectURIs) == 0 {
-		return nil, oauthErr("invalid_client_metadata", "redirect_uris is required")
-	}
-	if err := validateRedirectURIs(req.RedirectURIs); err != nil {
+	if err := req.validateMetadata(); err != nil {
 		return nil, err
 	}
 	updated := *client
 	updated.RedirectURIs = req.RedirectURIs
 	updated.ClientName = req.ClientName
-	if err := s.clients.SaveGatewayClient(ctx, updated); err != nil {
+	if err := s.clients.UpdateGatewayClient(ctx, updated); err != nil {
 		return nil, fmt.Errorf("oauth: persist client registration: %w", err)
 	}
 	return registrationResponse(baseURL, updated, ""), nil
@@ -130,8 +146,22 @@ func (s *metadataService) DeleteClient(ctx context.Context, clientID, token stri
 	return nil
 }
 
-func validateRedirectURIs(uris []string) error {
-	for _, uri := range uris {
+func (req RegisterRequest) validateMetadata() error {
+	if len(req.RedirectURIs) == 0 {
+		return oauthErr("invalid_client_metadata", "redirect_uris is required")
+	}
+	if len(req.ClientName) > maxClientNameBytes || len(req.RedirectURIs) > maxClientRedirects {
+		return oauthErr("invalid_client_metadata", "client name or redirect URI count exceeds the registration limit")
+	}
+	size := len(req.ClientName)
+	for _, uri := range req.RedirectURIs {
+		if len(uri) > maxRedirectURIBytes {
+			return oauthErr("invalid_redirect_uri", "redirect URI exceeds the registration limit")
+		}
+		size += len(uri)
+		if size > maxClientMetadataBytes {
+			return oauthErr("invalid_client_metadata", "client metadata exceeds the registration limit")
+		}
 		if !IsAcceptableRedirectURI(uri) {
 			return oauthErr("invalid_redirect_uri",
 				fmt.Sprintf("%q must be an https URL, an http loopback URL, or a private-use URI without a fragment", uri))

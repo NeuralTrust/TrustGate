@@ -173,10 +173,7 @@ func (s *metadataService) RegisterClient(ctx context.Context, baseURL string, re
 	if !hasUpstreamClient(auths) {
 		return nil, ErrRegistrationUnavailable
 	}
-	if len(req.RedirectURIs) == 0 {
-		return nil, oauthErr("invalid_client_metadata", "redirect_uris is required")
-	}
-	if err := validateRedirectURIs(req.RedirectURIs); err != nil {
+	if err := req.validateMetadata(); err != nil {
 		return nil, err
 	}
 	suffix, err := randomToken()
