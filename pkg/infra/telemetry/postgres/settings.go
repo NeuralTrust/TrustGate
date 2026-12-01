@@ -103,6 +103,22 @@ func (s Settings) retention(tenantChosen bool) (time.Duration, error) {
 	return d, nil
 }
 
+// validateSharedRetention rejects a retention a tenant exporter may not set
+// while it writes to the shared table, that is, with no dsn of its own.
+func (s Settings) validateSharedRetention() error {
+	if s.tenantChosen(true) {
+		return nil
+	}
+	d, err := s.retention(false)
+	if err != nil {
+		return err
+	}
+	if d > 0 && d < minSharedRetention {
+		return fmt.Errorf("postgres: retention %q is below the minimum of %s when no dsn is set", strings.TrimSpace(s.Retention), minSharedRetention)
+	}
+	return nil
+}
+
 // tenantChosen reports whether a tenant exporter writes to a database the
 // tenant chose: one whose dsn it wrote. A tenant exporter with no dsn of its
 // own resolves to the operator's database.

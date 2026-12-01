@@ -107,7 +107,7 @@ func (t *Template) withSettings(settings map[string]interface{}, tenant bool) (a
 		return nil, err
 	}
 	e := newExporter(pool, s.Table, t.logger)
-	e.startBackground(retention)
+	e.startBackground(retention, tenant && !s.tenantChosen(tenant))
 	return e, nil
 }
 

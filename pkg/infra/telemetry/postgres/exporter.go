@@ -52,6 +52,11 @@ type Exporter struct {
 	// background until both are done before it closes the pool.
 	stop       context.CancelFunc
 	background sync.WaitGroup
+
+	// owners are the tenant and gateway of every record this exporter wrote,
+	// kept only by a tenant exporter: its prune is limited to them.
+	trackOwners bool
+	owners      sync.Map
 }
 
 func newExporter(pool *pgxpool.Pool, table string, logger *slog.Logger) *Exporter {
@@ -101,14 +106,18 @@ func (e *Exporter) Publish(ctx context.Context, evt *events.Event) error {
 	); err != nil {
 		return fmt.Errorf("postgres: insert sensible record: %w", err)
 	}
+	if e.trackOwners && rec.TenantID != nil {
+		e.owners.Store(pruneScope{tenantID: *rec.TenantID, gatewayID: rec.GatewayID}, struct{}{})
+	}
 	infratelemetry.LogPublish(e.logger, ExporterName, metrics.Raw, &raw)
 	return nil
 }
 
 // startBackground builds the pending concurrent indexes and, when retention
 // is set, prunes the expired records, until Close. Neither is on the path that
-// builds the exporter.
-func (e *Exporter) startBackground(retention time.Duration) {
+// builds the exporter. sharedTable limits the prune to the records this
+// exporter wrote, as a tenant exporter must on the table every tenant shares.
+func (e *Exporter) startBackground(retention time.Duration, sharedTable bool) {
 	ctx, stop := context.WithCancel(context.Background())
 	e.stop = stop
 	e.background.Add(1)
@@ -122,6 +131,10 @@ func (e *Exporter) startBackground(retention time.Duration) {
 		return
 	}
 	p := newPruner(e.pool, e.logger, retention)
+	if sharedTable {
+		e.trackOwners = true
+		p.scopes = e.ownerScopes
+	}
 	e.background.Add(1)
 	go func() {
 		defer e.background.Done()
@@ -131,6 +144,15 @@ func (e *Exporter) startBackground(retention time.Duration) {
 
 // Close stops the background work and releases the connection pool exactly
 // once; further Publish calls fail fast rather than touching a closed pool.
+func (e *Exporter) ownerScopes() []pruneScope {
+	var out []pruneScope
+	e.owners.Range(func(k, _ any) bool {
+		out = append(out, k.(pruneScope))
+		return true
+	})
+	return out
+}
+
 func (e *Exporter) Close() {
 	if e.pool == nil || !e.closed.CompareAndSwap(false, true) {
 		return

@@ -42,6 +42,9 @@ func (t *Template) ValidateTenantConfig(settings map[string]interface{}) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
+	if err := s.validateSharedRetention(); err != nil {
+		return err
+	}
 	return s.validateTenant()
 }
 

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/metrics"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -46,10 +47,28 @@ const (
 	pruneMaxRows = 500_000
 )
 
+// minSharedRetention is the shortest retention a tenant exporter may set while
+// it writes to the shared table: that table also holds the operator's and
+// other tenants' records, so a tenant does not get to age it out quickly.
+const minSharedRetention = 24 * time.Hour
+
 // pruneSQL deletes up to $2 records created before $1, found through the
-// created_at index.
+// created_at index. It has no owner filter, so only an exporter the operator
+// configured runs it.
 var pruneSQL = "DELETE FROM " + metrics.TableName + " WHERE ctid = ANY(ARRAY(SELECT ctid FROM " +
 	metrics.TableName + " WHERE " + metrics.ColumnCreatedAt + " < $1 LIMIT $2))"
+
+// pruneScopedSQL is pruneSQL restricted to one tenant's records of one
+// gateway ($3, $4), the only rows a tenant exporter may delete.
+var pruneScopedSQL = "DELETE FROM " + metrics.TableName + " WHERE ctid = ANY(ARRAY(SELECT ctid FROM " +
+	metrics.TableName + " WHERE " + metrics.ColumnCreatedAt + " < $1 AND " + metrics.ColumnTenantID +
+	" = $3 AND " + metrics.ColumnGatewayID + " = $4 LIMIT $2))"
+
+// pruneScope is the owner of the records a tenant exporter may prune.
+type pruneScope struct {
+	tenantID  string
+	gatewayID string
+}
 
 // pruner deletes the records older than retention, in batches, on a
 // connection of its own.
@@ -62,6 +81,9 @@ type pruner struct {
 	batch     int64
 	pause     time.Duration
 	maxRows   int64
+	// scopes, when set, limits the prune to the records of the scopes it
+	// returns. A nil scopes prunes the whole table.
+	scopes func() []pruneScope
 }
 
 func newPruner(pool *pgxpool.Pool, logger *slog.Logger, retention time.Duration) *pruner {
@@ -100,6 +122,17 @@ func (p *pruner) prune(ctx context.Context) (int64, error) {
 	if p.retention <= 0 {
 		return 0, nil
 	}
+	var scopes []pruneScope
+	if p.scopes != nil {
+		if p.retention < minSharedRetention {
+			p.logger.Warn("postgres: retention is below the minimum for the shared table; not pruning",
+				slog.Duration("retention", p.retention), slog.Duration("minimum", minSharedRetention))
+			return 0, nil
+		}
+		if scopes = p.scopes(); len(scopes) == 0 {
+			return 0, nil
+		}
+	}
 	conn, err := dedicatedConn(ctx, p.pool)
 	if err != nil {
 		return 0, err
@@ -126,9 +159,37 @@ func (p *pruner) prune(ctx context.Context) (int64, error) {
 	}
 	cutoff := time.Now().Add(-p.retention)
 	var total int64
-	for total < p.maxRows {
-		limit := min(p.batch, p.maxRows-total)
-		tag, err := conn.Exec(ctx, pruneSQL, cutoff, limit)
+	if p.scopes == nil {
+		total, err = p.deleteExpired(ctx, conn, cutoff, 0, pruneSQL)
+		if err != nil {
+			return total, err
+		}
+	}
+	for _, scope := range scopes {
+		if total >= p.maxRows {
+			break
+		}
+		n, err := p.deleteExpired(ctx, conn, cutoff, total, pruneScopedSQL, scope.tenantID, scope.gatewayID)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	if total > 0 {
+		p.logger.Info("postgres: pruned expired records",
+			slog.String("table", metrics.TableName), slog.Int64("rows", total), slog.Time("before", cutoff))
+	}
+	return total, nil
+}
+
+// deleteExpired runs sql in batches until the records it matches are gone or
+// the run's cap, counting done rows already deleted, is reached. args follow
+// the cutoff and the batch limit.
+func (p *pruner) deleteExpired(ctx context.Context, conn *pgx.Conn, cutoff time.Time, done int64, sql string, args ...any) (int64, error) {
+	var total int64
+	for done+total < p.maxRows {
+		limit := min(p.batch, p.maxRows-done-total)
+		tag, err := conn.Exec(ctx, sql, append([]any{cutoff, limit}, args...)...)
 		if err != nil {
 			return total, fmt.Errorf("postgres: prune %s: %w", metrics.TableName, err)
 		}
@@ -141,10 +202,6 @@ func (p *pruner) prune(ctx context.Context) (int64, error) {
 			return total, ctx.Err()
 		case <-time.After(p.pause):
 		}
-	}
-	if total > 0 {
-		p.logger.Info("postgres: pruned expired records",
-			slog.String("table", metrics.TableName), slog.Int64("rows", total), slog.Time("before", cutoff))
 	}
 	return total, nil
 }

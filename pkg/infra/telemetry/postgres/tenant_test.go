@@ -321,3 +321,34 @@ func TestParseTenantDSN_EnvironmentDefaultsAreNotAppliedToTenantConnections(t *t
 	require.Equal(t, "mydb", cc.Database)
 	require.Equal(t, "mine", cc.RuntimeParams["application_name"])
 }
+
+func TestValidateTenantConfig_SharedTableRetentionFloor(t *testing.T) {
+	tpl := NewTemplate(nil, nil)
+	own := "postgres://tenant.example.com:5432/db?sslmode=verify-full"
+
+	tests := []struct {
+		name     string
+		settings map[string]interface{}
+		wantErr  string
+	}{
+		{"short retention without a dsn is rejected", map[string]interface{}{"retention": "1m"}, "below the minimum"},
+		{"just under the floor is rejected", map[string]interface{}{"retention": "23h59m"}, "below the minimum"},
+		{"the floor is accepted", map[string]interface{}{"retention": "24h"}, ""},
+		{"unset retention is accepted", map[string]interface{}{}, ""},
+		{"zero keeps everything", map[string]interface{}{"retention": "0"}, ""},
+		{"short retention on its own database is the tenant's call", map[string]interface{}{"dsn": own, "retention": "1m"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tpl.ValidateTenantConfig(tt.settings)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	require.NoError(t, tpl.ValidateConfig(map[string]interface{}{"retention": "1m"}),
+		"an operator's own retention is not limited")
+}

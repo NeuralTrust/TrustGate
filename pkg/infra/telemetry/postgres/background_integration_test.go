@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics/events"
 	"github.com/NeuralTrust/TrustGate/pkg/metrics"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -164,6 +165,91 @@ func TestPrunerDeletesOnlyExpiredRecordsInBatches(t *testing.T) {
 	require.Equal(t, 3, countPrefix(t, pool, "new"))
 }
 
+// seedOwned inserts n records created age ago for tenant and gateway, under prefix.
+func seedOwned(t *testing.T, pool *pgxpool.Pool, prefix, tenant, gateway string, n int, age time.Duration) {
+	t.Helper()
+	for i := range n {
+		_, err := pool.Exec(context.Background(), "INSERT INTO "+metrics.TableName+
+			" (trace_id, gateway_id, tenant_id, occurred_on, schema_version, created_at) VALUES ($1, $2, $3, 1, 1, $4)",
+			fmt.Sprintf("%s-%d", prefix, i), gateway, tenant, time.Now().Add(-age))
+		require.NoError(t, err)
+	}
+}
+
+func TestScopedPrunerLeavesOtherTenantsAndGatewaysUntouched(t *testing.T) {
+	pool := freshStore(t)
+	require.NoError(t, buildIndexes(context.Background(), pool, discardLogger()))
+	old := 72 * time.Hour
+	seedOwned(t, pool, "a-g1", "tenant-a", "gw-1", 3, old)
+	seedOwned(t, pool, "a-g2", "tenant-a", "gw-2", 2, old)
+	seedOwned(t, pool, "b-g1", "tenant-b", "gw-1", 4, old)
+	seed(t, pool, "operator", 5, old)
+	seedOwned(t, pool, "a-new", "tenant-a", "gw-1", 2, time.Hour)
+
+	p := newPruner(pool, discardLogger(), 24*time.Hour)
+	p.batch, p.pause = 2, 0
+	p.scopes = func() []pruneScope { return []pruneScope{{tenantID: "tenant-a", gatewayID: "gw-1"}} }
+	n, err := p.prune(context.Background())
+	require.NoError(t, err)
+
+	require.EqualValues(t, 3, n)
+	require.Zero(t, countPrefix(t, pool, "a-g1"))
+	require.Equal(t, 2, countPrefix(t, pool, "a-g2"), "another gateway of the same tenant")
+	require.Equal(t, 4, countPrefix(t, pool, "b-g1"), "another tenant")
+	require.Equal(t, 5, countPrefix(t, pool, "operator"), "records with no tenant")
+	require.Equal(t, 2, countPrefix(t, pool, "a-new"), "records inside the retention")
+}
+
+func TestScopedPrunerWithoutOwnersDeletesNothing(t *testing.T) {
+	pool := freshStore(t)
+	require.NoError(t, buildIndexes(context.Background(), pool, discardLogger()))
+	seedOwned(t, pool, "b", "tenant-b", "gw-1", 3, 72*time.Hour)
+
+	p := newPruner(pool, discardLogger(), 24*time.Hour)
+	p.scopes = func() []pruneScope { return nil }
+	n, err := p.prune(context.Background())
+	require.NoError(t, err)
+
+	require.Zero(t, n)
+	require.Equal(t, 3, countPrefix(t, pool, "b"))
+}
+
+func TestScopedPrunerRefusesRetentionBelowTheSharedMinimum(t *testing.T) {
+	pool := freshStore(t)
+	require.NoError(t, buildIndexes(context.Background(), pool, discardLogger()))
+	seedOwned(t, pool, "a", "tenant-a", "gw-1", 3, 2*time.Hour)
+	seedOwned(t, pool, "b", "tenant-b", "gw-1", 3, 2*time.Hour)
+
+	p := newPruner(pool, discardLogger(), time.Minute)
+	p.scopes = func() []pruneScope { return []pruneScope{{tenantID: "tenant-a", gatewayID: "gw-1"}} }
+	n, err := p.prune(context.Background())
+	require.NoError(t, err)
+
+	require.Zero(t, n)
+	require.Equal(t, 3, countPrefix(t, pool, "a"))
+	require.Equal(t, 3, countPrefix(t, pool, "b"))
+}
+
+func TestPublishRecordsTheOwnersAPruneIsLimitedTo(t *testing.T) {
+	pool := freshStore(t)
+	e := newExporter(pool, metrics.TableName, discardLogger())
+	e.trackOwners = true
+
+	for _, evt := range []*events.Event{
+		{TraceID: "t1", GatewayID: "gw-1", TenantID: "tenant-a"},
+		{TraceID: "t2", GatewayID: "gw-1", TenantID: "tenant-a"},
+		{TraceID: "t3", GatewayID: "gw-2", TenantID: "tenant-b"},
+		{TraceID: "t4", GatewayID: "gw-3"},
+	} {
+		require.NoError(t, e.Publish(context.Background(), evt))
+	}
+
+	require.ElementsMatch(t, []pruneScope{
+		{tenantID: "tenant-a", gatewayID: "gw-1"},
+		{tenantID: "tenant-b", gatewayID: "gw-2"},
+	}, e.ownerScopes())
+}
+
 func TestPrunerStopsAtItsCapPerRun(t *testing.T) {
 	pool := freshStore(t)
 	require.NoError(t, buildIndexes(context.Background(), pool, discardLogger()))
@@ -212,7 +298,7 @@ func TestCloseStopsTheBackgroundWork(t *testing.T) {
 	require.NoError(t, runMigrations(context.Background(), pool, discardLogger()))
 
 	e := newExporter(pool, metrics.TableName, discardLogger())
-	e.startBackground(time.Hour)
+	e.startBackground(time.Hour, false)
 
 	done := make(chan struct{})
 	go func() {
