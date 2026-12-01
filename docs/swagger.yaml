@@ -2993,6 +2993,13 @@ definitions:
       principal_type:
         type: string
     type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_request.SetUserHeaders:
+    properties:
+      values:
+        additionalProperties:
+          type: string
+        type: object
+    type: object
   github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.AgentAccess:
     properties:
       mode:
@@ -3350,6 +3357,13 @@ definitions:
         items:
           type: string
         type: array
+      needs_user_headers:
+        description: |-
+          NeedsUserHeaders names the required per-user headers the user has no
+          usable value for; calls to the server fail until they enter them.
+        items:
+          type: string
+        type: array
       registry:
         type: string
       registry_id:
@@ -3358,6 +3372,64 @@ definitions:
         type: string
       updated_at:
         type: string
+      user_headers:
+        description: |-
+          UserHeaders is the state of the per-user headers the server declares.
+          Never a value: this view also answers an admin previewing a user.
+        items:
+          $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderField'
+        type: array
+    type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderField:
+    properties:
+      description:
+        type: string
+      name:
+        type: string
+      rejected:
+        description: |-
+          Rejected reports that the upstream refused the stored value (or it can no
+          longer be read), so it has to be entered again.
+        type: boolean
+      required:
+        type: boolean
+      secret:
+        type: boolean
+      set:
+        description: Set reports whether a value is stored.
+        type: boolean
+      updated_at:
+        type: string
+      value:
+        description: |-
+          Value is the stored value of a non-secret header, returned only to its
+          owner on the self-service route. Never present for a secret header.
+        type: string
+    type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderServer:
+    properties:
+      code:
+        type: string
+      fields:
+        items:
+          $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderField'
+        type: array
+      missing:
+        description: Missing names the required headers without a usable value.
+        items:
+          type: string
+        type: array
+      registry:
+        type: string
+      registry_id:
+        type: string
+    type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderServers:
+    properties:
+      servers:
+        items:
+          $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderServer'
+        type: array
     type: object
   github_com_NeuralTrust_TrustGate_pkg_app_catalog.AuthField:
     properties:
@@ -9599,6 +9671,154 @@ paths:
       security:
       - BearerAuth: []
       summary: Rotate one of your LLM keys
+      tags:
+      - store
+  /v1/gateways/{gateway_id}/store/principal/user-headers:
+    get:
+      description: 'Lists the Store servers the signed-in user installed whose upstream
+        needs a value of their own (an API key, an account id) in a header, with each
+        header''s state. A non-secret value is returned to its owner; a secret value
+        never is. Acts on the signed-in user only: a service credential or a platform
+        token answers 403, and no request field names another user.'
+      parameters:
+      - description: Gateway id
+        format: uuid
+        in: path
+        name: gateway_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderServers'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "403":
+          description: Not a signed-in tenant user
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+      security:
+      - BearerAuth: []
+      summary: List your per-user header values
+      tags:
+      - store
+  /v1/gateways/{gateway_id}/store/principal/user-headers/{registry_id}:
+    delete:
+      description: Deletes the signed-in user's own value for one per-user header
+        of a server (the instance's registry_id), or all of their values for it when
+        header is omitted. No live install is needed, so a user who uninstalled the
+        server, or whose server was disabled, can still erase their value. The next
+        call that needs a required value is refused with a link to enter it again.
+        A value that was never stored answers 204; a blank header answers 422. Acts
+        on the signed-in user only.
+      parameters:
+      - description: Gateway id
+        format: uuid
+        in: path
+        name: gateway_id
+        required: true
+        type: string
+      - description: Instance (registry) id
+        format: uuid
+        in: path
+        name: registry_id
+        required: true
+        type: string
+      - description: One header to remove; omit for all
+        in: query
+        name: header
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "403":
+          description: Not a signed-in tenant user
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "404":
+          description: No server with per-user headers by that id on this gateway
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+      security:
+      - BearerAuth: []
+      summary: Remove your per-user header values for a server
+      tags:
+      - store
+    put:
+      consumes:
+      - application/json
+      description: Stores the signed-in user's own values for the per-user headers
+        of one installed server (the instance's registry_id). A header sent empty
+        or left out keeps the stored value; a required header with neither is refused,
+        and so is a name the server does not declare. Every value is checked before
+        any is written. Values are never echoed, and the error names the header only.
+        Acts on the signed-in user only.
+      parameters:
+      - description: Gateway id
+        format: uuid
+        in: path
+        name: gateway_id
+        required: true
+        type: string
+      - description: Instance (registry) id
+        format: uuid
+        in: path
+        name: registry_id
+        required: true
+        type: string
+      - description: Values by header name
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_request.SetUserHeaders'
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "403":
+          description: Not a signed-in tenant user
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "404":
+          description: No installed server with per-user headers by that id
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+      security:
+      - BearerAuth: []
+      summary: Enter your per-user header values for a server
       tags:
       - store
   /v1/gateways/{gateway_id}/store/requests:

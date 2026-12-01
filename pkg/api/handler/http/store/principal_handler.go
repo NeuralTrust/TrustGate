@@ -21,6 +21,7 @@ import (
 	storerequest "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store/request"
 	storeresponse "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store/response"
 	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
+	appregistry "github.com/NeuralTrust/TrustGate/pkg/app/registry"
 	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
 	commonerrors "github.com/NeuralTrust/TrustGate/pkg/common/errors"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
@@ -44,6 +45,9 @@ type PrincipalHandler struct {
 	// disconnector revokes an account a user linked. Nil on planes without a
 	// credential store, and the endpoint then reports itself unavailable.
 	disconnector appstore.PrincipalDisconnector
+	// userHeaders serves a user's own per-user header values. Nil on planes
+	// without a vault, and the routes then report themselves unavailable.
+	userHeaders appstore.PrincipalUserHeaders
 }
 
 // PrincipalHandlerOption configures NewPrincipalHandler.
@@ -133,6 +137,9 @@ func (h *PrincipalHandler) Get(c *fiber.Ctx) error {
 			row.RegistryID = in.RegistryID.String()
 		}
 		row.NeedsConfig = in.NeedsConfig
+		// Status only: this read also serves an admin previewing the user.
+		row.UserHeaders = userHeaderFieldsResponse(appregistry.WithoutValues(in.UserHeaders))
+		row.NeedsUserHeaders = in.NeedsUserHeaders
 		out.Installs = append(out.Installs, row)
 	}
 	for _, conn := range state.Connections {

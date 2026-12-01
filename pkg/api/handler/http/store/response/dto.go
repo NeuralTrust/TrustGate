@@ -75,9 +75,48 @@ type PrincipalInstall struct {
 	// An approved request is recorded the moment the approver says yes, before
 	// anyone has asked the requester for their own account URL — the row reads
 	// as installed while its first tool call cannot resolve the server's URL.
-	NeedsConfig []string  `json:"needs_config,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	NeedsConfig []string `json:"needs_config,omitempty"`
+	// UserHeaders is the state of the per-user headers the server declares.
+	// Never a value: this view also answers an admin previewing a user.
+	UserHeaders []UserHeaderField `json:"user_headers,omitempty"`
+	// NeedsUserHeaders names the required per-user headers the user has no
+	// usable value for; calls to the server fail until they enter them.
+	NeedsUserHeaders []string  `json:"needs_user_headers,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// UserHeaderField is one per-user header as its owner manages it.
+type UserHeaderField struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required"`
+	Secret      bool   `json:"secret"`
+	// Set reports whether a value is stored.
+	Set bool `json:"set"`
+	// Rejected reports that the upstream refused the stored value (or it can no
+	// longer be read), so it has to be entered again.
+	Rejected bool `json:"rejected"`
+	// Value is the stored value of a non-secret header, returned only to its
+	// owner on the self-service route. Never present for a secret header.
+	Value     string     `json:"value,omitempty"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+// UserHeaderServer is one installed server whose upstream needs the caller's
+// own header values.
+type UserHeaderServer struct {
+	RegistryID string            `json:"registry_id"`
+	Registry   string            `json:"registry"`
+	Code       string            `json:"code"`
+	Fields     []UserHeaderField `json:"fields"`
+	// Missing names the required headers without a usable value.
+	Missing []string `json:"missing,omitempty"`
+}
+
+// UserHeaderServers lists the caller's servers with per-user headers.
+type UserHeaderServers struct {
+	Servers []UserHeaderServer `json:"servers"`
 }
 
 type PrincipalConnection struct {

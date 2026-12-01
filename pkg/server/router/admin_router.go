@@ -305,6 +305,10 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 			store.Post("/principal/connect-link", r.deps.StorePrincipal.ConnectLink)
 			store.Post("/principal/configure-link", r.deps.StorePrincipal.ConfigureLink)
 			store.Delete("/principal/connections/:registry_id", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.StorePrincipal.Disconnect)
+			interactive := r.deps.AdminAuthz.RequireInteractiveIdentity()
+			store.Get("/principal/user-headers", interactive, r.deps.StorePrincipal.UserHeaders)
+			store.Put("/principal/user-headers/:registry_id", interactive, r.deps.StorePrincipal.SaveUserHeaders)
+			store.Delete("/principal/user-headers/:registry_id", interactive, r.deps.StorePrincipal.RemoveUserHeaders)
 		}
 		if r.deps.StoreLLMAvailability != nil {
 			store.Get("/llm-availability", r.deps.StoreLLMAvailability.Get)

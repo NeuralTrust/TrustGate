@@ -308,6 +308,11 @@ func provideStorePrincipalHandler(p storePrincipalParams) (*storehttp.PrincipalH
 			return nil, err
 		}
 		handlerOpts = append(handlerOpts, storehttp.WithPrincipalDisconnector(disconnector))
+		userHeaders, err := appstore.NewPrincipalUserHeaders(p.Installs, p.Registries, p.Vault, p.Logger)
+		if err != nil {
+			return nil, err
+		}
+		handlerOpts = append(handlerOpts, storehttp.WithPrincipalUserHeaders(userHeaders))
 	}
 	return storehttp.NewPrincipalHandler(preview, onBehalf, linker, configurer, handlerOpts...), nil
 }
