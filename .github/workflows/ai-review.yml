@@ -32,6 +32,8 @@ jobs:
       # Commit review-v0.1.2 points to; a moved tag fails the run.
       plugin_sha: 4ead4769bddc65d2f17e073b3a8b9bc917179a9f
       mode: warn
+      # Only the confidentiality check runs; the quality review is off for cost.
+      quality_enabled: false
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       AGENTS_HUB_APP_ID: ${{ secrets.AGENTS_HUB_APP_ID }}
