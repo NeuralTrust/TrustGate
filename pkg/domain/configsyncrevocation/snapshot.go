@@ -20,7 +20,9 @@ type Identity struct {
 	// Scope is the verified config-sync scope: the instance id for instance
 	// tokens, the legacy scope claim otherwise, and empty for the shared token.
 	Scope string
-	JTI   string
+	// Product is the verified product claim on an instance token. Older tokens can omit it.
+	Product string
+	JTI     string
 	// IssuedAt is the iat claim in unix seconds, or 0 when the token has none.
 	IssuedAt int64
 	// Signed is false for the shared token, which is not a per-credential

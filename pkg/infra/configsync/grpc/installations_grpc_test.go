@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/config"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/configsyncrevocation"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	installationdomain "github.com/NeuralTrust/TrustGate/pkg/domain/installation"
@@ -412,12 +413,16 @@ func protoInstall(t *testing.T, gw ids.GatewayID, sub, code string) *snapshotpb.
 	return installationToProto(in)
 }
 
+func instanceScopeContext(ctx context.Context, scope string) context.Context {
+	return WithIdentity(WithScope(ctx, scope), configsyncrevocation.Identity{Signed: true, InstanceScoped: true, Scope: scope})
+}
+
 // A scoped data plane (per-instance token) must not read or write another
 // tenant's installations, whatever gateway_id it puts on the wire — the same
 // isolation the snapshot RPCs enforce through ScopeFromContext.
 func TestInstallationsService_ScopedCallerCannotReachOtherTenant(t *testing.T) {
 	acme := tenantGateway(t, "acme")
-	globex := tenantGateway(t, "globex")
+	globex := tenantGateway(t, acme.ID.String())
 	repo := newMemInstallations()
 	svc := NewInstallationsService(repo, &fakeRegistryEnsurer{}, &fakeGateways{
 		byID: map[ids.GatewayID]*gatewaydomain.Gateway{acme.ID: acme, globex.ID: globex},
@@ -427,10 +432,13 @@ func TestInstallationsService_ScopedCallerCannotReachOtherTenant(t *testing.T) {
 	seed, _ := installationdomain.New(globex.ID, "victim", "github", "victim", nil)
 	_ = repo.Upsert(context.Background(), seed)
 
-	scoped := WithScope(context.Background(), acme.ID.String())
+	scoped := instanceScopeContext(t.Context(), acme.ID.String())
 
 	if _, err := svc.Upsert(scoped, &snapshotpb.UpsertInstallationRequest{Installation: protoInstall(t, globex.ID, "mallory", "github")}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("Upsert for another tenant's gateway: code = %v, want PermissionDenied", status.Code(err))
+	}
+	if _, err := svc.UpsertCanonical(scoped, &snapshotpb.UpsertInstallationRequest{Installation: protoInstall(t, globex.ID, "owner", "github")}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("UpsertCanonical outside the instance gateway: code = %v, want PermissionDenied", status.Code(err))
 	}
 	if _, err := svc.Find(scoped, &snapshotpb.FindInstallationRequest{GatewayId: globex.ID.String(), PrincipalSub: "victim", CatalogCode: "github"}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("Find for another tenant's gateway: code = %v, want PermissionDenied", status.Code(err))
@@ -464,7 +472,7 @@ func TestInstallationsService_ScopedCallerCannotReachOtherTenant(t *testing.T) {
 	}
 
 	unknown, _ := ids.NewV7[ids.GatewayKind]()
-	if _, err := svc.Find(scoped, &snapshotpb.FindInstallationRequest{GatewayId: unknown.String(), PrincipalSub: "x", CatalogCode: "y"}); status.Code(err) != codes.NotFound {
+	if _, err := svc.Find(WithScope(t.Context(), "acme"), &snapshotpb.FindInstallationRequest{GatewayId: unknown.String(), PrincipalSub: "x", CatalogCode: "y"}); status.Code(err) != codes.NotFound {
 		t.Fatalf("Find for an unknown gateway: code = %v, want NotFound", status.Code(err))
 	}
 }
@@ -478,7 +486,7 @@ func TestInstallationsService_ScopedCallerReachesOwnScope(t *testing.T) {
 	}, discardLogger())
 
 	// Instance scope: the scoped gateway itself.
-	byGateway := WithScope(context.Background(), acme.ID.String())
+	byGateway := instanceScopeContext(t.Context(), acme.ID.String())
 	if _, err := svc.Upsert(byGateway, &snapshotpb.UpsertInstallationRequest{Installation: protoInstall(t, acme.ID, "alice", "github")}); err != nil {
 		t.Fatalf("Upsert on the scoped gateway: %v", err)
 	}

@@ -60,8 +60,8 @@ const (
 
 // usageStream tracks what one Sync stream has been sent. Only the unscoped
 // in-cluster data planes get every tenant. A data plane scoped to a gateway
-// gets that gateway's tenant, and a scope that is not a gateway id names its
-// tenant directly; it never gets another tenant's state.
+// gets that gateway's tenant. A legacy scope that is not a gateway id names
+// its tenant directly.
 type usageStream struct {
 	source   UsageSource
 	gateways GatewayResolver
@@ -105,8 +105,10 @@ func (u *usageStream) next(ctx context.Context) []*snapshotpb.ServerMessage {
 		return u.changedSince()
 	}
 	cursor := u.source.Cursor()
-	snapshot := u.source.SnapshotAll()
-	if u.scope != "" {
+	var snapshot usagedomain.Snapshot
+	if u.scope == "" {
+		snapshot = u.source.SnapshotAll()
+	} else {
 		snapshot = u.source.SnapshotTenant(u.tenantID)
 	}
 	u.cursor = cursor
@@ -171,6 +173,9 @@ func (u *usageStream) resolve(ctx context.Context) bool {
 	}
 	gatewayID, err := ids.Parse[ids.GatewayKind](u.scope)
 	if err != nil {
+		if identity, _ := IdentityFromContext(ctx); identity.InstanceScoped {
+			return false
+		}
 		u.tenantID, u.resolved = u.scope, true
 		return true
 	}

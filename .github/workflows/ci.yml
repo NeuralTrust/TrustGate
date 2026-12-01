@@ -173,6 +173,11 @@ jobs:
           PG_TEST_URL: postgres://postgres:postgres@localhost:5432/trustgate_repo_test?sslmode=disable
         run: go test -tags functional -v -race -count=1 -p 1 ./tests/functional/... ./pkg/infra/database/migrations
 
+      - name: Verify Config Sync sockets and regional routes
+        run: |
+          go test -tags integration -race -count=1 ./pkg/infra/configsync/grpc
+          python3 k8s/tests/test_config_sync_routing.py
+
       - name: Run Postgres exporter integration tests
         env:
           SENSIBLE_PG_TEST_DSN: postgres://postgres:postgres@localhost:5432/sensible_pg_test?sslmode=disable

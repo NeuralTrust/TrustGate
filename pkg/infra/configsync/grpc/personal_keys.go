@@ -104,7 +104,7 @@ func (s *PersonalKeysService) Revoke(ctx context.Context, req *snapshotpb.Person
 
 func (s *PersonalKeysService) authorize(ctx context.Context, op, raw string) (ids.GatewayID, error) {
 	gatewayID, err := ids.Parse[ids.GatewayKind](raw)
-	if err != nil {
+	if err != nil || gatewayID.IsNil() {
 		return ids.GatewayID{}, status.Errorf(codes.InvalidArgument, "personal keys: %s: invalid gateway id", op)
 	}
 	if err := authorizeGatewayScope(ctx, s.gateways, s.logger, "personal keys", op, gatewayID); err != nil {

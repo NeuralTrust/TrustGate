@@ -380,6 +380,9 @@ const (
 	ConfigSyncAuthModeShared    = "shared"
 	ConfigSyncAuthModeSigned    = "signed"
 	ConfigSyncAuthModeComposite = "composite"
+
+	ConfigSyncPublicObserve = "observe"
+	ConfigSyncPublicEnforce = "enforce"
 )
 
 // Config-sync token revocation modes. Shadow only reports the tokens enforce
@@ -419,6 +422,8 @@ type ConfigSyncConfig struct {
 	InstanceID           string
 	GRPCEndpoint         string
 	GRPCListenAddr       string
+	GRPCPublicListenAddr string
+	GRPCPublicMode       string
 	TLSCAPath            string
 	TLSServerName        string
 	TLSInsecure          bool
@@ -1456,6 +1461,8 @@ func getConfigSyncConfig() ConfigSyncConfig {
 		InstanceID:              resolveConfigSyncInstanceID(),
 		GRPCEndpoint:            getEnv("CONFIG_SYNC_GRPC_ENDPOINT", ""),
 		GRPCListenAddr:          getEnv("CONFIG_SYNC_GRPC_LISTEN_ADDR", defaultConfigSyncGRPCListenAddr),
+		GRPCPublicListenAddr:    getEnv("CONFIG_SYNC_GRPC_PUBLIC_LISTEN_ADDR", ""),
+		GRPCPublicMode:          getEnv("CONFIG_SYNC_GRPC_PUBLIC_MODE", ConfigSyncPublicEnforce),
 		TLSCAPath:               getEnv("CONFIG_SYNC_TLS_CA", ""),
 		TLSServerName:           getEnv("CONFIG_SYNC_TLS_SERVER_NAME", ""),
 		TLSInsecure:             getEnvBool("CONFIG_SYNC_TLS_INSECURE", false),

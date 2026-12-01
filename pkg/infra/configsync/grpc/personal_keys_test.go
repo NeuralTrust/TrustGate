@@ -165,18 +165,28 @@ func TestPersonalKeysClient_RoundTrip(t *testing.T) {
 // A data plane reaches only the gateways its config-sync scope covers.
 func TestPersonalKeysService_RefusesAGatewayOutsideTheCallersScope(t *testing.T) {
 	acme := tenantGateway(t, "acme")
-	globex := tenantGateway(t, "globex")
+	globex := tenantGateway(t, acme.ID.String())
 	issuer := newMemIssuer()
 	svc := NewPersonalKeysService(issuer, &fakeGateways{
 		byID: map[ids.GatewayID]*gatewaydomain.Gateway{acme.ID: acme, globex.ID: globex},
 	}, discardLogger())
-	scoped := WithScope(context.Background(), acme.ID.String())
+	scoped := instanceScopeContext(t.Context(), acme.ID.String())
 
 	if _, err := svc.Create(scoped, &snapshotpb.CreatePersonalKeyRequest{GatewayId: globex.ID.String(), OwnerId: "mallory"}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("Create on another tenant's gateway: code = %v, want PermissionDenied", status.Code(err))
 	}
 	if _, err := svc.Get(scoped, &snapshotpb.PersonalKeyRequest{GatewayId: globex.ID.String(), OwnerId: "victim"}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("Get on another tenant's gateway: code = %v, want PermissionDenied", status.Code(err))
+	}
+	req := &snapshotpb.PersonalKeyRequest{GatewayId: globex.ID.String(), OwnerId: "owner"}
+	if _, err := svc.Rotate(scoped, req); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Rotate outside the instance gateway: code = %v, want PermissionDenied", status.Code(err))
+	}
+	if _, err := svc.Revoke(scoped, req); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Revoke outside the instance gateway: code = %v, want PermissionDenied", status.Code(err))
+	}
+	if _, err := svc.Get(t.Context(), &snapshotpb.PersonalKeyRequest{GatewayId: (ids.GatewayID{}).String()}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Get with an empty gateway: code = %v, want InvalidArgument", status.Code(err))
 	}
 	if len(issuer.keys) != 0 {
 		t.Fatal("nothing may be written for a gateway outside the scope")

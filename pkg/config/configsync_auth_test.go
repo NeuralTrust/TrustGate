@@ -63,3 +63,18 @@ func TestNormalizeConfigSyncAuthMode(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicConfigSyncSettings(t *testing.T) {
+	t.Setenv("CONFIG_SYNC_GRPC_PUBLIC_LISTEN_ADDR", "")
+	t.Setenv("CONFIG_SYNC_GRPC_PUBLIC_MODE", "")
+	cfg := getConfigSyncConfig()
+	if cfg.GRPCPublicListenAddr != "" || cfg.GRPCPublicMode != ConfigSyncPublicEnforce {
+		t.Fatalf("unexpected public listener defaults: addr=%q mode=%q", cfg.GRPCPublicListenAddr, cfg.GRPCPublicMode)
+	}
+	t.Setenv("CONFIG_SYNC_GRPC_PUBLIC_LISTEN_ADDR", ":8085")
+	t.Setenv("CONFIG_SYNC_GRPC_PUBLIC_MODE", ConfigSyncPublicObserve)
+	cfg = getConfigSyncConfig()
+	if cfg.GRPCPublicListenAddr != ":8085" || cfg.GRPCPublicMode != ConfigSyncPublicObserve {
+		t.Fatalf("unexpected configured public listener: addr=%q mode=%q", cfg.GRPCPublicListenAddr, cfg.GRPCPublicMode)
+	}
+}

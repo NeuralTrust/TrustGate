@@ -102,7 +102,7 @@ func TestStreamInterceptorInjectsSignedIdentity(t *testing.T) {
 	if err := auth.StreamServerInterceptor()(nil, &recordingStream{ctx: ctx}, &grpc.StreamServerInfo{}, handler); err != nil {
 		t.Fatalf("interceptor: %v", err)
 	}
-	want := configsyncrevocation.Identity{Scope: "gw-1", JTI: "jti-1", IssuedAt: 100, Signed: true, InstanceScoped: true}
+	want := configsyncrevocation.Identity{Scope: "gw-1", Product: "trustgate", JTI: "jti-1", IssuedAt: 100, Signed: true, InstanceScoped: true}
 	if seenScope != "gw-1" || !hasID || seenID != want {
 		t.Fatalf("scope = %q, identity = (%+v, %v); want gw-1 and %+v", seenScope, seenID, hasID, want)
 	}

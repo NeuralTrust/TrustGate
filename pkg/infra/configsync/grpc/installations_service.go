@@ -330,22 +330,11 @@ func (s *InstallationsService) EnsureRegistry(
 	return &snapshotpb.EnsureRegistryResponse{}, nil
 }
 
-// authorizeGateway enforces the caller's config-sync scope on the gateway a
-// request names. The scope is what the auth interceptor derived from the
-// caller's token — the gateway (instance) id for a per-instance JWT — and is
-// empty for the unscoped shared-token deployment, which is allowed through like
-// its snapshot is. A scoped caller passes when the gateway is the scoped one or,
-// for a tenant-wide scope, when the gateway belongs to that tenant; an unknown
-// gateway is NotFound and any other gateway PermissionDenied. Without a gateway
-// resolver only the exact-gateway match can be honoured.
 func (s *InstallationsService) authorizeGateway(ctx context.Context, op string, gatewayID ids.GatewayID) error {
 	return authorizeGatewayScope(ctx, s.gateways, s.logger, "store installations", op, gatewayID)
 }
 
-// authorizeGatewayScope is the one place a config-sync RPC that names a gateway
-// is checked against the caller's scope; every service on this listener goes
-// through it, so a data plane is never allowed to touch a gateway it may not
-// pull. who prefixes the status messages and the log line.
+// Only the legacy scope claim can name a tenant. An instance_id always names one gateway.
 func authorizeGatewayScope(
 	ctx context.Context,
 	gateways GatewayResolver,
@@ -360,7 +349,8 @@ func authorizeGatewayScope(
 	if gatewayID.String() == scope {
 		return nil
 	}
-	if gateways != nil {
+	identity, _ := IdentityFromContext(ctx)
+	if !identity.InstanceScoped && gateways != nil {
 		gw, err := gateways.FindByID(ctx, gatewayID)
 		switch {
 		case errors.Is(err, gatewaydomain.ErrNotFound), errors.Is(err, commonerrors.ErrNotFound):

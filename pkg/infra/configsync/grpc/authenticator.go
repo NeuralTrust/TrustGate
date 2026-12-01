@@ -125,6 +125,7 @@ func (j *jwtAuthenticator) verify(bearer string) (configsyncrevocation.Identity,
 
 func identityFromClaims(claims jwt.MapClaims) configsyncrevocation.Identity {
 	id := configsyncrevocation.Identity{Signed: true}
+	id.Product, _ = claims["product"].(string)
 	if instanceID, ok := claims["instance_id"].(string); ok && instanceID != "" {
 		id.Scope, id.InstanceScoped = instanceID, true
 	} else if scope, ok := claims["scope"].(string); ok {
