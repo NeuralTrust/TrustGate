@@ -70,3 +70,30 @@ func TestVersionTableDDLTargetsVersionTable(t *testing.T) {
 		t.Errorf("version DDL does not reference %q", VersionTableName)
 	}
 }
+
+func TestConcurrentMigrationsAreOneIndexStatement(t *testing.T) {
+	t.Parallel()
+	for _, m := range All() {
+		if !m.Concurrent {
+			continue
+		}
+		if m.Index == "" {
+			t.Fatalf("migration %s is concurrent but names no index", m.ID)
+		}
+		if !strings.Contains(m.UpSQL, "CONCURRENTLY") || !strings.Contains(m.UpSQL, m.Index) {
+			t.Fatalf("migration %s must build %s concurrently: %s", m.ID, m.Index, m.UpSQL)
+		}
+		if strings.Contains(strings.TrimSuffix(strings.TrimSpace(m.UpSQL), ";"), ";") {
+			t.Fatalf("migration %s must be one statement: %s", m.ID, m.UpSQL)
+		}
+	}
+}
+
+func TestOnlyConcurrentMigrationsBuildConcurrently(t *testing.T) {
+	t.Parallel()
+	for _, m := range All() {
+		if !m.Concurrent && strings.Contains(m.UpSQL, "CONCURRENTLY") {
+			t.Fatalf("migration %s builds concurrently but is not marked Concurrent", m.ID)
+		}
+	}
+}

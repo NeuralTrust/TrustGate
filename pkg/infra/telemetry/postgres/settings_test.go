@@ -16,6 +16,7 @@ package postgres
 
 import (
 	"testing"
+	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/metrics"
 	"github.com/stretchr/testify/assert"
@@ -99,4 +100,57 @@ func TestResolveDSNEmptyWithoutSensiblePGDSN(t *testing.T) {
 	t.Setenv(defaultDSNEnv, "")
 	_, err := Settings{}.resolveDSN()
 	require.Error(t, err)
+}
+
+func TestRetention(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		raw     map[string]interface{}
+		want    time.Duration
+		wantErr string
+	}{
+		{"unset is 90 days", nil, 90 * 24 * time.Hour, ""},
+		{"empty is 90 days", map[string]interface{}{"retention": ""}, 90 * 24 * time.Hour, ""},
+		{"zero keeps records", map[string]interface{}{"retention": "0"}, 0, ""},
+		{"a duration", map[string]interface{}{"retention": "720h"}, 720 * time.Hour, ""},
+		{"negative rejected", map[string]interface{}{"retention": "-1h"}, 0, "negative"},
+		{"not a duration rejected", map[string]interface{}{"retention": "30d"}, 0, "not a duration"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s, err := parseSettings(tt.raw)
+			require.NoError(t, err)
+			got, err := s.retention(false)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.ErrorContains(t, s.validate(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, s.validate())
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestRetentionOnATenantChosenDatabase(t *testing.T) {
+	t.Parallel()
+
+	own := Settings{DSN: "postgres://tenant.example.com/db"}
+	got, err := own.retention(own.tenantChosen(true))
+	require.NoError(t, err)
+	assert.Zero(t, got, "unset retention deletes nothing from a tenant's own database")
+
+	own.Retention = "720h"
+	got, err = own.retention(own.tenantChosen(true))
+	require.NoError(t, err)
+	assert.Equal(t, 720*time.Hour, got, "a tenant's own retention applies")
+
+	operator := Settings{}
+	got, err = operator.retention(operator.tenantChosen(true))
+	require.NoError(t, err)
+	assert.Equal(t, 90*24*time.Hour, got, "a tenant exporter without a dsn writes to the operator's database")
 }

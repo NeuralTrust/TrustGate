@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -46,6 +47,11 @@ type Exporter struct {
 	insertSQL string
 	logger    *slog.Logger
 	closed    atomic.Bool
+
+	// stop ends the background index build and prune; Close waits on
+	// background until both are done before it closes the pool.
+	stop       context.CancelFunc
+	background sync.WaitGroup
 }
 
 func newExporter(pool *pgxpool.Pool, table string, logger *slog.Logger) *Exporter {
@@ -99,12 +105,40 @@ func (e *Exporter) Publish(ctx context.Context, evt *events.Event) error {
 	return nil
 }
 
-// Close releases the connection pool exactly once; further Publish calls fail
-// fast rather than touching a closed pool.
+// startBackground builds the pending concurrent indexes and, when retention
+// is set, prunes the expired records, until Close. Neither is on the path that
+// builds the exporter.
+func (e *Exporter) startBackground(retention time.Duration) {
+	ctx, stop := context.WithCancel(context.Background())
+	e.stop = stop
+	e.background.Add(1)
+	go func() {
+		defer e.background.Done()
+		if err := buildIndexes(ctx, e.pool, e.logger); err != nil && ctx.Err() == nil {
+			e.logger.Warn("postgres: concurrent indexes not built; retried on next start", slog.String("error", err.Error()))
+		}
+	}()
+	if retention <= 0 {
+		return
+	}
+	p := newPruner(e.pool, e.logger, retention)
+	e.background.Add(1)
+	go func() {
+		defer e.background.Done()
+		p.run(ctx)
+	}()
+}
+
+// Close stops the background work and releases the connection pool exactly
+// once; further Publish calls fail fast rather than touching a closed pool.
 func (e *Exporter) Close() {
 	if e.pool == nil || !e.closed.CompareAndSwap(false, true) {
 		return
 	}
+	if e.stop != nil {
+		e.stop()
+	}
+	e.background.Wait()
 	e.pool.Close()
 }
 

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	telemetrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/telemetry"
 	"github.com/NeuralTrust/TrustGate/pkg/metrics"
@@ -29,6 +30,10 @@ import (
 const ExporterName = telemetrydomain.ExporterTypePostgres
 
 const defaultDSNEnv = "SENSIBLE_PG_DSN"
+
+// defaultRetention is how long records are kept when the settings say nothing:
+// 90 days.
+const defaultRetention = 90 * 24 * time.Hour
 
 // Settings is the per-gateway configuration for the postgres exporter, decoded
 // from the telemetry exporter Settings map.
@@ -47,6 +52,11 @@ type Settings struct {
 	// Table is validated against the module-owned table name; it is an explicit,
 	// forward-compatible knob and is not allowed to point anywhere else.
 	Table string `mapstructure:"table"`
+	// Retention is how long records are kept, as a Go duration ("2160h"), and
+	// "0" keeps them forever. Empty is 90 days on the operator's database and
+	// forever on a database the tenant chose with its own dsn: TrustGate does
+	// not delete a tenant's data unless the tenant asks.
+	Retention string `mapstructure:"retention"`
 }
 
 func parseSettings(raw map[string]interface{}) (Settings, error) {
@@ -66,7 +76,38 @@ func (s Settings) validate() error {
 	if s.Table != metrics.TableName {
 		return fmt.Errorf("postgres: table %q is not the owned sensible table %q", s.Table, metrics.TableName)
 	}
+	if _, err := s.retention(false); err != nil {
+		return err
+	}
 	return nil
+}
+
+// retention is how long records are kept; zero keeps them forever.
+// tenantChosen is a database the tenant wrote the dsn of, where an unset
+// retention keeps everything.
+func (s Settings) retention(tenantChosen bool) (time.Duration, error) {
+	raw := strings.TrimSpace(s.Retention)
+	if raw == "" {
+		if tenantChosen {
+			return 0, nil
+		}
+		return defaultRetention, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("postgres: retention %q is not a duration: %w", raw, err)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("postgres: retention %q is negative", raw)
+	}
+	return d, nil
+}
+
+// tenantChosen reports whether a tenant exporter writes to a database the
+// tenant chose: one whose dsn it wrote. A tenant exporter with no dsn of its
+// own resolves to the operator's database.
+func (s Settings) tenantChosen(tenant bool) bool {
+	return tenant && strings.TrimSpace(s.DSN) != ""
 }
 
 func (s Settings) hasDSNSource() bool {
