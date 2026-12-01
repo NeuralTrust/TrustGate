@@ -83,9 +83,29 @@ func (m *OpsMetricsMiddleware) Middleware() fiber.Handler {
 			TraceID:    strings.Clone(c.GetRespHeader(HeaderTraceID)),
 			StatusCode: status,
 			ErrorType:  spanErrorType(c, status),
+			ClientIP:   spanClientAddress(c),
 		})
 		return err
 	}
+}
+
+// spanClientAddress is the real caller for the span: the CF-Connecting-IP header
+// Cloudflare sets to the true client, else the first X-Forwarded-For hop. Behind
+// a reverse proxy the socket peer is the edge/LB, so it is not used. Cloned for
+// the same reason TraceID is: the header is a view of the request buffer, which
+// the next request reuses while the span still holds the attribute.
+func spanClientAddress(c *fiber.Ctx) string {
+	if ip := strings.TrimSpace(c.Get("CF-Connecting-IP")); ip != "" {
+		return strings.Clone(ip)
+	}
+	xff := c.Get(fiber.HeaderXForwardedFor)
+	if xff == "" {
+		return ""
+	}
+	if i := strings.IndexByte(xff, ','); i >= 0 {
+		xff = xff[:i]
+	}
+	return strings.Clone(strings.TrimSpace(xff))
 }
 
 // spanErrorType names why a request failed without its message, which can carry
