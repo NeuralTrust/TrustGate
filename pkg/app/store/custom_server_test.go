@@ -21,6 +21,7 @@ import (
 
 	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
+	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	installationdomain "github.com/NeuralTrust/TrustGate/pkg/domain/installation"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -150,5 +151,104 @@ func TestCustomServer_ScoperExposesTheGrantedInstall(t *testing.T) {
 	bob, err := sc.Scope(withPrincipal("bob"), rc)
 	if err != nil || len(bob.Registries) != 0 {
 		t.Fatalf("nobody else sees it, got %+v / %v", bob.Registries, err)
+	}
+}
+
+func TestCustomServer_OpenModeStillNeedsAGrantToInstall(t *testing.T) {
+	gw := ids.New[ids.GatewayKind]()
+	custom, code := customServer("Internal tools")
+	open := req(gw, code)
+	open.OpenMode = true
+
+	installs := &fakeInstalls{}
+	res, err := newInstaller(t, &fakeRegistries{items: []*registrydomain.Registry{custom}}, installs).Install(context.Background(), open)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if !res.Pending || len(installs.upserts) != 1 || installs.upserts[0].Status != installationdomain.StatusPendingApproval {
+		t.Fatalf("Open must not install a custom server nobody granted, got %+v / %+v", res, installs.upserts)
+	}
+
+	granted := newInstallerWith(t, &fakeRegistries{items: []*registrydomain.Registry{custom}}, &fakeInstalls{}, grantsOf(codeGrant(gw, code, nil, []string{"ana"})), nil)
+	res, err = granted.Install(context.Background(), open)
+	if err != nil || res.Status != installationdomain.StatusInstalled {
+		t.Fatalf("a granted custom server installs under Open, got %+v / %v", res, err)
+	}
+}
+
+func TestCustomServer_OpenModeScoperExposesOnlyGrantedCustomInstalls(t *testing.T) {
+	gw := ids.New[ids.GatewayKind]()
+	granted, grantedCode := customServer("Internal tools")
+	ungranted, ungrantedCode := customServer("Internal Admin")
+	github := githubRegistry()
+	installs := []*installationdomain.Installation{
+		mustInstall(t, gw, "ana", grantedCode),
+		mustInstall(t, gw, "ana", ungrantedCode),
+		mustInstall(t, gw, "ana", "github"),
+	}
+	sc := newScoperT(t,
+		&fakeInstalls{byPrincipal: installs},
+		&fakeRegistries{items: []*registrydomain.Registry{granted, ungranted, github}},
+		grantsOf(codeGrant(gw, grantedCode, nil, []string{"ana"})),
+	)
+	rc := &appconsumer.RoutableConsumer{Consumer: consumerdomain.BuildStoreConsumer(gw)}
+
+	scoped, err := sc.Scope(withOpenPrincipal("ana"), rc)
+	if err != nil {
+		t.Fatalf("Scope: %v", err)
+	}
+	exposed := map[ids.RegistryID]bool{}
+	for _, reg := range scoped.Registries {
+		exposed[reg.ID] = true
+	}
+	if !exposed[granted.ID] || !exposed[github.ID] || exposed[ungranted.ID] || len(exposed) != 2 {
+		t.Fatalf("Open exposes the catalog install and the granted custom one only, got %+v", scoped.Registries)
+	}
+}
+
+func TestCustomServer_OpenModeScoperReadsNoGrantsForCatalogInstalls(t *testing.T) {
+	gw := ids.New[ids.GatewayKind]()
+	github := githubRegistry()
+	sc := newScoperT(t,
+		&fakeInstalls{byPrincipal: []*installationdomain.Installation{mustInstall(t, gw, "ana", "github")}},
+		&fakeRegistries{items: []*registrydomain.Registry{github}},
+		&fakeGrants{err: errors.New("grants unavailable")},
+	)
+	rc := &appconsumer.RoutableConsumer{Consumer: consumerdomain.BuildStoreConsumer(gw)}
+
+	scoped, err := sc.Scope(withOpenPrincipal("ana"), rc)
+	if err != nil || len(scoped.Registries) != 1 {
+		t.Fatalf("Open with only catalog installs needs no grant read, got %+v / %v", scoped.Registries, err)
+	}
+}
+
+func TestOpenAdmitsCatalogButNeverCustomCodes(t *testing.T) {
+	_, custom := customServer("Internal tools")
+	for _, tc := range []struct {
+		mode, code string
+		want       bool
+	}{
+		{gatewaydomain.StoreModeOpen, "github", true},
+		{gatewaydomain.StoreModeOpen, custom, false},
+		{gatewaydomain.StoreModeCurated, "github", false},
+		{gatewaydomain.StoreModeNone, "github", false},
+	} {
+		if got := OpenAdmits(tc.mode, tc.code); got != tc.want {
+			t.Fatalf("OpenAdmits(%q, %q) = %v, want %v", tc.mode, tc.code, got, tc.want)
+		}
+	}
+}
+
+func TestCustomServer_OpenModeHeldButUngrantedIsNotAlreadyInstalled(t *testing.T) {
+	gw := ids.New[ids.GatewayKind]()
+	custom, code := customServer("Internal tools")
+	installs := &fakeInstalls{findValue: &installationdomain.Installation{Status: installationdomain.StatusInstalled}}
+
+	res, err := newInstaller(t, &fakeRegistries{items: []*registrydomain.Registry{custom}}, installs).Install(context.Background(), openReq(gw, code))
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if res.AlreadyInstalled || !res.Pending {
+		t.Fatalf("an ungranted custom install under Open must file a request, got %+v", res)
 	}
 }

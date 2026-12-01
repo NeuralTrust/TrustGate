@@ -57,6 +57,7 @@ func customEntry(code string, reg *registrydomain.Registry) catalogdomain.MCPSer
 	entry := catalogdomain.MCPServer{
 		Code:        code,
 		DisplayName: registryLabel(reg),
+		Description: customDescription(reg.Description),
 		URL:         reg.MCPTarget.URL,
 		Transport:   string(reg.MCPTarget.Transport),
 		SelfService: true,
@@ -66,4 +67,23 @@ func customEntry(code string, reg *registrydomain.Registry) catalogdomain.MCPSer
 		entry.AuthHint = "oauth"
 	}
 	return entry
+}
+
+// maxCustomDescription caps the admin-written description a custom server
+// carries into Store results, which an agent reads on every browse.
+const maxCustomDescription = 500
+
+func customDescription(desc string) string {
+	desc = strings.TrimSpace(desc)
+	if len(desc) <= maxCustomDescription {
+		return desc
+	}
+	runes := 0
+	for i := range desc {
+		if runes == maxCustomDescription {
+			return strings.TrimSpace(desc[:i]) + "…"
+		}
+		runes++
+	}
+	return desc
 }

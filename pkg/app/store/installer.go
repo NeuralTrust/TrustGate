@@ -26,6 +26,7 @@ import (
 
 	commonerrors "github.com/NeuralTrust/TrustGate/pkg/common/errors"
 	catalogdomain "github.com/NeuralTrust/TrustGate/pkg/domain/catalog"
+	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	installationdomain "github.com/NeuralTrust/TrustGate/pkg/domain/installation"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -258,6 +259,10 @@ func (in InstallRequest) grantSubject() string {
 	return in.PrincipalSub
 }
 
+func (in InstallRequest) openAdmits(code string) bool {
+	return in.OpenMode && OpenAdmits(gatewaydomain.StoreModeOpen, code)
+}
+
 type installer struct {
 	catalog    CatalogReader
 	registries RegistryLister
@@ -424,8 +429,9 @@ func (i *installer) Install(ctx context.Context, in InstallRequest) (*InstallRes
 	// Under Selected an active row is not already installed once no grant
 	// covers it. The scoper hides those tools; reporting the row here would
 	// tell the caller the server is installed and skip the request they now
-	// have to file. Open access does not consult grants.
-	if alreadyInstalled && !in.OpenMode {
+	// have to file. Open access does not consult grants, except for a custom
+	// server.
+	if alreadyInstalled && !in.openAdmits(code) {
 		grants, err := i.grantSet(ctx, in.GatewayID)
 		if err != nil {
 			return nil, err
@@ -769,7 +775,7 @@ func (i *installer) decideAmong(
 		return installDecision{}, err
 	}
 	grantee := in.grantSubject()
-	codeGranted := in.OpenMode || grants.CodeAllows(code, in.Groups, grantee)
+	codeGranted := in.openAdmits(code) || grants.CodeAllows(code, in.Groups, grantee)
 
 	// An explicitly named instance must exist and be an instance of this code.
 	if !in.RegistryID.IsNil() {

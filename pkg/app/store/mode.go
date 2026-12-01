@@ -23,6 +23,7 @@ import (
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
+	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	storeaccessdomain "github.com/NeuralTrust/TrustGate/pkg/domain/storeaccess"
 )
 
@@ -157,4 +158,16 @@ func EffectiveStoreMode(ctx context.Context) string {
 		return gw.StoreMode()
 	}
 	return gatewaydomain.StoreModeCurated
+}
+
+// OpenAdmits reports whether a Store mode lets a principal have a server by
+// its code without any grant. Open admits every catalog server but never a
+// custom one, which an admin configured, often with its own credential, and
+// which only a grant opens to someone.
+func OpenAdmits(mode, code string) bool {
+	if mode != gatewaydomain.StoreModeOpen {
+		return false
+	}
+	_, custom := registrydomain.ParseCustomStoreCode(code)
+	return !custom
 }

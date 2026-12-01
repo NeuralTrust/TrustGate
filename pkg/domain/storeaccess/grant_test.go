@@ -17,6 +17,7 @@ package storeaccess
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
@@ -124,5 +125,40 @@ func TestGrantJSONRoundTrip(t *testing.T) {
 	_ = json.Unmarshal(raw, &m)
 	if _, present := m["registry_id"]; present {
 		t.Fatalf("code-level grant must omit registry_id, got %s", raw)
+	}
+}
+
+func TestSetGrantedCodesListsEveryCodeAnyGrantNames(t *testing.T) {
+	gw := ids.New[ids.GatewayKind]()
+	reg := ids.New[ids.RegistryKind]()
+	everyoneReg := ids.New[ids.RegistryKind]()
+	byCode, err := New(gw, "github", ids.RegistryID{}, nil, []string{"ana"})
+	if err != nil {
+		t.Fatalf("code grant: %v", err)
+	}
+	byInstance, err := New(gw, "custom:wiki", reg, []string{"sre"}, nil)
+	if err != nil {
+		t.Fatalf("instance grant: %v", err)
+	}
+	duplicate, err := New(gw, "github", ids.New[ids.RegistryKind](), nil, []string{"bob"})
+	if err != nil {
+		t.Fatalf("duplicate grant: %v", err)
+	}
+	everyone, err := NewEveryone(gw, "curated", []EveryoneGrant{{CatalogCode: "salesforce"}, {CatalogCode: "custom:bot", RegistryID: everyoneReg}}, nil)
+	if err != nil {
+		t.Fatalf("everyone: %v", err)
+	}
+
+	got := Index([]*Grant{byCode, byInstance, duplicate}).WithEveryone(everyone, nil).GrantedCodes()
+	want := []string{"custom:bot", "custom:wiki", "github", "salesforce"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("GrantedCodes = %v, want %v", got, want)
+	}
+}
+
+func TestSetGrantedCodesOfNilSetIsEmpty(t *testing.T) {
+	var s *Set
+	if got := s.GrantedCodes(); len(got) != 0 {
+		t.Fatalf("nil set codes = %v", got)
 	}
 }
