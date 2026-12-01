@@ -132,7 +132,11 @@ func (t *Template) openPool(ctx context.Context, s Settings, tenant bool) (*pgxp
 		if s.tenantChosen(tenant) {
 			return openGuardedPool(ctx, dsn)
 		}
-		pool, err := pgxpool.New(ctx, dsn)
+		conf, err := operatorPoolConfig(dsn, tenant)
+		if err != nil {
+			return nil, fmt.Errorf("postgres: open pool: %w", err)
+		}
+		pool, err := pgxpool.NewWithConfig(ctx, conf)
 		if err != nil {
 			return nil, fmt.Errorf("postgres: open pool: %w", err)
 		}
@@ -150,6 +154,20 @@ func (t *Template) openPool(ctx context.Context, s Settings, tenant bool) (*pgxp
 		return nil, fmt.Errorf("postgres: open pool from service database settings: %w", err)
 	}
 	return pool, nil
+}
+
+// operatorPoolConfig parses an operator DSN. A tenant exporter that reaches
+// the operator's database, with no dsn of its own, gets the telemetry
+// connection budget, as it does on the service database fallback.
+func operatorPoolConfig(dsn string, tenant bool) (*pgxpool.Config, error) {
+	conf, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if tenant && conf.MaxConns > telemetryMaxConns {
+		conf.MaxConns = telemetryMaxConns
+	}
+	return conf, nil
 }
 
 // fallbackPoolConfig builds a pool config from the service DatabaseConfig,

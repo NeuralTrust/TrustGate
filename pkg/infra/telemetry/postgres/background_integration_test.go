@@ -263,6 +263,13 @@ func TestTenantExporterOnTheSharedTableNeverDeletesTheOperatorsRecords(t *testin
 	require.Nil(t, e.pruner, "a tenant exporter does not prune the shared table")
 }
 
+func TestTenantExporterWithoutDSNUsesTheTelemetryConnectionBudget(t *testing.T) {
+	freshStore(t)
+	e := tenantExporter(t, ownerA, nil)
+
+	require.LessOrEqual(t, e.pool.Config().MaxConns, telemetryMaxConns)
+}
+
 func TestTenantExporterOnItsOwnDatabasePrunesOnlyItsOwnRecords(t *testing.T) {
 	netguardtest.Allow(t)
 	freshStore(t)

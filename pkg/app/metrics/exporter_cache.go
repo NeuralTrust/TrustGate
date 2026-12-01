@@ -200,18 +200,34 @@ func (c *ExporterCache) CloseAll() {
 }
 
 // cacheKey is the identity of an exporter in the cache. A postgres exporter
-// acts on the records of the tenant and gateway it was resolved for, so those
-// are part of its key: identical configs of two gateways must not share one.
+// on a database the tenant chose with its own dsn prunes the records of the
+// tenant and gateway it was resolved for, so those are part of its key:
+// identical configs of two gateways must not share one. One without a dsn
+// never prunes, so identical configs share an exporter, and its connections.
 func cacheKey(item SourcedExporter) string {
 	key := exporterCacheKey(item.Config)
 	if !item.Tenant {
 		return key
 	}
 	key = "tenant\x00" + key
-	if item.Config.EffectiveType() == telemetrydomain.ExporterTypePostgres {
+	if item.Config.EffectiveType() == telemetrydomain.ExporterTypePostgres && hasOwnDSN(item.Config.Settings) {
 		key += "\x00" + item.Config.Owner.TenantID + "\x00" + item.Config.Owner.GatewayID
 	}
 	return key
+}
+
+// hasOwnDSN reports whether settings carry a dsn, under any key casing, as the
+// postgres exporter decodes them.
+func hasOwnDSN(settings map[string]interface{}) bool {
+	for key, value := range settings {
+		if !strings.EqualFold(key, "dsn") {
+			continue
+		}
+		if dsn, ok := value.(string); ok && strings.TrimSpace(dsn) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func exporterCacheKey(cfg telemetrydomain.ExporterConfig) string {
