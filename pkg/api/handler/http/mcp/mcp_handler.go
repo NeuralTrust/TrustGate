@@ -227,8 +227,8 @@ func (h *Handler) NotServedHere(c *fiber.Ctx) error {
 func (h *Handler) Handle(c *fiber.Ctx) error {
 	reqHeaders := c.GetReqHeaders()
 	c.SetUserContext(requestmeta.NewContext(c.UserContext(), h.resolveClientIP(c.Context().RemoteAddr().String(), c.Get(fiber.HeaderXForwardedFor)), reqHeaders))
-	// tools/call builds a synthetic RequestContext with no headers of its own
-	// (RUN-1674); stash the real ones so plugin_runner can let a header-keyed
+	// tools/call builds a synthetic RequestContext with no headers of its own;
+	// stash the real ones so plugin_runner can let a header-keyed
 	// setting (Rate Limiter's Group by header) read them the same way it would
 	// on the LLM plane.
 	c.SetUserContext(infracontext.WithInboundHeaders(c.UserContext(), reqHeaders))
@@ -322,16 +322,10 @@ func stampRequestIdentity(c *fiber.Ctx, rt *trace.RequestTrace, rc *appconsumer.
 	if credential, ok := p.Claims[identity.ClaimCredentialSubject].(string); ok && credential != "" {
 		subject = credential
 	}
-	connected := false
 	if email == "" && surface != nil && rc != nil && rc.Consumer != nil {
 		email = surface.ConnectedEmail(c.UserContext(), rc.Consumer.GatewayID, p.Subject)
-		connected = email != ""
 	}
 	rt.SetPrincipalIdentity(subject, string(p.Method), email)
-	if connected {
-		// The credential did not carry this email, so the method does not vouch for it: TrustGuard is told no method.
-		rt.MarkPrincipalEmailConnected()
-	}
 }
 
 func (h *Handler) recordInitialize(c *fiber.Ctx) {
@@ -450,13 +444,12 @@ func writeAppError(c *fiber.Ctx, id json.RawMessage, err error) error {
 	)
 	switch {
 	case errors.As(err, &refused):
-		// The upstream answered the call with an HTTP error status. The text
-		// names the server and the status; the transport's error goes to the
-		// log. Before the RPCError case: for 429 and 5xx this wraps the SDK's
-		// "rejected by transport", which says nothing.
+		// Ahead of the RPCError case: for 429 and 5xx the error wraps the
+		// SDK's "rejected by transport", which names nothing.
 		middleware.SetOpsOutcome(c, o11y.OutcomeServerError)
-		slog.Default().Warn("mcp handler: upstream answered the call with an HTTP error",
-			"method", c.Method(), "path", c.Path(), "upstream_status", refused.Status, "error", err)
+		slog.Default().Warn("mcp handler: upstream answered with an HTTP error",
+			"method", c.Method(), "path", c.Path(), "server", refused.Server,
+			"upstream_status", refused.Status, "error", refused.Err)
 		return writeRPCError(c, id, codeInternalError, refused.Error())
 	case errors.As(err, &rpcErr):
 		switch {

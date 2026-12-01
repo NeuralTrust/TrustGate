@@ -56,7 +56,7 @@ var upstreamTransport = newUpstreamTransport(netguard.Shared().DialContext, fals
 // variable substitution (Target.RestrictPrivateNetwork). Its dialer resolves the
 // host itself and refuses every non-public address, then connects to the very
 // address it checked — so neither an IP literal that slipped past validation
-// nor a hostname that rebinds to 10.0.0.5 between check and dial can reach the
+// nor a hostname that rebinds to a private address between check and dial can reach the
 // gateway's network. Restricted targets always dial directly, never through an
 // environment proxy.
 var restrictedUpstreamTransport = newUpstreamTransport(dialPublicOnly, true)
@@ -448,11 +448,8 @@ func (s *Session) Ping(ctx context.Context) error {
 
 type unauthorizedTrackerKey struct{}
 
-// refusalTrackerKey holds the operation's *refusalTracker.
 type refusalTrackerKey struct{}
 
-// refusalTracker holds the HTTP error status (other than 401) an upstream
-// answered one of an operation's requests with.
 type refusalTracker struct {
 	mu     sync.Mutex
 	status int
@@ -470,9 +467,6 @@ func (t *refusalTracker) recorded() int {
 	return t.status
 }
 
-// trackUnauthorized marks ctx so the transport records, for this operation, a
-// 401 (the refresh retry's signal) and any other HTTP error status (read by
-// mapSessionError).
 func trackUnauthorized(ctx context.Context) (context.Context, *atomic.Bool) {
 	tracker := &atomic.Bool{}
 	ctx = context.WithValue(ctx, refusalTrackerKey{}, &refusalTracker{})
@@ -490,10 +484,12 @@ func mapSessionError(ctx context.Context, err error, unauthorized *atomic.Bool) 
 	if mapped == nil || (appmcp.IsRPCError(mapped) && !isTransportRejection(err)) {
 		return mapped
 	}
-	// The upstream answered with an HTTP error status and no JSON-RPC error of
-	// its own. The SDK reduces that to the status text, or to "rejected by
-	// transport" for 429 and 5xx; say which status, so the caller is not told
-	// "internal error".
+	// The SDK reduces an HTTP error status with no JSON-RPC error to the
+	// status text, or to "rejected by transport" for 429 and 5xx. A 404 on a
+	// known session is an expired session, not a refusal.
+	if errors.Is(err, sdk.ErrSessionMissing) {
+		return mapped
+	}
 	if tracker, ok := ctx.Value(refusalTrackerKey{}).(*refusalTracker); ok {
 		if status := tracker.recorded(); status != 0 {
 			return &appmcp.UpstreamStatusError{Status: status, Err: mapped}

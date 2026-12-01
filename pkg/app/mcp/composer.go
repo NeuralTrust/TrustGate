@@ -355,10 +355,6 @@ func (c *composer) Invoke(ctx context.Context, rc *appconsumer.RoutableConsumer,
 	out, err := invokeUpstream(c, ctx, rc, target.Registry, func(up Upstream) (json.RawMessage, error) {
 		return up.CallTool(ctx, target.Tool.Name, arguments)
 	})
-	var refused *UpstreamStatusError
-	if errors.As(err, &refused) && refused.Server == "" {
-		refused.Server = inventoryServerName(target.Registry)
-	}
 	if fixableByConnecting(err) {
 		c.forgetDiscovery(ctx, target.Registry)
 	}

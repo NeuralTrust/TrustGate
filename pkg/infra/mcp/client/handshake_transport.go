@@ -83,10 +83,7 @@ func (t *handshakeRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 	resp, err := t.transport.RoundTrip(req)
 	if err == nil && req.Method == http.MethodPost && resp.StatusCode >= http.StatusBadRequest &&
 		resp.StatusCode != http.StatusUnauthorized {
-		// The SDK's error for an HTTP error status is the status text alone
-		// ("sending tools/call: Forbidden"): the status itself is recorded for
-		// the operation that sent the request (see trackUnauthorized). A 401
-		// is the refresh retry's signal and is recorded apart, below.
+		// The SDK's error carries the status text alone, not the status.
 		if tracker, ok := req.Context().Value(refusalTrackerKey{}).(*refusalTracker); ok {
 			tracker.record(resp.StatusCode)
 		}

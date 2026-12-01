@@ -27,9 +27,6 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-// ClickHouse Cloud's firewall answered a tools/call with 403 and the client
-// was told "internal error". The answer now names the server and the status,
-// and keeps the transport's words, which can carry an upstream URL, out.
 func TestWriteAppError_NamesTheUpstreamsHTTPError(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -39,13 +36,12 @@ func TestWriteAppError_NamesTheUpstreamsHTTPError(t *testing.T) {
 		{
 			&appmcp.UpstreamStatusError{Server: "ClickHouse", Status: http.StatusForbidden,
 				Err: errors.New(`sending "tools/call" to https://mcp.clickhouse.example/mcp?token=SECRET: Forbidden`)},
-			"ClickHouse refused the call (HTTP 403 Forbidden)",
+			"ClickHouse refused the request (HTTP 403 Forbidden)",
 		},
 		{
-			// The SDK reports a 5xx as a JSON-RPC "rejected by transport".
 			&appmcp.UpstreamStatusError{Server: "ClickHouse", Status: http.StatusBadGateway,
 				Err: &appmcp.RPCError{Code: appmcp.CodeUpstreamError, Message: "rejected by transport"}},
-			"ClickHouse failed the call (HTTP 502 Bad Gateway)",
+			"ClickHouse failed the request (HTTP 502 Bad Gateway)",
 		},
 	} {
 		app := fiber.New()

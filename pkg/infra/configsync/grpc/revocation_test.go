@@ -94,7 +94,7 @@ func TestAuthInterceptor_EnforceAnswersLikeAnInvalidToken(t *testing.T) {
 	revoked := mint(t, testSecret, jwt.SigningMethodHS256, instanceClaims("gw-1", "jti-1", 100))
 	authorize := func(bearer string) error {
 		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(authMetadataKey, bearerPrefix+bearer))
-		_, err := interceptor.authorize(ctx)
+		_, err := interceptor.authorize(ctx, true)
 		return err
 	}
 	revokedErr, garbageErr := authorize(revoked), authorize("not-a-token")

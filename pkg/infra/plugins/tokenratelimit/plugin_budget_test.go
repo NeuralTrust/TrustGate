@@ -361,8 +361,8 @@ func TestPlugin_KeyPartition_OverBudgetAnswers429WithKeyScope(t *testing.T) {
 		wantSpent string
 		wantType  string
 	}{
-		{name: "tokens", settings: keyBudget(windowCalendarMonth, 1000), req: llmRequest("", nil), tokens: 1000, counter: "trl:tk-1:key:owner:alice:p:2026-10", wantSpent: "1000", wantType: tokenBudgetExceeded},
-		{name: "dollars priced by the registry", settings: keyDollarBudget(0.005), req: registryPriced("gpt-4o-mini"), tokens: 10, counter: "trl:tk-1:key:owner:alice", wantSpent: "10000", wantType: dollarBudgetExceeded},
+		{name: "tokens", settings: keyBudget(windowCalendarMonth, 1000), req: llmRequest("", nil), tokens: 1000, counter: "trl:tk-1:tokens:total:key:owner:alice:p:2026-10", wantSpent: "1000", wantType: tokenBudgetExceeded},
+		{name: "dollars priced by the registry", settings: keyDollarBudget(0.005), req: registryPriced("gpt-4o-mini"), tokens: 10, counter: "trl:tk-1:dollars:key:owner:alice:w:86400", wantSpent: "10000", wantType: dollarBudgetExceeded},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -419,7 +419,7 @@ func TestPlugin_KeyDollars_ModelLessStreamAccruesAgainstTheDefault(t *testing.T)
 			streamed := &infracontext.ResponseContext{StatusCode: http.StatusOK, Streaming: true}
 
 			assert.Equal(t, keyOutcome{status: http.StatusOK}, execKey(context.Background(), t, p, policy.StagePostResponse, policy.ModeEnforce, settings, req, streamed))
-			mr.CheckGet(t, "trl:tk-1:key:owner:alice", "10000")
+			mr.CheckGet(t, "trl:tk-1:dollars:key:owner:alice:w:86400", "10000")
 
 			got := execKey(context.Background(), t, p, policy.StagePreRequest, policy.ModeEnforce, settings, req, &infracontext.ResponseContext{})
 			assert.Equal(t, keyOutcome{status: http.StatusTooManyRequests, errType: dollarBudgetExceeded, scope: partitionKey, decision: "block"}, got)

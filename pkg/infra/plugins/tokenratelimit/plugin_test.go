@@ -310,9 +310,9 @@ func newTestPluginWithHook(t *testing.T, hook redis.Hook) *Plugin {
 }
 
 // assertTokenCounterFailedOpen asserts the common shape every counter-store
-// failure test below expects, including item 3 of the RUN-1675 review: the
-// provider (known before any of the three call sites ever touches Redis)
-// must survive onto the failure extras rather than being lost to a bare
+// failure test below expects, including that the provider (known before any
+// of the three call sites ever touches Redis) must survive onto the failure
+// extras rather than being lost to a bare
 // TokenRateLimiterData{FailureReason, FailureDetail} — see counterUnavailable
 // in budget.go.
 func assertTokenCounterFailedOpen(t *testing.T, res *appplugins.Result, err error, span *trace.Span, wantDetail string) {
@@ -329,7 +329,7 @@ func assertTokenCounterFailedOpen(t *testing.T, res *appplugins.Result, err erro
 	assert.Equal(t, "openai", data.Provider, "provider telemetry must survive the failure, not be discarded")
 }
 
-// TestPlugin_PreRequest_CounterStoreReadFailureFailsOpen proves RUN-1675 for
+// TestPlugin_PreRequest_CounterStoreReadFailureFailsOpen proves failing open for
 // budgetGate's read leg: a counter-store outage never rejects the request,
 // in enforce or in observe, unlike a budget actually exceeded.
 func TestPlugin_PreRequest_CounterStoreReadFailureFailsOpen(t *testing.T) {
@@ -476,7 +476,7 @@ func keyBudget(window string, maxTokens int) map[string]any {
 	return map[string]any{"partition": "key", "aggregate": map[string]any{"max": maxTokens, "time_window": window}}
 }
 
-func TestPlugin_DefaultPartition_KeyLayoutUnchanged(t *testing.T) {
+func TestPlugin_DefaultPartition_KeyLayout(t *testing.T) {
 	now := time.Date(2026, 10, 31, 23, 59, 0, 0, time.UTC)
 	consumer := aliceScope
 	consumer.Global = false
@@ -488,14 +488,14 @@ func TestPlugin_DefaultPartition_KeyLayoutUnchanged(t *testing.T) {
 		req      *infracontext.RequestContext
 		wantKeys []string
 	}{
-		{name: "consumer", settings: map[string]any{"aggregate": aggregate}, scope: consumer, req: llmRequest("", nil), wantKeys: []string{"trl:tk-1:consumer:p-1"}},
-		{name: "global", settings: map[string]any{"aggregate": aggregate}, scope: aliceScope, req: llmRequest("", nil), wantKeys: []string{"trl:tk-1:global:gw-1"}},
-		{name: "legacy window", settings: map[string]any{"window": map[string]any{"unit": "hour", "max": 1000}}, scope: consumer, req: llmRequest("", nil), wantKeys: []string{"trl:tk-1:consumer:p-1"}},
-		{name: "group by header", settings: map[string]any{"aggregate": aggregate, "group_by_header": "X-Team"}, scope: consumer, req: llmRequest("", map[string][]string{"X-Team": {"red"}}), wantKeys: []string{"trl:tk-1:consumer:p-1:hdr:red"}},
-		{name: "group by subject", settings: map[string]any{"aggregate": aggregate, "group_by": "subject"}, scope: consumer, req: withPrincipal(llmRequest("", nil), "agent-a", nil), wantKeys: []string{"trl:tk-1:consumer:p-1:sub:agent-a"}},
-		{name: "group by subject without one", settings: map[string]any{"aggregate": aggregate, "group_by": "subject"}, scope: consumer, req: llmRequest("", nil), wantKeys: []string{"trl:tk-1:consumer:p-1"}},
-		{name: "group by claim", settings: map[string]any{"aggregate": aggregate, "group_by": "claim", "group_by_claim": "oid"}, scope: consumer, req: withPrincipal(llmRequest("", nil), "s", map[string]any{"oid": "o-1"}), wantKeys: []string{"trl:tk-1:consumer:p-1:clm:oid:o-1"}},
-		{name: "rules and aggregate", settings: map[string]any{"aggregate": aggregate, "rules": []map[string]any{{"model": "gpt-5", "max": 100, "time_window": "1h"}}}, scope: consumer, req: llmRequest(`{"model":"gpt-5"}`, nil), wantKeys: []string{"trl:tk-1:consumer:p-1", "trl:tk-1:consumer:p-1:model:gpt-5"}},
+		{name: "consumer", settings: map[string]any{"aggregate": aggregate}, scope: consumer, req: llmRequest("", nil), wantKeys: []string{"trl:tk-1:tokens:total:consumer:p-1:w:3600"}},
+		{name: "global", settings: map[string]any{"aggregate": aggregate}, scope: aliceScope, req: llmRequest("", nil), wantKeys: []string{"trl:tk-1:tokens:total:global:gw-1:w:3600"}},
+		{name: "legacy window", settings: map[string]any{"window": map[string]any{"unit": "hour", "max": 1000}}, scope: consumer, req: llmRequest("", nil), wantKeys: []string{"trl:tk-1:tokens:total:consumer:p-1:w:3600"}},
+		{name: "group by header", settings: map[string]any{"aggregate": aggregate, "group_by_header": "X-Team"}, scope: consumer, req: llmRequest("", map[string][]string{"X-Team": {"red"}}), wantKeys: []string{"trl:tk-1:tokens:total:consumer:p-1:hdr:red:w:3600"}},
+		{name: "group by subject", settings: map[string]any{"aggregate": aggregate, "group_by": "subject"}, scope: consumer, req: withPrincipal(llmRequest("", nil), "agent-a", nil), wantKeys: []string{"trl:tk-1:tokens:total:consumer:p-1:sub:agent-a:w:3600"}},
+		{name: "group by subject without one", settings: map[string]any{"aggregate": aggregate, "group_by": "subject"}, scope: consumer, req: llmRequest("", nil), wantKeys: []string{"trl:tk-1:tokens:total:consumer:p-1:w:3600"}},
+		{name: "group by claim", settings: map[string]any{"aggregate": aggregate, "group_by": "claim", "group_by_claim": "oid"}, scope: consumer, req: withPrincipal(llmRequest("", nil), "s", map[string]any{"oid": "o-1"}), wantKeys: []string{"trl:tk-1:tokens:total:consumer:p-1:clm:oid:o-1:w:3600"}},
+		{name: "rules and aggregate", settings: map[string]any{"aggregate": aggregate, "rules": []map[string]any{{"model": "gpt-5", "max": 100, "time_window": "1h"}}}, scope: consumer, req: llmRequest(`{"model":"gpt-5"}`, nil), wantKeys: []string{"trl:tk-1:tokens:total:consumer:p-1:w:3600", "trl:tk-1:tokens:total:consumer:p-1:w:3600:model:gpt-5"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -520,7 +520,7 @@ func TestPlugin_KeyPartition_CounterSubjects(t *testing.T) {
 	spend(t, p, settings, bob, llmRequest("", nil), 100)
 	spend(t, p, settings, appplugins.RuntimeScope{GatewayID: "gw-1", ConsumerID: "x-1", AuthID: "auth-a"}, llmRequest("", nil), 100)
 
-	for _, k := range []string{"trl:tk-1:key:owner:alice", "trl:tk-1:key:owner:bob", "trl:tk-1:key:auth:auth-a"} {
+	for _, k := range []string{"trl:tk-1:tokens:total:key:owner:alice:w:86400", "trl:tk-1:tokens:total:key:owner:bob:w:86400", "trl:tk-1:tokens:total:key:auth:auth-a:w:86400"} {
 		mr.CheckGet(t, k, "100")
 		assert.Equal(t, 24*time.Hour, mr.TTL(k), k)
 	}
@@ -563,19 +563,19 @@ func TestPlugin_KeyPartition_CalendarRollover(t *testing.T) {
 	settings := keyBudget(windowCalendarMonth, 1000)
 
 	spend(t, p, settings, aliceScope, llmRequest("", nil), 1000)
-	assert.Equal(t, time.Minute, mr.TTL("trl:tk-1:key:owner:alice:p:2026-10"))
+	assert.Equal(t, time.Minute, mr.TTL("trl:tk-1:tokens:total:key:owner:alice:p:2026-10"))
 	assert.Equal(t, http.StatusTooManyRequests, admit(p, settings, aliceScope, llmRequest("", nil)))
 
 	now = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	require.Equal(t, http.StatusOK, admit(p, settings, aliceScope, llmRequest("", nil)))
 	spend(t, p, settings, aliceScope, llmRequest("", nil), 10)
-	mr.CheckGet(t, "trl:tk-1:key:owner:alice:p:2026-11", "10")
+	mr.CheckGet(t, "trl:tk-1:tokens:total:key:owner:alice:p:2026-11", "10")
 
 	now = time.Date(2026, 11, 2, 18, 0, 0, 0, time.UTC)
 	daily := map[string]any{"partition": "key", "rules": []map[string]any{{"model": "gpt-5", "max": 1000, "time_window": windowCalendarDay}}}
 	gpt5 := llmRequest(`{"model":"gpt-5"}`, nil)
 	spend(t, p, daily, aliceScope, gpt5, 1000)
-	assert.Equal(t, 6*time.Hour, mr.TTL("trl:tk-1:key:owner:alice:p:2026-11-02:model:gpt-5"))
+	assert.Equal(t, 6*time.Hour, mr.TTL("trl:tk-1:tokens:total:key:owner:alice:p:2026-11-02:model:gpt-5"))
 	assert.Equal(t, http.StatusTooManyRequests, admit(p, daily, aliceScope, gpt5))
 }
 
@@ -588,7 +588,7 @@ func TestPlugin_KeyPartition_SpendChargesThePeriodTheResponseCompletesIn(t *test
 	now = time.Date(2026, 11, 1, 0, 0, 1, 0, time.UTC)
 	spend(t, p, settings, aliceScope, llmRequest("", nil), 10)
 
-	assert.Equal(t, []string{"trl:tk-1:key:owner:alice:p:2026-11"}, mr.Keys())
+	assert.Equal(t, []string{"trl:tk-1:tokens:total:key:owner:alice:p:2026-11"}, mr.Keys())
 }
 
 func TestCounterSubject(t *testing.T) {

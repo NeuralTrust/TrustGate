@@ -82,7 +82,7 @@ func NewStoreSelector(resolver approuting.Resolver, listing appcatalog.ModelList
 }
 
 func (s *storeSelector) Select(ctx context.Context, in StoreSelectInput) (*StoreSelection, error) {
-	if ambiguousChatBody(in.Request) {
+	if ambiguousRequestBody(in.Request) {
 		return nil, ErrAmbiguousRequestBody
 	}
 	intent, ref, err := parseIntent(in.Request)

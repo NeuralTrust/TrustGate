@@ -200,7 +200,7 @@ func TestForward_KeyDollarBudgetChargesAModelLessStream(t *testing.T) {
 	for _, err := range res.Stream {
 		require.NoError(t, err)
 	}
-	counter := "trl:" + budget.ID.String() + ":key:auth:" + authID
+	counter := "trl:" + budget.ID.String() + ":dollars:key:auth:" + authID + ":w:86400"
 	assert.Eventually(t, func() bool {
 		spent, err := mr.Get(counter)
 		return err == nil && spent == "10000"

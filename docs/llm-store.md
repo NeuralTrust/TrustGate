@@ -450,18 +450,22 @@ limits, with every budget in dollars, attached to the consumers it manages:
 ```
 
 A budget counts on the owner's counter for its window,
-`trl:<policy>:key:owner:<owner_id>:p:<2006-01 | 2006-01-02>`, the counter an
-aggregate with the same window uses, so clearing a monthly budget under a
-`calendar_month` aggregate keeps the month's spend. Per-model `rules` still
+`trl:<policy>:<measure>:key:owner:<owner_id>:p:<2006-01 | 2006-01-02>`, where
+`<measure>` is `dollars`, `tokens:total`, `tokens:input` or `tokens:output`
+(a rolling window ends in `:w:<seconds>` instead of `:p:`), the counter an
+aggregate with the same unit and window uses, so clearing a monthly budget
+under a `calendar_month` aggregate keeps the month's spend. Per-model `rules` still
 apply, and the answers below and the rate-limit headers report a budget as they
 report an aggregate. A budget change reaches the proxies as a rotation does: on
 the next `InvalidateGatewayDataEvent` on the full plane, and with the config
 snapshot on a DB-less proxy.
 
-`calendar_month` and `calendar_day` (UTC) are valid only with `partition: key`;
+`calendar_month` and `calendar_day` (UTC) are valid with any partition except a
+request header (`group_by_header`), which the client chooses: each new value would
+start a new period budget;
 `custom_pricing`, `group_by_header` and `behavior_on_exceeded: downgrade_model`
 are refused with it: a hard limit never serves past the budget. In a blocking
-mode, over budget answers 429, a Redis read error 503 `budget_unavailable` with
+mode, over budget answers 429 with `Retry-After` set to the seconds until the window resets, a Redis read error 503 `budget_unavailable` with
 `Retry-After: 5` (the default partition stays fail-open), and a dollar budget on
 a model without a price 403 `model_unpriced`. A `partition: key` policy counts
 the model that will be served: for a request with no model, `auto` or
@@ -473,6 +477,74 @@ request under the model it names, as before.
 A request is charged to the calendar period it was admitted in: a stream that
 starts on the last second of a month and ends in the next one counts in the
 month that admitted it.
+
+### Limit per
+
+`limit_per` chooses what each counter of a `rate_limiter` or `token_rate_limiter`
+policy belongs to. Absent is `shared`: one counter for the policy's scope.
+
+| `limit_per` | Counter | Offered on |
+| --- | --- | --- |
+| `shared` | one for the policy scope | both |
+| `application` | one per application | both |
+| `api_key` | one per API key (the owner's counter when the key has one) | both |
+| `group` | one per group of the group key; a request without a group counts toward its application | `rate_limiter` |
+| `model` | one per model named in the request | both |
+| `header` | one per value of `group_by_header` | both |
+
+`application` and `group` take `applies_to: all` (default) or `applies_to:
+selected` with a non-empty `selected` list of application or group ids; a request
+outside the list is not limited by the policy, except that a request without a group always counts toward its application under `group`. `model` takes an optional `models`
+list of patterns (`*` is a wildcard, for example `@openai/gpt-6-luna` or
+`gpt-5*`); a request whose model does not match is not limited, and one that
+names none is counted under the route's default model. A model is counted per
+provider that serves it, the provider of the registry the request is routed to:
+`gpt-6-luna` through OpenAI and through Azure are two counters, and naming the
+provider in the request (`@openai/gpt-6-luna`) or not counts the same. A pattern
+with `@provider/` matches that provider only; one without matches the model on
+any provider. A request that fails over to another provider stays on the
+counter it was admitted under. On
+`token_rate_limiter`, a request that names no model and has no default model
+counts against the policy's own counter, so the aggregate budget and cost cap
+still apply, and a `per_model` rule is chosen by the model the request is
+served with (the route's default for `auto`). `api_key` does not limit
+requests without a key, and `application` and `group` do not limit requests
+without an application. On `token_rate_limiter`, `limit_per: api_key` is `partition: key`, and
+`partition: key` cannot be combined with another `limit_per`. A counter's key
+gains `:app:<id>`, `:grp:<id>` or `:mdl:@<provider>/<model>` (a model ref over 128 bytes is keyed `:mdl:h<sha256>`) for these modes (and
+`:key:<kind>:<id>` on `rate_limiter`) and is unchanged for `shared`; a budget
+per API key keeps the `key:<kind>:<id>` layout above.
+
+`group_by` (`subject`, `claim` or `header`) splits only a `shared` or `header`
+counter: a policy that sets it with another `limit_per` is refused, and
+`limit_per: header` needs `group_by: header` (or `group_by_header` alone, the
+older spelling).
+
+### Max parallel requests
+
+`max_parallel` on a `rate_limiter` policy caps how many requests are in
+progress at once, open streams included. Absent or `0` is no cap, and `limit`
+(Max Requests) stays required. The count is shared across gateway replicas and
+follows the policy's `limit_per`: one in-flight set per scope, subject and
+suffix of the request counter, under `ratelimit:parallel:`. A request the
+policy does not apply to takes no slot.
+
+A request over the cap is refused with `429` and no `Retry-After` header, in
+Enforce and Throttle; Observe lets it through and reports it in the event
+(`parallel_exceeded`, `current_parallel`, `max_parallel`). A slot is held until
+the response ends: a buffered answer, a stream (a long one keeps its slot with a
+heartbeat), a client that disconnects or another policy rejecting the request.
+A stream a guard cut frees its slot when the client has its response, without
+waiting for the gateway to finish reading the rest of the upstream.
+A slot that is never released, such as one held by a pod that stopped, expires
+two minutes after its last heartbeat. The heartbeat keeps a slot for at most one
+hour, longer than any stream the gateway serves. If the counter store is
+unavailable the request is allowed through with decision `failed_open` and
+`failure_detail: acquire`.
+
+The cap counts only requests served by gateways that know `max_parallel`: while
+a rolling update replaces older pods, their requests take no slot and the cap
+admits more than it should until the rollout ends.
 
 ## Group budgets
 
@@ -671,6 +743,7 @@ the first personal consumer exists.
 | v | A group key opens the MCP Store as its group (the group's access policy and grants only). | — |
 | w | LLM events carry `auth_kind` (`trustgate.auth.kind`) on requests an API key authenticated, and `auth_group_id` (`trustgate.auth.group_id`) for a group key. Personal key events gain `group_id`. | No key kind or group. |
 | x | `key_group_budgets` and the `…/key-groups` admin routes are new; the config snapshot carries `key_group_budgets`. A group key over its group's budget answers 429 `budget_exceeded` (`block`) on `/store/v1`, and the proxies post `key_group_budget_reached` to `CONSOLE_EVENTS_URL`. Nothing changes for a gateway with no group budget. | — |
+| y | `token_rate_limiter` counter keys name the measure (`tokens:total`, `tokens:input`, `tokens:output` or `dollars`) and a rolling window's length, so editing a policy's `unit`, `counting` or window starts a fresh counter; editing only `max` keeps the usage. Until 2027-02-01 a counter of the previous release is carried into its new key once, unless the policy counts in another measure by then, and the previous release's key is left in place. A counter whose policy changed its unit or counting under the previous release already mixes both and is carried as it is, until its window ends; to start such a policy afresh, before the deploy set `trl:<policy>:legacy-measure` to `none` with an expiry after 2027-02-01, or delete its `trl:<policy>:*` keys. A Redis error while carrying a counter on the read before a request answers 503 `budget_unavailable` on a `partition: key` policy in a blocking mode; any other failed carry logs `token_rate_limiter: legacy counter not carried over` (no `failed_open` record), and the counter goes on without the carried total. A rollback reads the previous release's keys, so it misses what the new release counted since the deploy. | Editing the unit kept the counter, reading tokens as micro-USD or the reverse, and a new rolling window kept the old one's expiry. |
 
-Roll back (a) by reverting it; the rest needs no action.
-
+Roll back (a) by reverting it. After rolling back (y), budgets miss what the
+new release counted since the deploy; the rest needs no action.
