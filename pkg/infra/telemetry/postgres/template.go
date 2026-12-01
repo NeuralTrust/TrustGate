@@ -22,6 +22,7 @@ import (
 
 	appmetrics "github.com/NeuralTrust/TrustGate/pkg/app/metrics"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
+	telemetrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/telemetry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/database"
 	infratelemetry "github.com/NeuralTrust/TrustGate/pkg/infra/telemetry"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -74,10 +75,10 @@ func (t *Template) ValidateConfig(settings map[string]interface{}) error {
 //
 // Connection precedence: literal dsn > dsn_env > SENSIBLE_PG_DSN > service DatabaseConfig.
 func (t *Template) WithSettings(settings map[string]interface{}) (appmetrics.Exporter, error) {
-	return t.withSettings(settings, false)
+	return t.withSettings(settings, false, telemetrydomain.ExporterOwner{})
 }
 
-func (t *Template) withSettings(settings map[string]interface{}, tenant bool) (appmetrics.Exporter, error) {
+func (t *Template) withSettings(settings map[string]interface{}, tenant bool, owner telemetrydomain.ExporterOwner) (appmetrics.Exporter, error) {
 	s, err := parseSettings(settings)
 	if err != nil {
 		return nil, err
@@ -107,7 +108,15 @@ func (t *Template) withSettings(settings map[string]interface{}, tenant bool) (a
 		return nil, err
 	}
 	e := newExporter(pool, s.Table, t.logger)
-	e.startBackground(retention, tenant && !s.tenantChosen(tenant))
+	var scope *pruneScope
+	if tenant {
+		scope = &pruneScope{tenantID: owner.TenantID, gatewayID: owner.GatewayID}
+	}
+	var floor time.Duration
+	if tenant && !s.tenantChosen(tenant) {
+		floor = minSharedRetention
+	}
+	e.startBackground(retention, scope, floor)
 	return e, nil
 }
 

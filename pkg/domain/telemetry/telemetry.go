@@ -38,6 +38,16 @@ type ExporterConfig struct {
 	// Class binds the exporter to a data class, set from the group it is declared
 	// under in the defaults file. Empty for per-gateway configs.
 	Class metricsschema.DataClass `json:"class,omitempty"`
+
+	// Owner is the tenant and gateway a tenant-written config was resolved
+	// for. The pipeline sets it; it is never stored or read from a request.
+	Owner ExporterOwner `json:"-"`
+}
+
+// ExporterOwner identifies whose records a tenant exporter may act on.
+type ExporterOwner struct {
+	TenantID  string
+	GatewayID string
 }
 
 func (c ExporterConfig) EffectiveType() string {

@@ -23,7 +23,8 @@ import (
 	"time"
 
 	appmetrics "github.com/NeuralTrust/TrustGate/pkg/app/metrics"
-	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics/events"
+	telemetrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/telemetry"
+	infratelemetry "github.com/NeuralTrust/TrustGate/pkg/infra/telemetry"
 	"github.com/NeuralTrust/TrustGate/pkg/metrics"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -222,6 +223,7 @@ func TestScopedPrunerRefusesRetentionBelowTheSharedMinimum(t *testing.T) {
 	seedOwned(t, pool, "b", "tenant-b", "gw-1", 3, 2*time.Hour)
 
 	p := newPruner(pool, discardLogger(), time.Minute)
+	p.floor = minSharedRetention
 	p.scopes = func() []pruneScope { return []pruneScope{{tenantID: "tenant-a", gatewayID: "gw-1"}} }
 	n, err := p.prune(context.Background())
 	require.NoError(t, err)
@@ -249,25 +251,48 @@ func builtExporter(t *testing.T, build func(*Template) (appmetrics.Exporter, err
 	return e
 }
 
+func tenantExporter(t *testing.T, owner telemetrydomain.ExporterOwner, settings map[string]interface{}) *Exporter {
+	t.Helper()
+	locator := infratelemetry.NewExporterLocator(infratelemetry.WithExporter(ExporterName, NewTemplate(discardLogger(), nil)))
+	return builtExporter(t, func(*Template) (appmetrics.Exporter, error) {
+		return locator.BuildTenant(telemetrydomain.ExporterConfig{Name: ExporterName, Settings: settings, Owner: owner})
+	})
+}
+
 func TestTenantExporterWithoutDSNPrunesOnlyItsOwnRecords(t *testing.T) {
 	freshStore(t)
-	e := builtExporter(t, func(tpl *Template) (appmetrics.Exporter, error) {
-		return tpl.WithTenantSettings(map[string]interface{}{"retention": "24h"})
-	})
+	e := tenantExporter(t, telemetrydomain.ExporterOwner{TenantID: "tenant-a", GatewayID: "gw-1"},
+		map[string]interface{}{"retention": "24h"})
 	old := 72 * time.Hour
 	seedOwned(t, e.pool, "a", "tenant-a", "gw-1", 3, old)
+	seedOwned(t, e.pool, "a2", "tenant-a", "gw-2", 2, old)
 	seedOwned(t, e.pool, "b", "tenant-b", "gw-1", 4, old)
 	seed(t, e.pool, "operator", 5, old)
-	require.NoError(t, e.Publish(context.Background(), &events.Event{TraceID: "live-a-0", GatewayID: "gw-1", TenantID: "tenant-a"}))
+	seedOwned(t, e.pool, "live-a", "tenant-a", "gw-1", 1, time.Hour)
 
 	n, err := e.pruner.prune(context.Background())
 	require.NoError(t, err)
 
 	require.EqualValues(t, 3, n)
 	require.Zero(t, countPrefix(t, e.pool, "a"))
+	require.Equal(t, 2, countPrefix(t, e.pool, "a2"), "another gateway of the same tenant")
 	require.Equal(t, 4, countPrefix(t, e.pool, "b"), "another tenant")
 	require.Equal(t, 5, countPrefix(t, e.pool, "operator"), "records with no tenant")
 	require.Equal(t, 1, countPrefix(t, e.pool, "live-a"), "records inside the retention")
+}
+
+func TestTenantExporterWithoutAnOwnerPrunesNothing(t *testing.T) {
+	freshStore(t)
+	e := tenantExporter(t, telemetrydomain.ExporterOwner{}, map[string]interface{}{"retention": "24h"})
+	seedOwned(t, e.pool, "b", "tenant-b", "gw-1", 4, 72*time.Hour)
+	seed(t, e.pool, "operator", 5, 72*time.Hour)
+
+	n, err := e.pruner.prune(context.Background())
+	require.NoError(t, err)
+
+	require.Zero(t, n)
+	require.Equal(t, 4, countPrefix(t, e.pool, "b"))
+	require.Equal(t, 5, countPrefix(t, e.pool, "operator"))
 }
 
 func TestOperatorExporterPrunesTheWholeTable(t *testing.T) {
@@ -286,26 +311,6 @@ func TestOperatorExporterPrunesTheWholeTable(t *testing.T) {
 
 	require.EqualValues(t, 12, n)
 	require.Equal(t, 2, countPrefix(t, e.pool, "fresh"))
-}
-
-func TestPublishRecordsTheOwnersAPruneIsLimitedTo(t *testing.T) {
-	pool := freshStore(t)
-	e := newExporter(pool, metrics.TableName, discardLogger())
-	e.trackOwners = true
-
-	for _, evt := range []*events.Event{
-		{TraceID: "t1", GatewayID: "gw-1", TenantID: "tenant-a"},
-		{TraceID: "t2", GatewayID: "gw-1", TenantID: "tenant-a"},
-		{TraceID: "t3", GatewayID: "gw-2", TenantID: "tenant-b"},
-		{TraceID: "t4", GatewayID: "gw-3"},
-	} {
-		require.NoError(t, e.Publish(context.Background(), evt))
-	}
-
-	require.ElementsMatch(t, []pruneScope{
-		{tenantID: "tenant-a", gatewayID: "gw-1"},
-		{tenantID: "tenant-b", gatewayID: "gw-2"},
-	}, e.ownerScopes())
 }
 
 func TestPrunerStopsAtItsCapPerRun(t *testing.T) {
@@ -356,7 +361,7 @@ func TestCloseStopsTheBackgroundWork(t *testing.T) {
 	require.NoError(t, runMigrations(context.Background(), pool, discardLogger()))
 
 	e := newExporter(pool, metrics.TableName, discardLogger())
-	e.startBackground(time.Hour, false)
+	e.startBackground(time.Hour, nil, 0)
 
 	done := make(chan struct{})
 	go func() {

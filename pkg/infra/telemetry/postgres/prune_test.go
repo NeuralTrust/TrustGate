@@ -35,6 +35,7 @@ func TestScopedPruneBelowTheSharedMinimumNeverTouchesTheDatabase(t *testing.T) {
 	t.Parallel()
 	// A nil pool would panic if the prune got as far as opening a connection.
 	p := newPruner(nil, slog.New(slog.DiscardHandler), time.Minute)
+	p.floor = minSharedRetention
 	p.scopes = func() []pruneScope { return []pruneScope{{tenantID: "tenant-a", gatewayID: "gw-1"}} }
 
 	n, err := p.prune(context.Background())
@@ -52,4 +53,12 @@ func TestScopedPruneWithoutOwnersNeverTouchesTheDatabase(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Zero(t, n)
+}
+
+func TestScopeOfAnIncompleteOwnerIsEmpty(t *testing.T) {
+	t.Parallel()
+	assert.Empty(t, scopeOf(pruneScope{}))
+	assert.Empty(t, scopeOf(pruneScope{tenantID: "tenant-a"}))
+	assert.Empty(t, scopeOf(pruneScope{gatewayID: "gw-1"}))
+	assert.Equal(t, []pruneScope{{tenantID: "tenant-a", gatewayID: "gw-1"}}, scopeOf(pruneScope{tenantID: "tenant-a", gatewayID: "gw-1"}))
 }

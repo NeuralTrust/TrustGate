@@ -70,6 +70,15 @@ type pruneScope struct {
 	gatewayID string
 }
 
+// scopeOf is the scope of an owner, or none when the owner is incomplete: a
+// prune that cannot say whose records it may delete deletes nothing.
+func scopeOf(s pruneScope) []pruneScope {
+	if s.tenantID == "" || s.gatewayID == "" {
+		return nil
+	}
+	return []pruneScope{s}
+}
+
 // pruner deletes the records older than retention, in batches, on a
 // connection of its own.
 type pruner struct {
@@ -84,6 +93,8 @@ type pruner struct {
 	// scopes, when set, limits the prune to the records of the scopes it
 	// returns. A nil scopes prunes the whole table.
 	scopes func() []pruneScope
+	// floor is the shortest retention this pruner honours.
+	floor time.Duration
 }
 
 func newPruner(pool *pgxpool.Pool, logger *slog.Logger, retention time.Duration) *pruner {
@@ -122,13 +133,13 @@ func (p *pruner) prune(ctx context.Context) (int64, error) {
 	if p.retention <= 0 {
 		return 0, nil
 	}
+	if p.retention < p.floor {
+		p.logger.Warn("postgres: retention is below the minimum; not pruning",
+			slog.Duration("retention", p.retention), slog.Duration("minimum", p.floor))
+		return 0, nil
+	}
 	var scopes []pruneScope
 	if p.scopes != nil {
-		if p.retention < minSharedRetention {
-			p.logger.Warn("postgres: retention is below the minimum for the shared table; not pruning",
-				slog.Duration("retention", p.retention), slog.Duration("minimum", minSharedRetention))
-			return 0, nil
-		}
 		if scopes = p.scopes(); len(scopes) == 0 {
 			return 0, nil
 		}

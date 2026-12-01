@@ -158,7 +158,11 @@ func (p *Pipeline) publishContext(
 	if p == nil || p.builder == nil || req == nil || resp == nil {
 		return
 	}
-	targets := p.resolveTargets(req.GatewayID, p.withSecrets(ctx, req.GatewayID, explicit))
+	tenantID := ""
+	if requestTrace != nil {
+		tenantID = requestTrace.Metadata().TenantID
+	}
+	targets := p.resolveTargets(req.GatewayID, tenantID, p.withSecrets(ctx, req.GatewayID, explicit))
 	if len(targets) == 0 && p.playgroundStore == nil {
 		return
 	}
@@ -180,7 +184,7 @@ func (p *Pipeline) PublishTrafficLabels(ctx context.Context, evt *events.Traffic
 	if p == nil || evt == nil {
 		return
 	}
-	for _, exporter := range p.resolveTargets(evt.GatewayID, p.withSecrets(ctx, evt.GatewayID, explicit)) {
+	for _, exporter := range p.resolveTargets(evt.GatewayID, evt.TenantID, p.withSecrets(ctx, evt.GatewayID, explicit)) {
 		labeler, ok := exporter.(LabelExporter)
 		if !ok {
 			continue
@@ -213,12 +217,14 @@ func exporterIdentity(cfg telemetrydomain.ExporterConfig) string {
 	return cfg.Name + "\x00" + string(cfg.Class)
 }
 
-func (p *Pipeline) resolveTargets(gatewayID string, explicit []telemetrydomain.ExporterConfig) []Exporter {
+func (p *Pipeline) resolveTargets(gatewayID, tenantID string, explicit []telemetrydomain.ExporterConfig) []Exporter {
 	if p.cache == nil {
 		return nil
 	}
+	owner := telemetrydomain.ExporterOwner{TenantID: tenantID, GatewayID: gatewayID}
 	overrides := make(map[string]telemetrydomain.ExporterConfig, len(explicit))
 	for _, e := range explicit {
+		e.Owner = owner
 		overrides[e.Name] = e
 	}
 	merged := make([]SourcedExporter, 0)
@@ -245,10 +251,11 @@ func (p *Pipeline) resolveTargets(gatewayID string, explicit []telemetrydomain.E
 		seenName[e.Name] = struct{}{}
 		merged = append(merged, SourcedExporter{Config: overrides[e.Name], Tenant: true})
 	}
-	if len(merged) == 0 {
+	out := p.cache.ResolveOwned(gatewayID, merged)
+	if len(out) == 0 {
 		return nil
 	}
-	return p.cache.ResolveOwned(gatewayID, merged)
+	return out
 }
 
 func (p *Pipeline) close() {
