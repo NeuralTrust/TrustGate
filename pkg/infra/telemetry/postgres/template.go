@@ -111,12 +111,15 @@ func (t *Template) withSettings(settings map[string]interface{}, tenant bool, ow
 	var scope *pruneScope
 	if tenant {
 		scope = &pruneScope{tenantID: owner.TenantID, gatewayID: owner.GatewayID}
+		if !s.tenantChosen(tenant) && retention > 0 {
+			// The shared table also holds the operator's copy of each record, which a
+			// tenant's retention must not shorten.
+			t.logger.Info("postgres: tenant retention is not applied to the shared table",
+				slog.String("retention", s.Retention))
+			retention = 0
+		}
 	}
-	var floor time.Duration
-	if tenant && !s.tenantChosen(tenant) {
-		floor = minSharedRetention
-	}
-	e.startBackground(retention, scope, floor)
+	e.startBackground(retention, scope)
 	return e, nil
 }
 

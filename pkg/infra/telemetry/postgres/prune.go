@@ -48,8 +48,9 @@ const (
 )
 
 // minSharedRetention is the shortest retention a tenant exporter may set while
-// it writes to the shared table: that table also holds the operator's and
-// other tenants' records, so a tenant does not get to age it out quickly.
+// it writes to the shared table. The shared table is never pruned for a
+// tenant, so this only keeps a tenant from configuring a retention it would
+// expect to apply.
 const minSharedRetention = 24 * time.Hour
 
 // pruneSQL deletes up to $2 records created before $1, found through the
@@ -59,7 +60,8 @@ var pruneSQL = "DELETE FROM " + metrics.TableName + " WHERE ctid = ANY(ARRAY(SEL
 	metrics.TableName + " WHERE " + metrics.ColumnCreatedAt + " < $1 LIMIT $2))"
 
 // pruneScopedSQL is pruneSQL restricted to one tenant's records of one
-// gateway ($3, $4), the only rows a tenant exporter may delete.
+// gateway ($3, $4), the only rows a tenant exporter may delete, and only in a
+// database the tenant chose.
 var pruneScopedSQL = "DELETE FROM " + metrics.TableName + " WHERE ctid = ANY(ARRAY(SELECT ctid FROM " +
 	metrics.TableName + " WHERE " + metrics.ColumnCreatedAt + " < $1 AND " + metrics.ColumnTenantID +
 	" = $3 AND " + metrics.ColumnGatewayID + " = $4 LIMIT $2))"
@@ -93,8 +95,6 @@ type pruner struct {
 	// scopes, when set, limits the prune to the records of the scopes it
 	// returns. A nil scopes prunes the whole table.
 	scopes func() []pruneScope
-	// floor is the shortest retention this pruner honours.
-	floor time.Duration
 }
 
 func newPruner(pool *pgxpool.Pool, logger *slog.Logger, retention time.Duration) *pruner {
@@ -131,11 +131,6 @@ func (p *pruner) run(ctx context.Context) {
 // deleted. A replica that does not get pruneLockKey skips the run.
 func (p *pruner) prune(ctx context.Context) (int64, error) {
 	if p.retention <= 0 {
-		return 0, nil
-	}
-	if p.retention < p.floor {
-		p.logger.Warn("postgres: retention is below the minimum; not pruning",
-			slog.Duration("retention", p.retention), slog.Duration("minimum", p.floor))
 		return 0, nil
 	}
 	var scopes []pruneScope

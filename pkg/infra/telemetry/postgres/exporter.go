@@ -112,7 +112,7 @@ func (e *Exporter) Publish(ctx context.Context, evt *events.Event) error {
 // is set, prunes the expired records, until Close. Neither is on the path that
 // builds the exporter. A non-nil scope limits the prune to the records of
 // that tenant and gateway, as a tenant exporter must.
-func (e *Exporter) startBackground(retention time.Duration, scope *pruneScope, floor time.Duration) {
+func (e *Exporter) startBackground(retention time.Duration, scope *pruneScope) {
 	ctx, stop := context.WithCancel(context.Background())
 	e.stop = stop
 	e.background.Add(1)
@@ -126,7 +126,6 @@ func (e *Exporter) startBackground(retention time.Duration, scope *pruneScope, f
 		return
 	}
 	p := newPruner(e.pool, e.logger, retention)
-	p.floor = floor
 	if scope != nil {
 		p.scopes = func() []pruneScope { return scopeOf(*scope) }
 	}

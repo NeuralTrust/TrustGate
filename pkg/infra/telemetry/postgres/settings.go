@@ -55,7 +55,8 @@ type Settings struct {
 	// Retention is how long records are kept, as a Go duration ("2160h"), and
 	// "0" keeps them forever. Empty is 90 days on the operator's database and
 	// forever on a database the tenant chose with its own dsn: TrustGate does
-	// not delete a tenant's data unless the tenant asks.
+	// not delete a tenant's data unless the tenant asks. A tenant exporter with
+	// no dsn writes to the operator's table, where its retention does not apply.
 	Retention string `mapstructure:"retention"`
 }
 

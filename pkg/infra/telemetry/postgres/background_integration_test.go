@@ -24,6 +24,7 @@ import (
 
 	appmetrics "github.com/NeuralTrust/TrustGate/pkg/app/metrics"
 	telemetrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/telemetry"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/netguard/netguardtest"
 	infratelemetry "github.com/NeuralTrust/TrustGate/pkg/infra/telemetry"
 	"github.com/NeuralTrust/TrustGate/pkg/metrics"
 	"github.com/jackc/pgx/v5"
@@ -216,23 +217,6 @@ func TestScopedPrunerWithoutOwnersDeletesNothing(t *testing.T) {
 	require.Equal(t, 3, countPrefix(t, pool, "b"))
 }
 
-func TestScopedPrunerRefusesRetentionBelowTheSharedMinimum(t *testing.T) {
-	pool := freshStore(t)
-	require.NoError(t, buildIndexes(context.Background(), pool, discardLogger()))
-	seedOwned(t, pool, "a", "tenant-a", "gw-1", 3, 2*time.Hour)
-	seedOwned(t, pool, "b", "tenant-b", "gw-1", 3, 2*time.Hour)
-
-	p := newPruner(pool, discardLogger(), time.Minute)
-	p.floor = minSharedRetention
-	p.scopes = func() []pruneScope { return []pruneScope{{tenantID: "tenant-a", gatewayID: "gw-1"}} }
-	n, err := p.prune(context.Background())
-	require.NoError(t, err)
-
-	require.Zero(t, n)
-	require.Equal(t, 3, countPrefix(t, pool, "a"))
-	require.Equal(t, 3, countPrefix(t, pool, "b"))
-}
-
 // builtExporter builds an exporter through the template, on the integration
 // database, and waits for the background index build the prune needs.
 func builtExporter(t *testing.T, build func(*Template) (appmetrics.Exporter, error)) *Exporter {
@@ -243,7 +227,6 @@ func builtExporter(t *testing.T, build func(*Template) (appmetrics.Exporter, err
 	e, ok := exp.(*Exporter)
 	require.True(t, ok)
 	t.Cleanup(e.Close)
-	require.NotNil(t, e.pruner)
 	require.Eventually(t, func() bool {
 		_, valid := indexState(t, e.pool, pruneIndex)
 		return valid
@@ -259,17 +242,39 @@ func tenantExporter(t *testing.T, owner telemetrydomain.ExporterOwner, settings 
 	})
 }
 
-func TestTenantExporterWithoutDSNPrunesOnlyItsOwnRecords(t *testing.T) {
+var ownerA = telemetrydomain.ExporterOwner{TenantID: "tenant-a", GatewayID: "gw-1"}
+
+func TestTenantExporterOnTheSharedTableNeverDeletesTheOperatorsRecords(t *testing.T) {
 	freshStore(t)
-	e := tenantExporter(t, telemetrydomain.ExporterOwner{TenantID: "tenant-a", GatewayID: "gw-1"},
-		map[string]interface{}{"retention": "24h"})
+	e := tenantExporter(t, ownerA, map[string]interface{}{"retention": "24h"})
+	old := 72 * time.Hour
+	seedOwned(t, e.pool, "a", "tenant-a", "gw-1", 3, old)
+	seedOwned(t, e.pool, "b", "tenant-b", "gw-1", 4, old)
+	seed(t, e.pool, "operator", 5, old)
+
+	if e.pruner != nil {
+		_, err := e.pruner.prune(context.Background())
+		require.NoError(t, err)
+	}
+
+	require.Equal(t, 3, countPrefix(t, e.pool, "a"), "older than the tenant's retention, inside the operator's")
+	require.Equal(t, 4, countPrefix(t, e.pool, "b"), "another tenant")
+	require.Equal(t, 5, countPrefix(t, e.pool, "operator"), "records with no tenant")
+	require.Nil(t, e.pruner, "a tenant exporter does not prune the shared table")
+}
+
+func TestTenantExporterOnItsOwnDatabasePrunesOnlyItsOwnRecords(t *testing.T) {
+	netguardtest.Allow(t)
+	freshStore(t)
+	e := tenantExporter(t, ownerA, map[string]interface{}{"dsn": integrationDSN(t), "retention": "1h"})
 	old := 72 * time.Hour
 	seedOwned(t, e.pool, "a", "tenant-a", "gw-1", 3, old)
 	seedOwned(t, e.pool, "a2", "tenant-a", "gw-2", 2, old)
 	seedOwned(t, e.pool, "b", "tenant-b", "gw-1", 4, old)
 	seed(t, e.pool, "operator", 5, old)
-	seedOwned(t, e.pool, "live-a", "tenant-a", "gw-1", 1, time.Hour)
+	seedOwned(t, e.pool, "live-a", "tenant-a", "gw-1", 1, 10*time.Minute)
 
+	require.NotNil(t, e.pruner)
 	n, err := e.pruner.prune(context.Background())
 	require.NoError(t, err)
 
@@ -282,11 +287,13 @@ func TestTenantExporterWithoutDSNPrunesOnlyItsOwnRecords(t *testing.T) {
 }
 
 func TestTenantExporterWithoutAnOwnerPrunesNothing(t *testing.T) {
+	netguardtest.Allow(t)
 	freshStore(t)
-	e := tenantExporter(t, telemetrydomain.ExporterOwner{}, map[string]interface{}{"retention": "24h"})
+	e := tenantExporter(t, telemetrydomain.ExporterOwner{}, map[string]interface{}{"dsn": integrationDSN(t), "retention": "1h"})
 	seedOwned(t, e.pool, "b", "tenant-b", "gw-1", 4, 72*time.Hour)
 	seed(t, e.pool, "operator", 5, 72*time.Hour)
 
+	require.NotNil(t, e.pruner)
 	n, err := e.pruner.prune(context.Background())
 	require.NoError(t, err)
 
@@ -295,11 +302,29 @@ func TestTenantExporterWithoutAnOwnerPrunesNothing(t *testing.T) {
 	require.Equal(t, 5, countPrefix(t, e.pool, "operator"))
 }
 
+func TestOperatorExporterPrunesRecordsBeyondItsOwnRetention(t *testing.T) {
+	freshStore(t)
+	e := builtExporter(t, func(tpl *Template) (appmetrics.Exporter, error) {
+		return tpl.WithSettings(nil)
+	})
+	require.NotNil(t, e.pruner)
+	seedOwned(t, e.pool, "expired-a", "tenant-a", "gw-1", 3, 100*24*time.Hour)
+	seed(t, e.pool, "expired-operator", 2, 100*24*time.Hour)
+	seedOwned(t, e.pool, "kept-a", "tenant-a", "gw-1", 4, 72*time.Hour)
+
+	n, err := e.pruner.prune(context.Background())
+	require.NoError(t, err)
+
+	require.EqualValues(t, 5, n, "the default retention is 90 days")
+	require.Equal(t, 4, countPrefix(t, e.pool, "kept-a"), "inside the operator's retention")
+}
+
 func TestOperatorExporterPrunesTheWholeTable(t *testing.T) {
 	freshStore(t)
 	e := builtExporter(t, func(tpl *Template) (appmetrics.Exporter, error) {
 		return tpl.WithSettings(map[string]interface{}{"retention": "24h"})
 	})
+	require.NotNil(t, e.pruner)
 	old := 72 * time.Hour
 	seedOwned(t, e.pool, "a", "tenant-a", "gw-1", 3, old)
 	seedOwned(t, e.pool, "b", "tenant-b", "gw-2", 4, old)
@@ -361,7 +386,7 @@ func TestCloseStopsTheBackgroundWork(t *testing.T) {
 	require.NoError(t, runMigrations(context.Background(), pool, discardLogger()))
 
 	e := newExporter(pool, metrics.TableName, discardLogger())
-	e.startBackground(time.Hour, nil, 0)
+	e.startBackground(time.Hour, nil)
 
 	done := make(chan struct{})
 	go func() {

@@ -31,19 +31,6 @@ func TestPruneScopedSQLIsParameterizedAndOwnerFiltered(t *testing.T) {
 	assert.NotContains(t, pruneSQL, "tenant_id")
 }
 
-func TestScopedPruneBelowTheSharedMinimumNeverTouchesTheDatabase(t *testing.T) {
-	t.Parallel()
-	// A nil pool would panic if the prune got as far as opening a connection.
-	p := newPruner(nil, slog.New(slog.DiscardHandler), time.Minute)
-	p.floor = minSharedRetention
-	p.scopes = func() []pruneScope { return []pruneScope{{tenantID: "tenant-a", gatewayID: "gw-1"}} }
-
-	n, err := p.prune(context.Background())
-
-	require.NoError(t, err)
-	assert.Zero(t, n)
-}
-
 func TestScopedPruneWithoutOwnersNeverTouchesTheDatabase(t *testing.T) {
 	t.Parallel()
 	p := newPruner(nil, slog.New(slog.DiscardHandler), 48*time.Hour)

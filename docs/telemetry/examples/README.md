@@ -48,9 +48,10 @@ Notes:
 - Join sink 1 (metadata) to sinks 2/3 (raw) on `trace_id`.
 - Sink 3 keeps rows for `settings.retention` (a Go duration, default `2160h`, 90 days; `"0"`
   keeps them forever). One replica deletes the expired rows every hour, in batches. On a
-  tenant's own `dsn` nothing is deleted unless the tenant sets `retention`. A tenant exporter with
-  no `dsn` writes to the shared table: it only prunes the records of the tenant and gateway it
-  wrote, and its `retention` must be at least `24h`.
+  tenant's own `dsn` nothing is deleted unless the tenant sets `retention`, and then only that
+  tenant's records of that gateway. A tenant exporter with no `dsn` writes to the shared table,
+  which keeps the operator's retention: a tenant `retention` there must be at least `24h` and is
+  not applied to the shared table.
 - The postgres exporter builds the table's read indexes (`tenant_id, created_at, trace_id` and
   `created_at`) concurrently in the background after it starts, so writes are never locked.
 
