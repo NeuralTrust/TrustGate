@@ -30,8 +30,10 @@ import (
 	"testing"
 	"time"
 
+	telemetrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/telemetry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/netguard"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/netguard/netguardtest"
+	infratelemetry "github.com/NeuralTrust/TrustGate/pkg/infra/telemetry"
 	"github.com/stretchr/testify/require"
 )
 
@@ -351,4 +353,53 @@ func TestValidateTenantConfig_SharedTableRetentionFloor(t *testing.T) {
 
 	require.NoError(t, tpl.ValidateConfig(map[string]interface{}{"retention": "1m"}),
 		"an operator's own retention is not limited")
+}
+
+func TestLocatorValidateTenantStillRejectsShortRetentionWithoutADSN(t *testing.T) {
+	locator := infratelemetry.NewExporterLocator(infratelemetry.WithExporter(ExporterName, NewTemplate(testLogger(), nil)))
+
+	err := locator.ValidateTenant(telemetrydomain.ExporterConfig{Name: ExporterName, Settings: map[string]interface{}{"retention": "1m"}})
+
+	require.ErrorContains(t, err, "below the minimum")
+}
+
+// A table other than the module-owned one is refused while the exporter is
+// built, before a connection is opened or any SQL runs. With no dsn and no
+// service database, a build that got past the check would fail differently.
+func TestBuildRefusesATableOtherThanTheOwnedOne(t *testing.T) {
+	t.Setenv(defaultDSNEnv, "")
+	tpl := NewTemplate(testLogger(), nil)
+	locator := infratelemetry.NewExporterLocator(infratelemetry.WithExporter(ExporterName, tpl))
+
+	for _, table := range []string{
+		"trustgate_data; DROP TABLE x",
+		"other_table",
+		`"trustgate_data"`,
+		"public.trustgate_data",
+		"TRUSTGATE_DATA",
+	} {
+		settings := map[string]interface{}{"table": table}
+		cfg := telemetrydomain.ExporterConfig{Name: ExporterName, Settings: settings}
+		t.Run(table, func(t *testing.T) {
+			_, err := tpl.WithSettings(settings)
+			require.ErrorContains(t, err, "is not the owned sensible table")
+
+			_, err = tpl.WithTenantSettings(settings)
+			require.ErrorContains(t, err, "is not the owned sensible table")
+
+			_, err = tpl.WithTenantOwner(settings, telemetrydomain.ExporterOwner{TenantID: "tenant-a", GatewayID: "gw-1"})
+			require.ErrorContains(t, err, "is not the owned sensible table")
+
+			_, err = locator.Build(cfg)
+			require.ErrorContains(t, err, "is not the owned sensible table")
+
+			_, err = locator.BuildTenant(cfg)
+			require.ErrorContains(t, err, "is not the owned sensible table")
+		})
+	}
+}
+
+func TestInsertSQLTargetsTheOwnedTable(t *testing.T) {
+	t.Parallel()
+	require.Contains(t, buildInsertSQL(), "INSERT INTO trustgate_data (")
 }

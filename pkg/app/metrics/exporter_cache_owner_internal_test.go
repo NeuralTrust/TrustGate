@@ -22,7 +22,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// postgresConfig is a postgres exporter config on a database the tenant chose.
 func postgresConfig(retention string) telemetrydomain.ExporterConfig {
+	return telemetrydomain.ExporterConfig{
+		Name:     telemetrydomain.ExporterTypePostgres,
+		Settings: map[string]interface{}{"dsn": "postgres://tenant.example.com/db", "retention": retention},
+	}
+}
+
+// sharedPostgresConfig is one with no dsn, which writes to the operator's table.
+func sharedPostgresConfig(retention string) telemetrydomain.ExporterConfig {
 	return telemetrydomain.ExporterConfig{
 		Name:     telemetrydomain.ExporterTypePostgres,
 		Settings: map[string]interface{}{"retention": retention},
@@ -48,7 +57,7 @@ func resolveOne(t *testing.T, p *Pipeline, gatewayID, tenantID string, cfg telem
 	return targets[0]
 }
 
-func TestExporterCache_IdenticalPostgresConfigsOfTwoGatewaysAreSeparateExporters(t *testing.T) {
+func TestExporterCache_IdenticalOwnDSNPostgresConfigsOfTwoGatewaysAreSeparateExporters(t *testing.T) {
 	t.Parallel()
 	p, factory := newOwnerPipeline()
 
@@ -68,6 +77,41 @@ func TestExporterCache_IdenticalPostgresConfigsOfTwoGatewaysAreSeparateExporters
 		{TenantID: "tenant-a", GatewayID: "gw-2"}: true,
 		{TenantID: "tenant-b", GatewayID: "gw-3"}: true,
 	}, owners, "each exporter is built for its own tenant and gateway")
+}
+
+func TestExporterCache_IdenticalNoDSNPostgresConfigsShareOneExporter(t *testing.T) {
+	t.Parallel()
+	p, factory := newOwnerPipeline()
+
+	first := resolveOne(t, p, "gw-1", "tenant-a", sharedPostgresConfig("24h"))
+	second := resolveOne(t, p, "gw-2", "tenant-a", sharedPostgresConfig("24h"))
+	otherTenant := resolveOne(t, p, "gw-3", "tenant-b", sharedPostgresConfig("24h"))
+
+	assert.Same(t, first, second, "two gateways of one tenant")
+	assert.Same(t, first, otherTenant, "two tenants")
+	assert.Equal(t, 1, factory.buildCount())
+}
+
+func TestExporterCache_NoDSNExporterOutlivesOneOfItsGatewaysMovingOff(t *testing.T) {
+	t.Parallel()
+	p, _ := newOwnerPipeline()
+	shared := resolveOne(t, p, "gw-1", "tenant-a", sharedPostgresConfig("24h"))
+	assert.Same(t, shared, resolveOne(t, p, "gw-2", "tenant-a", sharedPostgresConfig("24h")))
+
+	resolveOne(t, p, "gw-1", "tenant-a", sharedPostgresConfig("48h"))
+
+	assert.False(t, isClosed(shared), "gw-2 still uses it")
+}
+
+func TestExporterCache_DSNKeyCasingDoesNotHideAnOwnDSN(t *testing.T) {
+	t.Parallel()
+	p, _ := newOwnerPipeline()
+	cfg := telemetrydomain.ExporterConfig{
+		Name:     telemetrydomain.ExporterTypePostgres,
+		Settings: map[string]interface{}{"DSN": "postgres://tenant.example.com/db"},
+	}
+
+	assert.NotSame(t, resolveOne(t, p, "gw-1", "tenant-a", cfg), resolveOne(t, p, "gw-2", "tenant-a", cfg))
 }
 
 func TestExporterCache_OtherTenantExportersStillShareAcrossGateways(t *testing.T) {

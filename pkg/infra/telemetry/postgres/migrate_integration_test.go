@@ -107,7 +107,7 @@ func TestExporterInsertsSensibleRowIdempotently(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, runMigrations(ctx, pool, discardLogger()))
 
-	e := newExporter(pool, metrics.TableName, discardLogger())
+	e := newExporter(pool, discardLogger())
 	defer e.Close()
 
 	resp := "hello-resp"

@@ -41,7 +41,10 @@ type TenantExporterTemplate interface {
 
 // OwnedTenantExporterTemplate is implemented by templates whose tenant
 // exporters act on the records of one tenant and gateway, such as a retention
-// prune. The locator hands them the owner the config was resolved for.
+// prune. The locator hands them the owner the config was resolved for. A
+// build validates the settings itself, so rules that only gate writes through
+// the API (ValidateTenantConfig) do not stop an already stored config from
+// building.
 type OwnedTenantExporterTemplate interface {
 	WithTenantOwner(settings map[string]interface{}, owner telemetrydomain.ExporterOwner) (appmetrics.Exporter, error)
 }
@@ -91,6 +94,7 @@ func (l *ExporterLocator) build(cfg telemetrydomain.ExporterConfig, tenant bool)
 	if tt, isTenantAware := template.(TenantExporterTemplate); tenant && isTenantAware {
 		validate, with = tt.ValidateTenantConfig, tt.WithTenantSettings
 		if ot, owned := template.(OwnedTenantExporterTemplate); owned {
+			validate = func(map[string]interface{}) error { return nil }
 			with = func(settings map[string]interface{}) (appmetrics.Exporter, error) {
 				return ot.WithTenantOwner(settings, cfg.Owner)
 			}

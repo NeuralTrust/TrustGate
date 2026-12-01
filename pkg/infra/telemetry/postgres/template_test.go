@@ -106,3 +106,20 @@ func TestValidateConfig_AllowsEmptySettings(t *testing.T) {
 	require.NoError(t, tpl.ValidateConfig(nil))
 	require.NoError(t, tpl.ValidateConfig(map[string]interface{}{}))
 }
+
+func TestOperatorPoolConfig_CapsATenantExporterAtTheTelemetryBudget(t *testing.T) {
+	t.Parallel()
+	const dsn = "postgres://operator@db.internal:5432/app?pool_max_conns=10"
+
+	tenant, err := operatorPoolConfig(dsn, true)
+	require.NoError(t, err)
+	assert.EqualValues(t, telemetryMaxConns, tenant.MaxConns)
+
+	unset, err := operatorPoolConfig("postgres://operator@db.internal:5432/app", true)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, unset.MaxConns, telemetryMaxConns, "the default pool size is capped too")
+
+	operator, err := operatorPoolConfig(dsn, false)
+	require.NoError(t, err)
+	assert.EqualValues(t, 10, operator.MaxConns, "an operator exporter keeps the pool it configured")
+}
