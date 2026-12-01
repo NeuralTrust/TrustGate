@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
+	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
 	"github.com/gofiber/fiber/v2"
 	"github.com/valyala/fasthttp"
 )
@@ -46,11 +47,29 @@ var decoders = map[string]func(io.Reader) (io.ReadCloser, error){
 	"deflate": zlib.NewReader,
 }
 
-func decodeRequestBody(limit int, logger *slog.Logger) fiber.Handler {
-	return decodeRequestBodyWith(limit, maxConcurrentDecodes, logger)
+func mcpRequestBodyLimit(h *fasthttp.RequestHeader) int {
+	if !h.IsPost() && !h.IsPut() {
+		return bodyLimit
+	}
+	uri := fasthttp.AcquireURI()
+	defer fasthttp.ReleaseURI(uri)
+	if err := uri.Parse(h.Host(), h.RequestURI()); err != nil {
+		return bodyLimit
+	}
+	path := strings.TrimRight(string(uri.PathOriginal()), "/")
+	if h.IsPost() && strings.EqualFold(path, appoauth.RegisterBasePath) {
+		return appoauth.MaxRegistrationBodyBytes
+	}
+	if h.IsPut() {
+		i := strings.LastIndexByte(path, '/')
+		if i >= 0 && strings.EqualFold(path[:i], appoauth.RegisterBasePath) {
+			return appoauth.MaxRegistrationBodyBytes
+		}
+	}
+	return bodyLimit
 }
 
-func decodeRequestBodyWith(limit, concurrency int, logger *slog.Logger) fiber.Handler {
+func decodeRequestBody(limit, concurrency int, logger *slog.Logger, mcp bool) fiber.Handler {
 	slots := make(chan struct{}, concurrency)
 	return func(c *fiber.Ctx) error {
 		req := c.Request()
@@ -69,7 +88,11 @@ func decodeRequestBodyWith(limit, concurrency int, logger *slog.Logger) fiber.Ha
 			c.Set(fiber.HeaderRetryAfter, "1")
 			return reject(c, logger, fiber.StatusServiceUnavailable, "decoder_busy", "too many compressed requests in flight", coding)
 		}
-		body, err := decodeBody(req.Body(), decoders[coding], limit)
+		requestLimit := limit
+		if mcp {
+			requestLimit = min(requestLimit, mcpRequestBodyLimit(&req.Header))
+		}
+		body, err := decodeBody(req.Body(), decoders[coding], requestLimit)
 		<-slots
 		switch {
 		case errors.Is(err, errDecodedTooLarge):

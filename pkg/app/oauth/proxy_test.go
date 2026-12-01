@@ -135,6 +135,20 @@ func (s *memFlowStore) GetGatewayClient(_ context.Context, clientID string) (*Re
 	return &c, nil
 }
 
+func (s *memFlowStore) PeekGatewayClient(ctx context.Context, id string) (*RegisteredGatewayClient, error) {
+	return s.GetGatewayClient(ctx, id)
+}
+
+func (s *memFlowStore) UpdateGatewayClient(_ context.Context, c RegisteredGatewayClient) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.clients[c.ClientID]; !ok {
+		return ErrClientNotFound
+	}
+	s.clients[c.ClientID] = c
+	return nil
+}
+
 func (s *memFlowStore) DeleteGatewayClient(_ context.Context, clientID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

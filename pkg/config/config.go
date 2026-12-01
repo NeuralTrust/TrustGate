@@ -226,6 +226,7 @@ type Config struct {
 	ConfigSync          ConfigSyncConfig
 	RateLimit           RateLimitConfig
 	MCPConnectRateLimit MCPConnectRateLimitConfig
+	RegistrationQuota   MCPOAuthRegistrationQuotaConfig
 	AdminM2M            AdminM2MConfig
 	Usage               UsageConfig
 	ManagedRegistries   ManagedRegistriesConfig
@@ -888,6 +889,15 @@ type RateLimitConfig struct {
 	FailedRetention time.Duration
 }
 
+// DefaultOAuthRegistrationMaxClients is the initial observation threshold for one Redis deployment.
+const DefaultOAuthRegistrationMaxClients = 4096
+
+// MCPOAuthRegistrationQuotaConfig controls the regional dynamic registration capacity.
+type MCPOAuthRegistrationQuotaConfig struct {
+	MaxClients int
+	Enforced   bool
+}
+
 type MCPConnectRateLimitConfig struct {
 	Enabled           bool
 	SourceLimit       int
@@ -902,6 +912,14 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 	mcpConnectRateLimit, err := getMCPConnectRateLimitConfig()
+	if err != nil {
+		return nil, err
+	}
+	registrationMax, err := parsePositiveIntEnv("MCP_OAUTH_REGISTRATION_MAX_CLIENTS", DefaultOAuthRegistrationMaxClients)
+	if err != nil {
+		return nil, err
+	}
+	registrationEnforced, err := parseStrictBoolEnv("MCP_OAUTH_REGISTRATION_QUOTA_ENFORCED", false)
 	if err != nil {
 		return nil, err
 	}
@@ -942,6 +960,7 @@ func LoadConfig() (*Config, error) {
 		ConfigSync:          getConfigSyncConfig(),
 		RateLimit:           rateLimit,
 		MCPConnectRateLimit: mcpConnectRateLimit,
+		RegistrationQuota:   MCPOAuthRegistrationQuotaConfig{MaxClients: registrationMax, Enforced: registrationEnforced},
 		AdminM2M:            getAdminM2MConfig(),
 		Usage:               getUsageConfig(),
 		ManagedRegistries:   ManagedRegistriesConfig{OpenAIAPIKey: getEnv("MANAGED_OPENAI_API_KEY", "")},

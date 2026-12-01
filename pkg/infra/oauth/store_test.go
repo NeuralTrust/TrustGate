@@ -290,6 +290,7 @@ func TestStoreTakePendingIsSingleUse(t *testing.T) {
 // still being read stays.
 func TestStoreGatewayClientTTLIsSlidingOnRead(t *testing.T) {
 	store, mr := newSessionStore(t)
+	mr.SetTime(time.Now().Truncate(time.Millisecond))
 	ctx := context.Background()
 
 	if err := store.SaveGatewayClient(ctx, appoauth.RegisteredGatewayClient{
@@ -329,6 +330,7 @@ func TestStoreGatewayClientTTLIsSlidingOnRead(t *testing.T) {
 // thirty-day sliding window, and deleting it withdraws it at once.
 func TestStoreGatewayClientManagementKeepsTheTTLSensible(t *testing.T) {
 	store, mr := newSessionStore(t)
+	mr.SetTime(time.Now().Truncate(time.Millisecond))
 	ctx := context.Background()
 	key := "oauth:gwclient:agw-managed"
 
@@ -343,7 +345,7 @@ func TestStoreGatewayClientManagementKeepsTheTTLSensible(t *testing.T) {
 
 	mr.FastForward(25 * 24 * time.Hour)
 	client.RedirectURIs = []string{"https://app.example.com/cb2"}
-	if err := store.SaveGatewayClient(ctx, client); err != nil {
+	if err := store.UpdateGatewayClient(ctx, client); err != nil {
 		t.Fatalf("update client: %v", err)
 	}
 	if ttl := mr.TTL(key); ttl != 30*24*time.Hour {

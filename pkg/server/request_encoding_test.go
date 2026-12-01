@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -30,6 +31,7 @@ import (
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
+	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
 	"github.com/gofiber/fiber/v2"
 	"github.com/stretchr/testify/require"
@@ -195,7 +197,7 @@ func TestDecodeRequestBody_Chunked(t *testing.T) {
 func TestDecodeRequestBody_RejectsWhenDecoderSlotsAreTaken(t *testing.T) {
 	t.Parallel()
 	app := fiber.New()
-	app.Use(decodeRequestBodyWith(bodyLimit, 0, slog.New(slog.DiscardHandler)))
+	app.Use(decodeRequestBody(bodyLimit, 0, slog.New(slog.DiscardHandler), false))
 	app.Post("/echo", func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
 
 	resp := doEncoded(t, app, gzipBytes(t, []byte(`{"name":"alice"}`)), "gzip")
@@ -226,4 +228,49 @@ func TestDecodeBody_HoldsAtMostTheLimit(t *testing.T) {
 
 	require.ErrorIs(t, err, errDecodedTooLarge)
 	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(4*limit), "decoding must stop near the limit, not inflate the whole input")
+}
+
+func TestMCPRegistrationBodyLimit(t *testing.T) {
+	t.Parallel()
+	for _, plane := range []string{"mcp", "proxy"} {
+		t.Run(plane, func(t *testing.T) {
+			t.Parallel()
+			app := NewBaseServer(plane, ":0", config.ServerConfig{}, slog.New(slog.DiscardHandler)).Router
+			app.Use(func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
+			ln := fasthttputil.NewInmemoryListener()
+			go func() { _ = app.Listener(ln) }()
+			t.Cleanup(func() { _ = app.Shutdown() })
+			client := fasthttp.Client{Dial: func(string) (net.Conn, error) { return ln.Dial() }}
+			t.Cleanup(client.CloseIdleConnections)
+			payload := bytes.Repeat([]byte("x"), appoauth.MaxRegistrationBodyBytes+1)
+			for _, tc := range []struct {
+				method, path            string
+				body                    []byte
+				compressed, rejectOnMCP bool
+			}{
+				{http.MethodPost, "/oauth/register", payload[:appoauth.MaxRegistrationBodyBytes], false, false},
+				{http.MethodPost, "/OAuth/Register/?v=1", payload, false, true},
+				{http.MethodPut, "/oauth/register/client-1", payload, false, true},
+				{http.MethodPost, "/oauth/register", gzipBytes(t, payload), true, true},
+				{http.MethodPut, "/OAUTH/register/client-1/", gzipBytes(t, payload), true, true},
+				{http.MethodPost, "/oauth/register-other", payload, false, false},
+				{http.MethodPut, "/oauth/register/extra/path", payload, false, false},
+			} {
+				var req fasthttp.Request
+				req.SetRequestURI("http://gateway.test" + tc.path)
+				req.Header.SetMethod(tc.method)
+				req.SetBody(tc.body)
+				if tc.compressed {
+					req.Header.SetContentEncoding("gzip")
+				}
+				var res fasthttp.Response
+				require.NoError(t, client.Do(&req, &res), "%s %s", tc.method, tc.path)
+				wantStatus := fiber.StatusNoContent
+				if plane == "mcp" && tc.rejectOnMCP {
+					wantStatus = fiber.StatusRequestEntityTooLarge
+				}
+				require.Equal(t, wantStatus, res.StatusCode(), "%s %s", tc.method, tc.path)
+			}
+		})
+	}
 }

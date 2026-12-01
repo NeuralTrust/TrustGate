@@ -86,7 +86,15 @@ Relevant env (see `.env.example`):
 | `GATEWAY_BASE_DOMAIN` | Proxy host suffix (separate from MCP) |
 | `MCP_OAUTH_PUBLIC_BASE_URL` | Optional fixed origin for upstream connect `redirect_uri` (cloud shared OAuth apps), and for the `client_id` URL `/oauth/client-metadata/{provider}` an upstream without DCR fetches (Aircall) |
 | `MCP_OAUTH_CLIENT_NAME` | `client_name` sent in upstream dynamic client registration and published in the client metadata document; one per environment (default `TrustGate MCP Gateway`); letters, digits, hyphens and spaces only, other characters are replaced with spaces |
+| `MCP_OAUTH_REGISTRATION_MAX_CLIENTS` | Maximum active gateway-issued OAuth registrations per Redis deployment (default 4096) |
+| `MCP_OAUTH_REGISTRATION_QUOTA_ENFORCED` | Enable rejection of new registrations at capacity (default `false`, observation mode) |
 | `STS_SIGNING_KEY` | RSA PEM for MCP session / JWKS (required in prod; ephemeral OK in local non-prod) |
+
+The MCP registration endpoint accepts up to 16 KiB per POST or PUT, a 256-byte client name and 16 redirect URIs of up to 2 KiB each. The combined name and URIs may use up to 8 KiB. Existing registrations remain readable and deletable.
+
+Before enforcing the regional quota, verify that Redis retains the accounting index under memory pressure (for example, with `noeviction` and sufficient headroom for sessions). Run all writers in observation mode for one healthy 30-day registration lifetime so active clients enter the count and idle records expire. Monitor `trustgate.oauth.registration.accounting_failures`, admission outcomes and session health. Size the regional limit using these observations. The default 4096 is an observation threshold.
+
+A successful registration or renewal in observation mode initializes the index. At capacity, new registrations receive HTTP 429. If the index is missing during enforcement, new registrations receive HTTP 503 and existing clients can still be read. Monitor `trustgate.oauth.registration.renewal_failures` for incomplete TTL renewals. Set enforcement back to `false` if legitimate admissions are interrupted. After a restore or loss of accounting data, reinitialize the index in observation mode and repeat the observation window.
 
 Mint an Admin token the same way as the README “Admin token” section
 (`SERVER_SECRET_KEY` → HS256 JWT).
