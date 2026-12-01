@@ -46,5 +46,10 @@ Notes:
 - The email is in clear text in the raw sinks (2 and 3) and masked (`[MASKED_EMAIL]`) in the
   transformed response, so raw sinks must land on a restricted destination.
 - Join sink 1 (metadata) to sinks 2/3 (raw) on `trace_id`.
+- Sink 3 keeps rows for `settings.retention` (a Go duration, default `2160h`, 90 days; `"0"`
+  keeps them forever). One replica deletes the expired rows every hour, in batches. On a
+  tenant's own `dsn` nothing is deleted unless the tenant sets `retention`.
+- The postgres exporter builds the table's read indexes (`tenant_id, created_at, trace_id` and
+  `created_at`) concurrently in the background after it starts, so writes are never locked.
 
 See the full field-by-field mapping in [`../otlp-metadata-contract.md`](../otlp-metadata-contract.md).

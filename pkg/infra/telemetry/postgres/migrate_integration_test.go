@@ -54,9 +54,14 @@ func TestRunMigrationsIsIdempotent(t *testing.T) {
 	require.NoError(t, runMigrations(ctx, pool, discardLogger()))
 	require.NoError(t, runMigrations(ctx, pool, discardLogger()))
 
-	var count int
+	var count, concurrent int
 	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM "+metrics.MigrationVersionTable).Scan(&count))
-	require.Equal(t, len(metrics.Migrations()), count)
+	for _, m := range metrics.Migrations() {
+		if m.Concurrent {
+			concurrent++
+		}
+	}
+	require.Equal(t, len(metrics.Migrations())-concurrent, count, "concurrent migrations are left to the background build")
 }
 
 func TestRunMigrationsRenamesLegacyVersionTable(t *testing.T) {
@@ -86,9 +91,14 @@ func TestRunMigrationsRenamesLegacyVersionTable(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, "SELECT to_regclass('"+legacyVersionTableName+"')::text").Scan(&legacy))
 	require.Nil(t, legacy)
 
-	var count int
+	var count, concurrent int
 	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM "+metrics.MigrationVersionTable).Scan(&count))
-	require.Equal(t, len(metrics.Migrations()), count)
+	for _, m := range metrics.Migrations() {
+		if m.Concurrent {
+			concurrent++
+		}
+	}
+	require.Equal(t, len(metrics.Migrations())-concurrent, count, "concurrent migrations are left to the background build")
 }
 
 func TestExporterInsertsSensibleRowIdempotently(t *testing.T) {
