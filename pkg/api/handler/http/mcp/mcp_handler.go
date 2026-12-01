@@ -448,6 +448,32 @@ func logRPCError(c *fiber.Ctx, code int, message string, attrs ...slog.Attr) {
 		}, attrs...)...)
 }
 
+// consentMessage is the -32003 text a client shows the person. A per-user
+// header value is something they type rather than an account they sign in to,
+// so it says so. The Employee Portal lists only Store servers, so it is named
+// as a second place to enter the value on the Store alone. It never names the
+// header: the person does not need to know it, and the page behind the link
+// does.
+func consentMessage(consentErr *appmcp.ConsentRequiredError, connectURL string) string {
+	where := connectURL
+	if consumerdomain.IsStoreSlug(appconsumer.SlugFromMCPPath(consentErr.Path)) {
+		where += " or in the Employee Portal"
+	}
+	switch consentErr.Cause {
+	case appmcp.ConsentCauseUserHeaderMissing:
+		return fmt.Sprintf("user consent required: %s needs a value only you can provide, such as your own API key; "+
+			"enter it at %s, then retry", consentErr.Provider, where)
+	case appmcp.ConsentCauseUserHeaderRejected:
+		return fmt.Sprintf("user consent required: %s refused the value you entered; "+
+			"enter a new one at %s, then retry", consentErr.Provider, where)
+	case appmcp.ConsentCauseUserHeaderUnreadable:
+		return fmt.Sprintf("user consent required: the value you entered for %s can no longer be used; "+
+			"enter it again at %s, then retry", consentErr.Provider, where)
+	default:
+		return fmt.Sprintf("user consent required: open %s to connect %s", connectURL, consentErr.Provider)
+	}
+}
+
 func writeAppError(c *fiber.Ctx, id json.RawMessage, err error) error {
 	var (
 		rpcErr        *appmcp.RPCError
@@ -502,7 +528,7 @@ func writeAppError(c *fiber.Ctx, id json.RawMessage, err error) error {
 			ID:      normalizeID(id),
 			Error: &rpcError{
 				Code:    codeConsentRequired,
-				Message: fmt.Sprintf("user consent required: open %s to connect %s", connectURL, consentErr.Provider),
+				Message: consentMessage(consentErr, connectURL),
 				Data:    data,
 			},
 		})
