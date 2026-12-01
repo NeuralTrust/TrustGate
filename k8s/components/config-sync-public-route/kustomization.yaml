@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+- patch: |-
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: agentgateway-configsync-external
+    spec:
+      ports:
+      - name: grpc-tls
+        port: 443
+        protocol: TCP
+        targetPort: grpc-public

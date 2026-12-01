@@ -42,6 +42,7 @@ type AuthInterceptor struct {
 	admitter      TokenAdmitter
 	logger        *slog.Logger
 	legacyTokens  *legacyTokenLog
+	listener      listenerPolicy
 }
 
 func NewAuthInterceptor(cfg *config.Config, logger *slog.Logger, admitter TokenAdmitter) (*AuthInterceptor, error) {
@@ -107,6 +108,9 @@ func (a *AuthInterceptor) authorize(ctx context.Context, warnLegacy bool) (conte
 	}
 	if a.admitter != nil && !a.admitter.Admit(ctx, id) {
 		return ctx, errInvalidToken
+	}
+	if err := a.listener.admit(ctx, id, !warnLegacy); err != nil {
+		return ctx, err
 	}
 	a.legacyTokens.accepted(ctx, id, warnLegacy)
 	return WithIdentity(WithScope(ctx, id.Scope), id), nil
