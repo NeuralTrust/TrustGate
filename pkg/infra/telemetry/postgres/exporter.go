@@ -57,6 +57,9 @@ type Exporter struct {
 	// kept only by a tenant exporter: its prune is limited to them.
 	trackOwners bool
 	owners      sync.Map
+
+	// pruner is the background prune, nil when retention keeps everything.
+	pruner *pruner
 }
 
 func newExporter(pool *pgxpool.Pool, table string, logger *slog.Logger) *Exporter {
@@ -135,6 +138,7 @@ func (e *Exporter) startBackground(retention time.Duration, sharedTable bool) {
 		e.trackOwners = true
 		p.scopes = e.ownerScopes
 	}
+	e.pruner = p
 	e.background.Add(1)
 	go func() {
 		defer e.background.Done()
@@ -142,8 +146,6 @@ func (e *Exporter) startBackground(retention time.Duration, sharedTable bool) {
 	}()
 }
 
-// Close stops the background work and releases the connection pool exactly
-// once; further Publish calls fail fast rather than touching a closed pool.
 func (e *Exporter) ownerScopes() []pruneScope {
 	var out []pruneScope
 	e.owners.Range(func(k, _ any) bool {
@@ -153,6 +155,8 @@ func (e *Exporter) ownerScopes() []pruneScope {
 	return out
 }
 
+// Close stops the background work and releases the connection pool exactly
+// once; further Publish calls fail fast rather than touching a closed pool.
 func (e *Exporter) Close() {
 	if e.pool == nil || !e.closed.CompareAndSwap(false, true) {
 		return

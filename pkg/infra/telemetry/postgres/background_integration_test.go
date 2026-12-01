@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	appmetrics "github.com/NeuralTrust/TrustGate/pkg/app/metrics"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics/events"
 	"github.com/NeuralTrust/TrustGate/pkg/metrics"
 	"github.com/jackc/pgx/v5"
@@ -228,6 +229,63 @@ func TestScopedPrunerRefusesRetentionBelowTheSharedMinimum(t *testing.T) {
 	require.Zero(t, n)
 	require.Equal(t, 3, countPrefix(t, pool, "a"))
 	require.Equal(t, 3, countPrefix(t, pool, "b"))
+}
+
+// builtExporter builds an exporter through the template, on the integration
+// database, and waits for the background index build the prune needs.
+func builtExporter(t *testing.T, build func(*Template) (appmetrics.Exporter, error)) *Exporter {
+	t.Helper()
+	t.Setenv(defaultDSNEnv, integrationDSN(t))
+	exp, err := build(NewTemplate(discardLogger(), nil))
+	require.NoError(t, err)
+	e, ok := exp.(*Exporter)
+	require.True(t, ok)
+	t.Cleanup(e.Close)
+	require.NotNil(t, e.pruner)
+	require.Eventually(t, func() bool {
+		_, valid := indexState(t, e.pool, pruneIndex)
+		return valid
+	}, 30*time.Second, 50*time.Millisecond, "the prune index was not built")
+	return e
+}
+
+func TestTenantExporterWithoutDSNPrunesOnlyItsOwnRecords(t *testing.T) {
+	freshStore(t)
+	e := builtExporter(t, func(tpl *Template) (appmetrics.Exporter, error) {
+		return tpl.WithTenantSettings(map[string]interface{}{"retention": "24h"})
+	})
+	old := 72 * time.Hour
+	seedOwned(t, e.pool, "a", "tenant-a", "gw-1", 3, old)
+	seedOwned(t, e.pool, "b", "tenant-b", "gw-1", 4, old)
+	seed(t, e.pool, "operator", 5, old)
+	require.NoError(t, e.Publish(context.Background(), &events.Event{TraceID: "live-a-0", GatewayID: "gw-1", TenantID: "tenant-a"}))
+
+	n, err := e.pruner.prune(context.Background())
+	require.NoError(t, err)
+
+	require.EqualValues(t, 3, n)
+	require.Zero(t, countPrefix(t, e.pool, "a"))
+	require.Equal(t, 4, countPrefix(t, e.pool, "b"), "another tenant")
+	require.Equal(t, 5, countPrefix(t, e.pool, "operator"), "records with no tenant")
+	require.Equal(t, 1, countPrefix(t, e.pool, "live-a"), "records inside the retention")
+}
+
+func TestOperatorExporterPrunesTheWholeTable(t *testing.T) {
+	freshStore(t)
+	e := builtExporter(t, func(tpl *Template) (appmetrics.Exporter, error) {
+		return tpl.WithSettings(map[string]interface{}{"retention": "24h"})
+	})
+	old := 72 * time.Hour
+	seedOwned(t, e.pool, "a", "tenant-a", "gw-1", 3, old)
+	seedOwned(t, e.pool, "b", "tenant-b", "gw-2", 4, old)
+	seed(t, e.pool, "operator", 5, old)
+	seedOwned(t, e.pool, "fresh", "tenant-a", "gw-1", 2, time.Hour)
+
+	n, err := e.pruner.prune(context.Background())
+	require.NoError(t, err)
+
+	require.EqualValues(t, 12, n)
+	require.Equal(t, 2, countPrefix(t, e.pool, "fresh"))
 }
 
 func TestPublishRecordsTheOwnersAPruneIsLimitedTo(t *testing.T) {
