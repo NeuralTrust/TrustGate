@@ -360,6 +360,43 @@ func TestForward_VertexNativePathTakesModelFromPath(t *testing.T) {
 	}
 }
 
+func TestForward_VertexAnthropicPathTakesModelFromPath(t *testing.T) {
+	gatewayID := ids.New[ids.GatewayKind]()
+	vertex := backendFor(gatewayID, "vertex")
+	rc := routableConsumerWith(gatewayID, vertex)
+	rc.Consumer.ModelPolicies = domainconsumer.ModelPolicies{
+		vertex.ID: {Allowed: []string{"claude-sonnet-4-5"}},
+	}
+
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().
+		Invoke(mock.Anything, mock.Anything, mock.Anything).
+		Run(func(_ context.Context, _ *registrydomain.Registry, req *infracontext.RequestContext) {
+			if !strings.Contains(string(req.Body), `"model":"claude-sonnet-4-5"`) {
+				t.Fatalf("model from the Vertex Claude path was not stamped into the body: %s", req.Body)
+			}
+		}).
+		Return(&appproxy.ProviderResponse{StatusCode: 200, Body: []byte("ok")}, nil).
+		Once()
+
+	fwd := newTestForwarder(t, invoker)
+	res, err := fwd.Forward(context.Background(), appproxy.ForwardInput{
+		GatewayID: gatewayID,
+		Consumer:  rc,
+		Request: &infracontext.RequestContext{
+			Path:         "/slug/v1/projects/any-project/locations/global/publishers/anthropic/models/claude-sonnet-4-5:rawPredict",
+			Body:         []byte(`{"anthropic_version":"vertex-2023-10-16","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`),
+			SourceFormat: string(adapter.FormatAnthropic),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Forward: %v", err)
+	}
+	if res.StatusCode != 200 {
+		t.Fatalf("expected 200, got %d", res.StatusCode)
+	}
+}
+
 func TestForward_PoolAliasBalancesAcrossMembers(t *testing.T) {
 	gatewayID := ids.New[ids.GatewayKind]()
 	memberA := backendFor(gatewayID, "openai")
