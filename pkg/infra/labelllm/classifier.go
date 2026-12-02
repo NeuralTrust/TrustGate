@@ -176,7 +176,7 @@ func (c *Classifier) requestBody(reg *registry.Registry, in trafficlabels.Classi
 		return nil, "", fmt.Errorf("labelllm: build request: %w", err)
 	}
 	provider := reg.Provider()
-	target := adapter.ResolveTargetFormatForCapability(provider, capabilityChat, adapter.FormatOpenAI, reg.ProviderOptions())
+	target := adapter.ResolveTargetFormatForModel(provider, capabilityChat, adapter.FormatOpenAI, reg.ProviderOptions(), func() string { return in.Model })
 	if !adapter.ShouldPassthroughSameWireFormat(adapter.FormatOpenAI, target) {
 		adapted, err := c.codec.AdaptRequestForProvider(body, adapter.FormatOpenAI, target, provider, in.Model)
 		if err != nil {

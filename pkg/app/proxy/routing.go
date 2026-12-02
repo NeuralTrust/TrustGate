@@ -355,8 +355,8 @@ func modelRefFromRequest(req *infracontext.RequestContext) (string, error) {
 	if req.IsBedrockNative() {
 		return req.BedrockNative.ModelID, nil
 	}
-	if adapter.ModelInPath(adapter.Format(req.SourceFormat)) {
-		return adapter.GeminiModelFromPath(req.Path), nil
+	if model, ok := modelFromPath(req); ok {
+		return model, nil
 	}
 	if len(req.Body) == 0 {
 		return "", nil
@@ -402,11 +402,27 @@ func applyIntentToBody(req *infracontext.RequestContext, intent routingdomain.In
 		req.Body = adapter.OverrideModel(req.Body, intent.Model)
 		return
 	}
-	// Gemini and Vertex clients send the model in the path, not the body; stamp
-	// it so plugins, adapters and the upstream client can resolve it.
-	if intent.IsShortModel() && adapter.ModelInPath(adapter.Format(req.SourceFormat)) {
+	// Native Gemini and Vertex clients, Claude on Vertex included, send the
+	// model in the path, not the body; stamp it so plugins, adapters and the
+	// upstream client can resolve it.
+	if _, ok := modelFromPath(req); ok && intent.IsShortModel() {
 		req.Body = adapter.OverrideModel(req.Body, intent.Model)
 	}
+}
+
+// modelFromPath returns the model a request names in its URL: a Gemini or
+// Vertex Google path, or a native Vertex AI Claude path, whose Anthropic
+// Messages body has no model field.
+func modelFromPath(req *infracontext.RequestContext) (string, bool) {
+	format := adapter.Format(req.SourceFormat)
+	if adapter.ModelInPath(format) {
+		return adapter.GeminiModelFromPath(req.Path), true
+	}
+	if format == adapter.FormatAnthropic {
+		model, _, ok := adapter.ParseVertexAnthropicPath(req.Path)
+		return model, ok
+	}
+	return "", false
 }
 
 func registryLookup(data *appconsumer.Data) approuting.RegistryLookup {

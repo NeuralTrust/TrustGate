@@ -63,6 +63,46 @@ const GeminiModelsRoutePrefix = "/v1beta/models/"
 // "/v1/projects/p/locations/r/publishers/google/models/gemini-pro:generateContent".
 const VertexModelsRouteSegment = "/publishers/google/models/"
 
+// VertexAnthropicActionRawPredict and VertexAnthropicActionStreamRawPredict are
+// the actions a native Vertex AI Claude path ends with: a buffered and a
+// streamed Anthropic Messages call.
+const (
+	VertexAnthropicActionRawPredict       = "rawPredict"
+	VertexAnthropicActionStreamRawPredict = "streamRawPredict"
+)
+
+// VertexAnthropicPathSegments is how many segments a native Vertex AI Claude
+// path has: /{v1|v1beta1}/projects/{p}/locations/{l}/publishers/anthropic/models/{model}:{action}.
+const VertexAnthropicPathSegments = 9
+
+// ParseVertexAnthropicPath returns the Claude model and the action of a path
+// that ends in a native Vertex AI Claude call,
+// /{v1|v1beta1}/projects/{p}/locations/{l}/publishers/anthropic/models/{model}:{rawPredict|streamRawPredict}.
+// Whatever precedes that suffix, such as the consumer slug, and a trailing '/'
+// are ignored. Vertex AI has no express-mode form for this publisher. A model
+// that is not Claude's is refused rather than sent to Google's publisher, and
+// so is the count-tokens segment Anthropic's Vertex SDK puts in the URL of a
+// token count.
+func ParseVertexAnthropicPath(path string) (model, action string, ok bool) {
+	parts := strings.Split(strings.TrimRight(path, "/"), "/")
+	if len(parts) < VertexAnthropicPathSegments {
+		return "", "", false
+	}
+	p := parts[len(parts)-VertexAnthropicPathSegments:]
+	if (p[0] != "v1" && p[0] != "v1beta1") || p[1] != "projects" || p[2] == "" ||
+		p[3] != "locations" || p[4] == "" || p[5] != "publishers" || p[6] != "anthropic" || p[7] != "models" {
+		return "", "", false
+	}
+	model, action = SplitGeminiModelAction(p[8])
+	if !IsVertexAnthropicModel(model) || strings.Contains(model, ":") {
+		return "", "", false
+	}
+	if action != VertexAnthropicActionRawPredict && action != VertexAnthropicActionStreamRawPredict {
+		return "", "", false
+	}
+	return model, action, true
+}
+
 // GeminiModelFromPath extracts the model segment of a Gemini or Vertex
 // generateContent path, e.g. "/v1beta/models/gemini-pro:generateContent" ->
 // "gemini-pro".
@@ -238,9 +278,13 @@ const geminiStreamAction = ":streamGenerateContent"
 // response, the way Gemini and Vertex signal it: the ":streamGenerateContent"
 // action in the path or "alt=sse" in the query. Their bodies carry no stream
 // flag, so a decoded Gemini request always reads as buffered; anything that
-// decides on the stream flag must consult the URL as well.
+// decides on the stream flag must consult the URL as well. A native Vertex AI
+// Claude path streams on ":streamRawPredict".
 func URLRequestsStream(path string, query url.Values) bool {
 	if strings.Contains(path, geminiStreamAction) {
+		return true
+	}
+	if _, action, ok := ParseVertexAnthropicPath(path); ok && action == VertexAnthropicActionStreamRawPredict {
 		return true
 	}
 	return query != nil && query.Get("alt") == "sse"
@@ -472,6 +516,30 @@ func ResolveTargetFormatForCapability(
 	default:
 		return resolveChatTargetFormat(providerName, sourceFormat, providerOptions)
 	}
+}
+
+// ResolveTargetFormatForModel is ResolveTargetFormatForCapability for a request
+// whose model decides the wire. Vertex AI serves Claude models on its Anthropic
+// publisher, which speaks the Anthropic Messages wire instead of Gemini's, so a
+// Vertex chat request for one of them targets FormatAnthropic. model is called
+// only for a Vertex chat request, since resolving it can mean decoding the body.
+func ResolveTargetFormatForModel(
+	providerName string,
+	capability string,
+	sourceFormat Format,
+	providerOptions map[string]any,
+	model func() string,
+) Format {
+	if providerName == provider.Vertex && capability == providers.CapabilityChat && IsVertexAnthropicModel(model()) {
+		return FormatAnthropic
+	}
+	return ResolveTargetFormatForCapability(providerName, capability, sourceFormat, providerOptions)
+}
+
+// IsVertexAnthropicModel reports whether model is a Claude model, which Vertex
+// AI serves on its Anthropic publisher rather than on Google's.
+func IsVertexAnthropicModel(model string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "claude-")
 }
 
 // Values accepted by provider_options.api for the OpenAI provider. Duplicated

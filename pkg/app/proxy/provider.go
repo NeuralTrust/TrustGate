@@ -404,7 +404,9 @@ func (p *providerInvoker) prepare(
 
 	sourceFormat := sourceFormatFromRequest(req)
 	capability := capabilityFromRequest(req)
-	targetFormat := adapter.ResolveTargetFormatForCapability(bk.Provider(), capability, sourceFormat, bk.ProviderOptions())
+	targetFormat := adapter.ResolveTargetFormatForModel(
+		bk.Provider(), capability, sourceFormat, bk.ProviderOptions(),
+		func() string { return requestedModel(req) })
 
 	req.Provider = bk.Provider()
 	req.SourceFormat = string(sourceFormat)
@@ -501,7 +503,7 @@ func (p *providerInvoker) prepare(
 		capability:   capability,
 	}
 	if !crossFormat && carriesAnthropicBetas(bk.Provider()) && adapter.IsSameWireFormat(targetFormat, adapter.FormatAnthropic) {
-		prep.cfg.AnthropicBeta = anthropicBetas(req)
+		prep.cfg.AnthropicBeta = passthroughAnthropicBetas(bk.Provider(), req)
 	}
 	if converse.betas != "" {
 		prep.cfg.AnthropicBeta = converse.betas
@@ -689,6 +691,13 @@ func resolveSentModel(body []byte, req *infracontext.RequestContext) string {
 	if m, err := adapter.ExtractModel(body); err == nil && m != "" {
 		return m
 	}
+	return requestedModel(req)
+}
+
+// requestedModel is the model of the post-routing request body, or the binding
+// default when the body names none: the model resolveSentModel settles on before
+// the body is adapted, read with a single decode.
+func requestedModel(req *infracontext.RequestContext) string {
 	if m, err := adapter.ExtractModel(req.Body); err == nil && m != "" {
 		return m
 	}

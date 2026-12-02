@@ -213,6 +213,9 @@ func formatForRoute(rest string) (adapter.Format, ProxyCapability, error) {
 			return adapter.FormatVertexPredictEmbed, CapabilityEmbeddings, nil
 		}
 	}
+	if isVertexAnthropicPath(rest) {
+		return adapter.FormatAnthropic, CapabilityChat, nil
+	}
 	return "", "", ErrUnknownProxyPath
 }
 
@@ -276,6 +279,13 @@ func vertexModelAction(rest string) (string, string, bool) {
 		}
 	}
 	return "", "", false
+}
+
+// isVertexAnthropicPath reports whether rest, the path after the consumer slug,
+// is a native Vertex AI Claude call and nothing else in front of it.
+func isVertexAnthropicPath(rest string) bool {
+	_, _, ok := adapter.ParseVertexAnthropicPath(rest)
+	return ok && strings.Count(rest, pathSeparator) == adapter.VertexAnthropicPathSegments
 }
 
 func matchVertexLayout(parts, layout []string) (string, string, bool) {

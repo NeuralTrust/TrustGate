@@ -15,6 +15,7 @@
 package adapter
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -287,10 +288,14 @@ func hasLlamaStyleFunctionContent(m map[string]json.RawMessage) bool {
 // upstream call. Groq uses NormalizeGroqRequest; other OpenAI-wire targets use
 // NormalizeOpenAIRequest when applicable, and OpenAI or Azure OpenAI models
 // get max_tokens renamed to max_completion_tokens. Non-OpenAI models on Azure
-// Foundry keep max_tokens.
+// Foundry keep max_tokens. An Anthropic Messages body sent on Vertex AI's native
+// Claude path carries anthropic_version, which only Vertex accepts.
 func NormalizeRequestForProvider(providerName string, targetFormat Format, body []byte) []byte {
 	if providerName == provider.Groq {
 		return NormalizeGroqRequest(body)
+	}
+	if targetFormat == FormatAnthropic && providerName != provider.Vertex {
+		return stripVertexAnthropicVersion(body)
 	}
 	if !IsSameWireFormat(targetFormat, FormatOpenAI) {
 		return body
@@ -300,6 +305,25 @@ func NormalizeRequestForProvider(providerName string, targetFormat Format, body 
 		body = normalizeMaxCompletionTokens(body)
 	}
 	return body
+}
+
+func stripVertexAnthropicVersion(body []byte) []byte {
+	if !bytes.Contains(body, []byte(`"anthropic_version"`)) {
+		return body
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return body
+	}
+	if _, ok := raw["anthropic_version"]; !ok {
+		return body
+	}
+	delete(raw, "anthropic_version")
+	out, err := json.Marshal(raw)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 func requestModel(body []byte) string {
