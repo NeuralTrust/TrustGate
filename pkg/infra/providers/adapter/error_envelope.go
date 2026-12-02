@@ -229,7 +229,9 @@ var credentialPattern = regexp.MustCompile(`\b(?:sk|rk)-[A-Za-z0-9_*.\-]{6,}|\bA
 // Activity records. A 401 says only that the provider refused the gateway's
 // credentials. Any other error keeps the provider's message, rewritten into
 // the client's dialect when the provider speaks another one, with anything
-// shaped like a provider key masked out.
+// shaped like a provider key masked out. Vertex AI answers platform errors
+// (quota, permissions, unknown model) to an Anthropic Messages call in Google's
+// envelope, so an Anthropic body passes through only when it is Anthropic's.
 func ClientErrorBody(body []byte, status int, source, target Format) []byte {
 	dialect := errorDialect(source)
 	if status == http.StatusUnauthorized {
@@ -238,7 +240,7 @@ func ClientErrorBody(body []byte, status int, source, target Format) []byte {
 	if upstreamTimedOut(status, body) {
 		return EncodeUpstreamTimeout(dialect)
 	}
-	if dialect == errorDialect(target) {
+	if dialect == errorDialect(target) && (dialect != FormatAnthropic || isAnthropicErrorEnvelope(body)) {
 		return credentialPattern.ReplaceAll(body, []byte(redactedCredential))
 	}
 	msg := credentialPattern.ReplaceAllString(ProviderErrorMessage(body), redactedCredential)
@@ -246,6 +248,11 @@ func ClientErrorBody(body []byte, status int, source, target Format) []byte {
 		msg = http.StatusText(status)
 	}
 	return EncodeErrorBody(dialect, status, msg)
+}
+
+func isAnthropicErrorEnvelope(body []byte) bool {
+	var env anthropicErrorEnvelope
+	return json.Unmarshal(body, &env) == nil && env.Type == "error"
 }
 
 // errorDialect is coarser than the request format: every OpenAI-compatible
