@@ -15,15 +15,12 @@
 package alinia
 
 import (
-	"encoding/json"
 	"sort"
 	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/pluginutil"
 )
-
-const maxRecordedWarnings = 10
 
 // Data is what one evaluation records on the plugin's span.
 type Data struct {
@@ -44,10 +41,12 @@ type Data struct {
 	CategoryScores map[string]float64 `json:"category_scores,omitempty"`
 	// RecommendedAction is recommendation.action (pass, log, redact, block) of
 	// the deciding moderation. It is recorded only: result.flagged decides.
-	RecommendedAction string            `json:"recommended_action,omitempty"`
-	Warnings          []json.RawMessage `json:"warnings,omitempty"`
-	Decision          string            `json:"decision,omitempty"`
-	LatencyMS         int64             `json:"latency_ms,omitempty"`
+	RecommendedAction string `json:"recommended_action,omitempty"`
+	// Warnings are Alinia's notices (deprecation, usage, missing context),
+	// at most maxRecordedWarnings of at most maxWarningBytes each.
+	Warnings  []string `json:"warnings,omitempty"`
+	Decision  string   `json:"decision,omitempty"`
+	LatencyMS int64    `json:"latency_ms,omitempty"`
 	// ChunkCount is how many calls the evaluated text was split into; it is
 	// set only when that is more than one.
 	ChunkCount int `json:"chunk_count,omitempty"`
@@ -103,13 +102,18 @@ func recordScore(event *metrics.EventContext, data *Data) {
 	event.SetScore(bestScore, best)
 }
 
-// flattenScores turns category_details into dotted paths with a numeric score.
-// A leaf that is not a number (a boolean detection) is recorded as 1 when true
-// and 0 when false; anything else is skipped.
-func flattenScores(details map[string]any) map[string]float64 {
+// flattenScores turns category_details into dotted paths with a numeric score,
+// at most maxKeys of them, each path at most maxKeyBytes. A leaf that is not a
+// number (a boolean detection) is recorded as 1 when true and 0 when false;
+// anything else (a string, a list of spans) is skipped, so no content reaches
+// the record.
+func flattenScores(details map[string]any, maxKeys, maxKeyBytes int) map[string]float64 {
 	out := map[string]float64{}
 	var walk func(prefix string, v any)
 	walk = func(prefix string, v any) {
+		if len(out) >= maxKeys || len(prefix) > maxKeyBytes {
+			return
+		}
 		switch t := v.(type) {
 		case map[string]any:
 			for k, child := range t {

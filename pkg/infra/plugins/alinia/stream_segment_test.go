@@ -154,7 +154,7 @@ func TestInspectSegmentClosingRecordsTheStream(t *testing.T) {
 	assert.Equal(t, decisionReported, d.Decision)
 	assert.True(t, d.Flagged)
 	require.NotNil(t, d.Streaming)
-	assert.Equal(t, "cfg-test", d.DetectionConfigID)
+	assert.Equal(t, testConfigID, d.DetectionConfigID)
 }
 
 func TestInspectSegmentSkipsAnEmptyBlock(t *testing.T) {
@@ -172,11 +172,11 @@ func TestInspectSegmentUsesTheResponseDetectionConfig(t *testing.T) {
 	t.Parallel()
 	f := &fakeAlinia{}
 	srv := newServer(t, f)
-	set := settings(srv.URL, "response_detection_config_id", "cfg-response")
+	set := settings(srv.URL, "response_detection_config_id", testResponseConfigID)
 	_, err := newPlugin().InspectSegment(context.Background(), streamRun(policy.ModeEnforce, set).in,
 		appplugins.StreamSegment{Seq: 1, Accumulated: "partial"})
 	require.NoError(t, err)
-	assert.Equal(t, "cfg-response", f.sent()[0].DetectionConfigID)
+	assert.Equal(t, testResponseConfigID, f.sent()[0].DetectionConfigID)
 }
 
 // The question cannot change during a stream, so it is decoded once and kept

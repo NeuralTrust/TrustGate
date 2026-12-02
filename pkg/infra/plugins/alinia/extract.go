@@ -100,13 +100,22 @@ func conversation(stage policy.Stage, question, evaluated string) []message {
 	if stage != policy.StagePreResponse {
 		return []message{{Role: roleUser, Content: evaluated}}
 	}
-	if strings.TrimSpace(question) == "" {
+	question = questionContext(question)
+	if question == "" {
 		return []message{{Role: roleAssistant, Content: evaluated}}
 	}
 	return []message{
-		{Role: roleUser, Content: tailWithin(question, maxQuestionChars)},
+		{Role: roleUser, Content: question},
 		{Role: roleAssistant, Content: evaluated},
 	}
+}
+
+// questionContext is the part of the user question a response stage sends:
+// its last maxQuestionChars units once surrounding whitespace is dropped, so
+// trailing padding cannot push the question out of its own context. It is
+// empty when the question has no text.
+func questionContext(question string) string {
+	return tailWithin(strings.TrimSpace(question), maxQuestionChars)
 }
 
 // metadataOf is what Alinia stores with each moderation so its results can be

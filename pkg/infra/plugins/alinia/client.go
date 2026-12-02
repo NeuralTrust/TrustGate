@@ -23,7 +23,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/pluginutil"
@@ -32,8 +34,11 @@ import (
 )
 
 const (
-	defaultTimeout   = 10 * time.Second
-	maxResponseBytes = 1 << 20
+	defaultTimeout = 10 * time.Second
+	// maxResponseBytes bounds one answer. A verdict on one message of at most
+	// 10,000 characters, its redacted copy included, is tens of KiB; the bound
+	// keeps an endpoint that answers more from costing the gateway more.
+	maxResponseBytes = 256 << 10
 )
 
 type client struct {
@@ -93,8 +98,19 @@ type moderationResult struct {
 	Flagged           bool     `json:"flagged"`
 	FlaggedCategories []string `json:"flagged_categories"`
 	// CategoryDetails is the score of every evaluated guardrail, nested by
-	// category (and, for sensitive information, by bucket and leaf).
-	CategoryDetails map[string]any `json:"category_details"`
+	// category (and, for sensitive information, by bucket and leaf), and the
+	// per-guardrail rows of custom guardrails.
+	CategoryDetails json.RawMessage `json:"category_details"`
+}
+
+// customGuardrailRows is the part of category_details that says whether every
+// custom guardrail was scored. A row whose error is set was not: its flagged
+// (false) and score (0) are placeholders, not a verdict that the content passed.
+type customGuardrailRows struct {
+	CustomGuardrails []struct {
+		MetricName string  `json:"metric_name"`
+		Error      *string `json:"error"`
+	} `json:"custom_guardrails"`
 }
 
 // recommendation is Alinia's suggested action. Output (the redacted text) is
@@ -104,12 +120,110 @@ type recommendation struct {
 	Action string `json:"action"`
 }
 
+// Bounds on what one answer contributes to the record, so an endpoint that
+// answers with thousands of categories or long warnings cannot inflate the span.
+const (
+	maxRecordedCategories = 32
+	maxRecordedScores     = 128
+	maxRecordedNameBytes  = 128
+	maxRecordedWarnings   = 10
+	maxWarningBytes       = 256
+)
+
+// verdict is what the plugin keeps of one answer: the decoded answer is
+// reduced to it as soon as it arrives, so an evaluation of many chunks holds
+// only these.
+type verdict struct {
+	id         string
+	flagged    bool
+	action     string
+	categories []string
+	scores     map[string]float64
+	warnings   []string
+}
+
+func verdictOf(resp *moderationResponse) *verdict {
+	v := &verdict{
+		id:      cut(resp.ID, maxRecordedNameBytes),
+		flagged: resp.Result.Flagged,
+		action:  cut(resp.Recommendation.Action, maxRecordedNameBytes),
+	}
+	for _, c := range resp.Result.FlaggedCategories {
+		if len(v.categories) == maxRecordedCategories {
+			break
+		}
+		v.categories = append(v.categories, cut(c, maxRecordedNameBytes))
+	}
+	if len(resp.Result.CategoryDetails) > 0 {
+		var details map[string]any
+		if json.Unmarshal(resp.Result.CategoryDetails, &details) == nil {
+			v.scores = flattenScores(details, maxRecordedScores, maxRecordedNameBytes)
+		}
+	}
+	for _, raw := range resp.Warnings {
+		if len(v.warnings) == maxRecordedWarnings {
+			break
+		}
+		var w string
+		if json.Unmarshal(raw, &w) == nil && w != "" {
+			v.warnings = append(v.warnings, cut(w, maxWarningBytes))
+		}
+	}
+	return v
+}
+
+// unscoredGuardrails names the custom guardrails Alinia could not score.
+func unscoredGuardrails(details json.RawMessage) []string {
+	if len(details) == 0 {
+		return nil
+	}
+	var rows customGuardrailRows
+	if json.Unmarshal(details, &rows) != nil {
+		return nil
+	}
+	var names []string
+	for _, r := range rows.CustomGuardrails {
+		if r.Error != nil && strings.TrimSpace(*r.Error) != "" {
+			names = append(names, cut(r.MetricName, maxRecordedNameBytes))
+		}
+	}
+	return names
+}
+
+// cut keeps at most n bytes of s, never splitting a character.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// unscoredError is an answer that flagged nothing while some custom guardrail
+// could not be scored: nothing ran for it, so the answer is not a verdict on
+// the content. It names the guardrails, which are the configuration's, never
+// the content.
+type unscoredError struct {
+	guardrails []string
+}
+
+func (e *unscoredError) Error() string {
+	return fmt.Sprintf("%s: custom guardrails not scored: %s", PluginName, strings.Join(e.guardrails, ", "))
+}
+
+var errVerdictMissing = errors.New(PluginName + ": response carried no result")
+
 // statusError is a non-2xx answer from Alinia. It carries only the status: the
 // body can echo the text that was evaluated, and an error string ends up in
 // logs.
 type statusError struct {
 	status     int
 	retryAfter time.Duration
+	// withoutQuestion is set when the call carried the answer alone, because
+	// the request had no user text to send as its context.
+	withoutQuestion bool
 }
 
 func (e *statusError) Error() string {
@@ -119,7 +233,10 @@ func (e *statusError) Error() string {
 // RetryAfter is the wait the answer asked for, zero when it asked for none.
 func (e *statusError) RetryAfter() time.Duration { return e.retryAfter }
 
-func (c *client) Moderate(ctx context.Context, endpoint, apiKey string, body moderationRequest) (*moderationResponse, error) {
+// Moderate sends one call and reduces the answer to its verdict. An answer
+// with no result, or one that flagged nothing while a custom guardrail could
+// not be scored, is an error: neither is a verdict on the content.
+func (c *client) Moderate(ctx context.Context, endpoint, apiKey string, body moderationRequest) (*verdict, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("%s: marshal request: %w", PluginName, err)
@@ -142,8 +259,9 @@ func (c *client) Moderate(ctx context.Context, endpoint, apiKey string, body mod
 	}
 	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
 		return nil, &statusError{
-			status:     res.StatusCode,
-			retryAfter: pluginutil.ParseRetryAfter(res.Header.Get("Retry-After"), time.Now()),
+			status:          res.StatusCode,
+			retryAfter:      pluginutil.ParseRetryAfter(res.Header.Get("Retry-After"), time.Now()),
+			withoutQuestion: !carriesQuestion(body.Messages),
 		}
 	}
 	if len(raw) > maxResponseBytes {
@@ -153,17 +271,37 @@ func (c *client) Moderate(ctx context.Context, endpoint, apiKey string, body mod
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("%s: decode response: %w", PluginName, err)
 	}
-	return &out, nil
+	if out.Result == nil {
+		return nil, errVerdictMissing
+	}
+	v := verdictOf(&out)
+	if !v.flagged {
+		if names := unscoredGuardrails(out.Result.CategoryDetails); len(names) > 0 {
+			return nil, &unscoredError{guardrails: names}
+		}
+	}
+	return v, nil
 }
 
-// retryable reports whether Alinia said to try again: a usage limit (429) or a
-// model server timeout (503).
-func retryable(err error) bool {
+// carriesQuestion reports whether a call sends a user message: always on a
+// request stage, and on a response stage when the request had user text.
+func carriesQuestion(messages []message) bool {
+	for _, m := range messages {
+		if m.Role == roleUser {
+			return true
+		}
+	}
+	return false
+}
+
+// retryable returns the answer when Alinia said to try again: a usage limit
+// (429) or a model server timeout (503).
+func retryable(err error) (*statusError, bool) {
 	var se *statusError
 	if !errors.As(err, &se) {
-		return false
+		return nil, false
 	}
-	return se.status == http.StatusTooManyRequests || se.status == http.StatusServiceUnavailable
+	return se, se.status == http.StatusTooManyRequests || se.status == http.StatusServiceUnavailable
 }
 
 // moderateWithRetry calls Alinia and, when a call of the first round of a
@@ -173,13 +311,15 @@ func retryable(err error) bool {
 // in pluginutil.RetryFirstRoundThrottle: it waited behind the request's own
 // chunks, and its throttle is read as that. A wait ctx cannot afford is not
 // taken and the first answer is returned as it is.
-func (c *client) moderateWithRetry(ctx context.Context, endpoint, apiKey string, body moderationRequest) (*moderationResponse, error) {
+func (c *client) moderateWithRetry(ctx context.Context, endpoint, apiKey string, body moderationRequest) (*verdict, error) {
 	resp, err := c.Moderate(ctx, endpoint, apiKey, body)
-	if err == nil || !retryable(err) || !textchunk.FirstRound(ctx) {
+	if err == nil || !textchunk.FirstRound(ctx) {
 		return resp, err
 	}
-	var se *statusError
-	_ = errors.As(err, &se)
+	se, again := retryable(err)
+	if !again {
+		return resp, err
+	}
 	wait := textchunk.RetryWait(ctx, se.retryAfter)
 	if !textchunk.Pause(ctx, wait) {
 		return resp, err
@@ -190,33 +330,52 @@ func (c *client) moderateWithRetry(ctx context.Context, endpoint, apiKey string,
 // failureOf maps what Alinia answered to the shared failure vocabulary.
 //
 //   - 400 (the conversation cannot satisfy the detection configuration),
-//     401 (key), 403 (moderations not enabled) and 404 (configuration unknown
-//     to the key's organization) are the policy's configuration:
+//     401 (key), 403 (moderations not enabled), 404 (configuration unknown to
+//     the key's organization) and a redirect (the endpoint is not the API's,
+//     and the key never follows one) are the policy's configuration:
 //     config_invalid, availability, so failure_mode decides what they cost.
-//     The plugin shapes every conversation it sends (a user message, or a user
-//     question and an assistant answer), so no request content can change them.
+//     The plugin shapes the conversation it sends: a user message, or a user
+//     question and an assistant answer. The one shape a request decides is an
+//     answer sent alone, when the request had no user text, so a 400 on that
+//     call is the input's: refused in a mode that blocks, so stripping the
+//     question cannot make a configuration that needs it fail open.
 //   - 413 (the text does not fit the model) and 422 (a message over the limit,
 //     too many messages, an empty list) are the content's: input, refused in a
 //     mode that blocks whatever failure_mode says, so padding cannot skip the
 //     guardrail.
 //   - 429 is a throttle and 503 a model timeout, both availability (retried
 //     once before they get here).
-//   - 502 and every other status, a network error, a timeout and an
-//     undecodable answer are availability.
+//   - an answer with no result is verdict_incomplete, availability. One that
+//     flagged nothing while a custom guardrail could not be scored is
+//     verdict_incomplete with filter_not_executed, which the shared vocabulary
+//     reads as the content's (a scope can need a turn the request left out):
+//     refused in a mode that blocks.
+//   - 502 and every other status, a network error, a timeout, an answer above
+//     maxResponseBytes and an undecodable answer are availability.
 func failureOf(err error) (appplugins.FailureReason, string) {
 	var se *statusError
 	if errors.As(err, &se) {
-		switch se.status {
-		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-			return appplugins.FailureConfigInvalid, appplugins.DetailProviderConfigRejected
-		case http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		switch st := se.status; {
+		case st == http.StatusBadRequest && se.withoutQuestion,
+			st == http.StatusRequestEntityTooLarge, st == http.StatusUnprocessableEntity:
 			return appplugins.FailureInputTooLarge, appplugins.DetailProviderRejectedInput
-		case http.StatusTooManyRequests:
+		case st >= http.StatusMultipleChoices && st < http.StatusBadRequest,
+			st == http.StatusBadRequest, st == http.StatusUnauthorized,
+			st == http.StatusForbidden, st == http.StatusNotFound:
+			return appplugins.FailureConfigInvalid, appplugins.DetailProviderConfigRejected
+		case st == http.StatusTooManyRequests:
 			return appplugins.FailureTransport, appplugins.DetailThrottled
-		case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		case st == http.StatusServiceUnavailable, st == http.StatusGatewayTimeout:
 			return appplugins.FailureTransport, appplugins.DetailTimeout
 		}
 		return appplugins.FailureTransport, ""
+	}
+	if errors.Is(err, errVerdictMissing) {
+		return appplugins.FailureVerdictIncomplete, ""
+	}
+	var unscored *unscoredError
+	if errors.As(err, &unscored) {
+		return appplugins.FailureVerdictIncomplete, appplugins.DetailFilterNotExecuted
 	}
 	var tooLarge *pluginutil.AnswerTooLargeError
 	if errors.As(err, &tooLarge) {

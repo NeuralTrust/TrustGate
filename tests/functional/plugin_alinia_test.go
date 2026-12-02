@@ -17,6 +17,12 @@ import (
 
 const aliniaKey = "alinia-test-key" // #nosec G101 -- fixture, not a credential
 
+// Alinia identifies a detection configuration by UUID.
+const (
+	aliniaRequestConfig  = "3f2b8c1e-5d4a-4e6b-9c7d-1a2b3c4d5e6f"
+	aliniaResponseConfig = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+)
+
 // aliniaCall is what the stub was sent: the configuration and the messages.
 type aliniaCall struct {
 	ConfigID string
@@ -89,8 +95,8 @@ func aliniaPolicy(endpoint, mode string) map[string]any {
 	entry := policyPlugin("alinia", map[string]any{
 		"api_key":                      aliniaKey,
 		"endpoint":                     endpoint,
-		"detection_config_id":          "cfg-request",
-		"response_detection_config_id": "cfg-response",
+		"detection_config_id":          aliniaRequestConfig,
+		"response_detection_config_id": aliniaResponseConfig,
 	})
 	entry["stages"] = []string{"pre_request", "pre_response"}
 	entry["mode"] = mode
@@ -133,7 +139,7 @@ func TestPluginE2E_Alinia_EnforceEachStageWithItsOwnConfiguration(t *testing.T) 
 
 		calls := alinia.Calls()
 		require.Len(t, calls, 1)
-		assert.Equal(t, "cfg-request", calls[0].ConfigID)
+		assert.Equal(t, aliniaRequestConfig, calls[0].ConfigID)
 		assert.Len(t, calls[0].Messages, 1, "the request stage sends the user message alone")
 	})
 
@@ -149,8 +155,8 @@ func TestPluginE2E_Alinia_EnforceEachStageWithItsOwnConfiguration(t *testing.T) 
 
 		calls := alinia.Calls()
 		require.Len(t, calls, 2)
-		assert.Equal(t, "cfg-request", calls[0].ConfigID)
-		assert.Equal(t, "cfg-response", calls[1].ConfigID)
+		assert.Equal(t, aliniaRequestConfig, calls[0].ConfigID)
+		assert.Equal(t, aliniaResponseConfig, calls[1].ConfigID)
 		require.Len(t, calls[1].Messages, 2)
 		assert.Equal(t, "user", calls[1].Messages[0]["role"])
 		assert.Equal(t, "assistant", calls[1].Messages[1]["role"])
@@ -198,6 +204,6 @@ func TestPluginE2E_Alinia_KeyIsMaskedOnRead(t *testing.T) {
 	key, _ := settings["api_key"].(string)
 	assert.True(t, strings.HasPrefix(key, "***"), "api_key must be masked, got %q", key)
 	assert.NotEqual(t, aliniaKey, key)
-	assert.Equal(t, "cfg-request", settings["detection_config_id"])
-	assert.Equal(t, "cfg-response", settings["response_detection_config_id"])
+	assert.Equal(t, aliniaRequestConfig, settings["detection_config_id"])
+	assert.Equal(t, aliniaResponseConfig, settings["response_detection_config_id"])
 }

@@ -17,6 +17,7 @@ package alinia
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,6 +32,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/pluginutil/textchunk"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
@@ -43,13 +45,21 @@ func init() { providers.SetAllowPrivateNetworks(true) }
 
 const testAPIKey = "test-key" // #nosec G101 -- fixture, not a credential
 
+// Alinia identifies a detection configuration by UUID.
+const (
+	testConfigID         = "3f2b8c1e-5d4a-4e6b-9c7d-1a2b3c4d5e6f"
+	testResponseConfigID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+)
+
 // fakeAlinia answers each call with the next status of statuses (200 once they
-// run out) and records what it was sent.
+// run out), or with statusFor's status for the evaluated message when it gives
+// one, and records what it was sent.
 type fakeAlinia struct {
-	mu       sync.Mutex
-	statuses []int
-	headers  map[string]string
-	response string
+	mu        sync.Mutex
+	statuses  []int
+	statusFor func(evaluated string) (int, bool)
+	headers   map[string]string
+	response  string
 	// errorBody is the envelope a non-200 answer carries; empty is one that
 	// echoes the text, which the plugin must never log.
 	errorBody string
@@ -61,7 +71,7 @@ const cleanResponse = `{"id":"mod-clean","result":{"flagged":false,"flagged_cate
 
 // The fixtures use the shape Alinia answers with: result.categories nested per
 // detector, recommendation.output carrying the evaluated text.
-const flaggedResponse = `{"id":"mod-flag","result":{"flagged":true,"flagged_categories":["compliance"],"categories":{"compliance":{"investment_advice":true,"tax_advice":false}},"category_details":{"compliance":{"investment_advice":0.93,"tax_advice":0.1}}},"recommendation":{"action":"log","output":"SENSITIVE-OUTPUT"},"warnings":[{"code":"guardrail_skipped"}]}`
+const flaggedResponse = `{"id":"mod-flag","result":{"flagged":true,"flagged_categories":["compliance"],"categories":{"compliance":{"investment_advice":true,"tax_advice":false}},"category_details":{"compliance":{"investment_advice":0.93,"tax_advice":0.1}}},"recommendation":{"action":"log","output":"SENSITIVE-OUTPUT"},"warnings":["the conversation does not provide a guardrail's ideal input"]}`
 
 func (f *fakeAlinia) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +82,13 @@ func (f *fakeAlinia) handler() http.HandlerFunc {
 		f.calls = append(f.calls, body)
 		f.auth = append(f.auth, r.Header.Get("Authorization"))
 		status := http.StatusOK
-		if len(f.statuses) > 0 {
+		evaluated := ""
+		if n := len(body.Messages); n > 0 {
+			evaluated = body.Messages[n-1].Content
+		}
+		if st, ok := statusOf(f.statusFor, evaluated); ok {
+			status = st
+		} else if len(f.statuses) > 0 {
 			status, f.statuses = f.statuses[0], f.statuses[1:]
 		}
 		for k, v := range f.headers {
@@ -96,6 +112,13 @@ func (f *fakeAlinia) handler() http.HandlerFunc {
 	}
 }
 
+func statusOf(statusFor func(string) (int, bool), evaluated string) (int, bool) {
+	if statusFor == nil {
+		return 0, false
+	}
+	return statusFor(evaluated)
+}
+
 func (f *fakeAlinia) sent() []moderationRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -113,7 +136,7 @@ func settings(endpoint string, extra ...string) map[string]any {
 	s := map[string]any{
 		"api_key":             testAPIKey,
 		"endpoint":            endpoint,
-		"detection_config_id": "cfg-test",
+		"detection_config_id": testConfigID,
 	}
 	for i := 0; i+1 < len(extra); i += 2 {
 		s[extra[i]] = extra[i+1]
@@ -192,7 +215,7 @@ func TestRequestStageSendsOnlyTheLastUserMessageWithMetadata(t *testing.T) {
 	calls := f.sent()
 	require.Len(t, calls, 1)
 	assert.Equal(t, []message{{Role: "user", Content: "latest question"}}, calls[0].Messages)
-	assert.Equal(t, "cfg-test", calls[0].DetectionConfigID)
+	assert.Equal(t, testConfigID, calls[0].DetectionConfigID)
 	require.NotNil(t, calls[0].Metadata)
 	assert.Equal(t, requestMetadata{Application: "support-bot", Stage: "request", ConversationID: "conv-42"}, *calls[0].Metadata)
 	assert.Equal(t, "Bearer "+testAPIKey, f.auth[0])
@@ -674,7 +697,7 @@ func TestEachStageUsesItsOwnDetectionConfig(t *testing.T) {
 	t.Parallel()
 	f := &fakeAlinia{}
 	srv := newServer(t, f)
-	set := settings(srv.URL, "response_detection_config_id", "cfg-response")
+	set := settings(srv.URL, "response_detection_config_id", testResponseConfigID)
 	resp := &infracontext.ResponseContext{StatusCode: http.StatusOK, Body: chatResponse("the answer")}
 
 	req := newRun(policy.StagePreRequest, policy.ModeEnforce, set, requestContext(chatRequest), nil)
@@ -686,10 +709,10 @@ func TestEachStageUsesItsOwnDetectionConfig(t *testing.T) {
 
 	calls := f.sent()
 	require.Len(t, calls, 2)
-	assert.Equal(t, "cfg-test", calls[0].DetectionConfigID, "the request uses detection_config_id")
-	assert.Equal(t, "cfg-response", calls[1].DetectionConfigID, "the response uses its own configuration")
-	assert.Equal(t, "cfg-test", req.data(t).DetectionConfigID)
-	assert.Equal(t, "cfg-response", res.data(t).DetectionConfigID, "the trace names the configuration that decided")
+	assert.Equal(t, testConfigID, calls[0].DetectionConfigID, "the request uses detection_config_id")
+	assert.Equal(t, testResponseConfigID, calls[1].DetectionConfigID, "the response uses its own configuration")
+	assert.Equal(t, testConfigID, req.data(t).DetectionConfigID)
+	assert.Equal(t, testResponseConfigID, res.data(t).DetectionConfigID, "the trace names the configuration that decided")
 }
 
 func TestTheResponseFallsBackToTheDetectionConfig(t *testing.T) {
@@ -700,7 +723,7 @@ func TestTheResponseFallsBackToTheDetectionConfig(t *testing.T) {
 	r := newRun(policy.StagePreResponse, policy.ModeEnforce, settings(srv.URL), requestContext(chatRequest), resp)
 	_, err := newPlugin().Execute(context.Background(), r.in)
 	require.NoError(t, err)
-	assert.Equal(t, "cfg-test", f.sent()[0].DetectionConfigID)
+	assert.Equal(t, testConfigID, f.sent()[0].DetectionConfigID)
 }
 
 // Alinia may add detectors and fields; the plugin reads only what decides and
@@ -763,16 +786,24 @@ func TestOnlyTheNewestUserMessageIsEvaluated(t *testing.T) {
 // one call per chunk, and the throttle is read as the request's own size.
 func TestALaterChunkThrottleIsNotRetried(t *testing.T) {
 	t.Parallel()
-	statuses := make([]int, 0, 9)
-	for i := 0; i < 1+evalParallel; i++ {
-		statuses = append(statuses, http.StatusOK)
+	var b strings.Builder
+	for i := 0; i < 10000; i++ {
+		fmt.Fprintf(&b, "w%05d ", i) // 70,000 characters, 9 distinct chunks
 	}
-	for i := 0; i < 4; i++ {
-		statuses = append(statuses, http.StatusTooManyRequests)
+	long := b.String()
+	// Chunks run in parallel, so the throttle is keyed to the chunk, not to the
+	// order calls arrive in: every chunk after the first round is throttled.
+	later := map[string]bool{}
+	for _, c := range textchunk.Split(long, chunkSpec)[1+evalParallel:] {
+		later[c.Text] = true
 	}
-	f := &fakeAlinia{statuses: statuses}
+	f := &fakeAlinia{statusFor: func(evaluated string) (int, bool) {
+		if later[evaluated] {
+			return http.StatusTooManyRequests, true
+		}
+		return http.StatusOK, true
+	}}
 	srv := newServer(t, f)
-	long := strings.Repeat("word ", 14000) // 70,000 characters, 9 chunks
 	resp := &infracontext.ResponseContext{StatusCode: http.StatusOK, Body: chatResponse(long)}
 	r := newRun(policy.StagePreResponse, policy.ModeObserve, settings(srv.URL), requestContext(chatRequest), resp)
 

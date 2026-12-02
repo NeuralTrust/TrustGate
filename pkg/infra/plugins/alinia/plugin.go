@@ -22,14 +22,18 @@
 // configuration, or the response with response_detection_config_id when it is
 // set, so one policy applies different criteria to the request and the answer.
 //
-//   - pre_request sends only the last user message.
-//   - pre_response sends the last user message as context and the assistant
-//     answer as the evaluated message, in one call.
+//   - pre_request sends only the newest user message.
+//   - pre_response sends the end of the last user message as context and the
+//     assistant answer as the evaluated message, one call per chunk of the
+//     answer when it is longer than one message.
 //   - a streamed response is inspected block by block through the stream guard
 //     (stream_segment.go): no text reaches the client before a verdict covers it.
 //
-// result.flagged is the verdict. In a mode that blocks a flagged evaluation is
-// refused with a 403; in observe it passes and is recorded.
+// result.flagged is the verdict, unless it is false while a custom guardrail
+// could not be scored: that answer is incomplete and is refused in a mode that
+// blocks, as any filter that did not run.
+// In a mode that blocks a flagged evaluation is refused with a 403; in observe
+// it passes and is recorded.
 package alinia
 
 import (
@@ -50,6 +54,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/pluginutil"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/pluginutil/textchunk"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
+	"github.com/google/uuid"
 )
 
 const PluginName = "alinia"
@@ -153,6 +158,9 @@ func (p *Plugin) ValidateSettingsWrite(settings, previous map[string]any) error 
 	if err != nil {
 		return err
 	}
+	if err := validateConfigIDs(cfg); err != nil {
+		return err
+	}
 	if endpointChanged(cfg.Endpoint, previous) {
 		parsed, err := url.Parse(cfg.Endpoint)
 		if err != nil || (parsed.Scheme != "https" && !isLoopbackHost(parsed.Hostname())) {
@@ -160,6 +168,27 @@ func (p *Plugin) ValidateSettingsWrite(settings, previous map[string]any) error 
 		}
 	}
 	return pluginutil.ValidateStreamingWrite(PluginName, settings, previous)
+}
+
+// validateConfigIDs refuses a configuration id that is not a UUID, the only
+// form Alinia accepts: any other value is refused by Alinia on every call, as
+// a validation error the plugin cannot tell apart from content it refused. It
+// runs on write only, so a stored policy keeps loading.
+func validateConfigIDs(cfg Settings) error {
+	ids := map[string]string{
+		"detection_config_id":          cfg.DetectionConfigID,
+		"response_detection_config_id": cfg.ResponseDetectionConfigID,
+	}
+	for _, key := range []string{"detection_config_id", "response_detection_config_id"} {
+		id := ids[key]
+		if id == "" {
+			continue
+		}
+		if _, err := uuid.Parse(id); err != nil {
+			return fmt.Errorf("%s: %s must be the UUID of a detection configuration saved in Alinia", PluginName, key)
+		}
+	}
+	return nil
 }
 
 func isLoopbackHost(host string) bool {
@@ -290,6 +319,7 @@ func (p *Plugin) executePreResponse(ctx context.Context, in appplugins.ExecInput
 		return passThrough(), nil
 	}
 	if cresp == nil || strings.TrimSpace(cresp.Content) == "" {
+		pluginutil.RecordSkipped(in.Event, string(in.Stage), pluginutil.SkipReasonNoInspectableInput)
 		return passThrough(), nil
 	}
 	return p.evaluate(ctx, in, cfg, p.questionOf(in, format), cresp.Content)
@@ -310,11 +340,11 @@ func (p *Plugin) questionOf(in appplugins.ExecInput, format adapter.Format) stri
 }
 
 type chunkEval struct {
-	resp *moderationResponse
+	v *verdict
 }
 
 func (e chunkEval) flagged() bool {
-	return e.resp != nil && e.resp.Result != nil && e.resp.Result.Flagged
+	return e.v != nil && e.v.flagged
 }
 
 // evaluate sends text (split into chunks of one message each when it is longer)
@@ -346,7 +376,7 @@ func (p *Plugin) evaluate(ctx context.Context, in appplugins.ExecInput, cfg Sett
 		SlowCall:  slow,
 		StopOn:    func(i int) bool { return appplugins.Blocks(in.Mode) && evals[i].flagged() },
 	}, func(ctx context.Context, i int, c textchunk.Chunk) (struct{}, error) {
-		resp, err := p.client.moderateWithRetry(ctx, cfg.Endpoint, cfg.APIKey, moderationRequest{
+		v, err := p.client.moderateWithRetry(ctx, cfg.Endpoint, cfg.APIKey, moderationRequest{
 			Messages:          conversation(in.Stage, question, c.Text),
 			DetectionConfigID: cfg.configFor(in.Stage),
 			Metadata:          metadata,
@@ -354,10 +384,7 @@ func (p *Plugin) evaluate(ctx context.Context, in appplugins.ExecInput, cfg Sett
 		if err != nil {
 			return struct{}{}, err
 		}
-		if resp.Result == nil {
-			return struct{}{}, errVerdictMissing
-		}
-		evals[i].resp = resp
+		evals[i].v = v
 		return struct{}{}, nil
 	})
 	latency := time.Since(start).Milliseconds()
@@ -365,9 +392,6 @@ func (p *Plugin) evaluate(ctx context.Context, in appplugins.ExecInput, cfg Sett
 
 	chunkState := func(i int, _ struct{}, err error) appplugins.ChunkState {
 		if err != nil {
-			if errors.Is(err, errVerdictMissing) {
-				return appplugins.ChunkState{Failure: &appplugins.ChunkFailure{Reason: appplugins.FailureVerdictIncomplete}}
-			}
 			reason, detail := failureOf(err)
 			return appplugins.ChunkState{Failure: &appplugins.ChunkFailure{Reason: reason, Detail: detail}}
 		}
@@ -407,8 +431,6 @@ func (p *Plugin) evaluate(ctx context.Context, in appplugins.ExecInput, cfg Sett
 	return passThrough(), nil
 }
 
-var errVerdictMissing = errors.New(PluginName + ": response carried no result")
-
 // mergeEvals folds every answered chunk into one record: flagged when any chunk
 // is, the categories of every chunk, the highest score of each guardrail, and
 // the deciding moderation's id and recommended action.
@@ -416,38 +438,40 @@ func mergeEvals(evals []chunkEval, outs []textchunk.Outcome[struct{}]) *Data {
 	data := &Data{}
 	categories := map[string]struct{}{}
 	scores := map[string]float64{}
-	var decider *moderationResponse
+	var decider *verdict
 	for i, ev := range evals {
-		if !outs[i].Started || outs[i].Err != nil || ev.resp == nil {
+		if !outs[i].Started || outs[i].Err != nil || ev.v == nil {
 			continue
 		}
-		resp := ev.resp
-		if resp.ID != "" {
-			data.ModerationIDs = append(data.ModerationIDs, resp.ID)
+		v := ev.v
+		if v.id != "" {
+			data.ModerationIDs = append(data.ModerationIDs, v.id)
 		}
-		if decider == nil || (ev.flagged() && !decider.Result.Flagged) {
-			decider = resp
+		if decider == nil || (v.flagged && !decider.flagged) {
+			decider = v
 		}
-		if ev.flagged() {
+		if v.flagged {
 			data.Flagged = true
 		}
-		for _, c := range resp.Result.FlaggedCategories {
-			categories[c] = struct{}{}
-		}
-		for k, v := range flattenScores(resp.Result.CategoryDetails) {
-			if cur, ok := scores[k]; !ok || v > cur {
-				scores[k] = v
+		for _, c := range v.categories {
+			if _, ok := categories[c]; ok || len(categories) < maxRecordedCategories {
+				categories[c] = struct{}{}
 			}
 		}
-		for _, w := range resp.Warnings {
+		for k, score := range v.scores {
+			if cur, ok := scores[k]; (ok && score > cur) || (!ok && len(scores) < maxRecordedScores) {
+				scores[k] = score
+			}
+		}
+		for _, w := range v.warnings {
 			if len(data.Warnings) < maxRecordedWarnings {
 				data.Warnings = append(data.Warnings, w)
 			}
 		}
 	}
 	if decider != nil {
-		data.ModerationID = decider.ID
-		data.RecommendedAction = decider.Recommendation.Action
+		data.ModerationID = decider.id
+		data.RecommendedAction = decider.action
 	}
 	if len(data.ModerationIDs) < 2 {
 		data.ModerationIDs = nil

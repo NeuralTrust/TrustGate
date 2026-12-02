@@ -1213,14 +1213,14 @@ var pluginCatalogMeta = map[string]catalogMeta{
 					Key:         "detection_config_id",
 					Label:       "Detection Configuration ID",
 					Type:        FieldTypeString,
-					Description: "Id of the detection configuration saved in Alinia that defines which guardrails run and their thresholds. Used on every stage the policy runs on, unless a response detection configuration is set.",
+					Description: "UUID of the detection configuration saved in Alinia that defines which guardrails run and their thresholds. Used on every stage the policy runs on, unless a response detection configuration is set.",
 					Required:    true,
 				},
 				{
 					Key:         "response_detection_config_id",
 					Label:       "Response Detection Configuration ID",
 					Type:        FieldTypeString,
-					Description: "Optional; id of the detection configuration saved in Alinia used on the response stage instead of the one above, to apply different criteria to the answer.",
+					Description: "Optional; UUID of the detection configuration saved in Alinia used on the response stage instead of the one above, to apply different criteria to the answer.",
 				},
 				{
 					Key:         "failure_mode",

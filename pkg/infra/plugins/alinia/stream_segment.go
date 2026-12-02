@@ -108,28 +108,24 @@ func (p *Plugin) InspectSegment(
 
 	callCtx, cancel := context.WithTimeout(ctx, streamingDefaults.GuardTimeout)
 	defer cancel()
-	resp, err := p.client.Moderate(callCtx, cfg.Endpoint, cfg.APIKey, moderationRequest{
+	v, err := p.client.Moderate(callCtx, cfg.Endpoint, cfg.APIKey, moderationRequest{
 		Messages:          conversation(policy.StagePreResponse, p.streamQuestion(in, seg.StreamID), text),
 		DetectionConfigID: cfg.configFor(policy.StagePreResponse),
 		Metadata:          metadataOf(ctx, policy.StagePreResponse, in.Request),
 	})
 	if err != nil {
 		reason, detail := failureOf(err)
-		return appplugins.ExternalStreamOutcomeUnder(PluginName, in.Mode, reason, detail, nil, cfg.failsClosed(),
+		return appplugins.ExternalStreamOutcomeUnder(PluginName, in.Mode, reason, detail, nil, failClosed,
 			fmt.Errorf("evaluating stream block %d: %w", seg.Seq, err))
 	}
-	if resp.Result == nil {
-		return appplugins.ExternalStreamOutcomeUnder(PluginName, in.Mode, appplugins.FailureVerdictIncomplete, "", nil,
-			cfg.failsClosed(), fmt.Errorf("stream block %d: %w", seg.Seq, errVerdictMissing))
-	}
-	if !resp.Result.Flagged {
+	if !v.flagged {
 		return &appplugins.SegmentVerdict{}, nil
 	}
 	return &appplugins.SegmentVerdict{
 		Block:        true,
 		Type:         typeContentFlagged,
 		Message:      blockMessage(cfg.Message),
-		Fingerprints: flaggedFingerprints(in.Mode, resp.Result.FlaggedCategories),
+		Fingerprints: flaggedFingerprints(in.Mode, v.categories),
 	}, nil
 }
 
@@ -146,7 +142,7 @@ func (p *Plugin) streamQuestion(in appplugins.ExecInput, streamID string) string
 	var question string
 	if p.registry != nil && in.Request != nil && in.Request.Provider != "" {
 		if format, err := adapter.ResolveAgentFormat(in.Request.Provider, in.Request.SourceFormat, nil); err == nil {
-			question = strings.Clone(tailWithin(p.questionOf(in, format), maxQuestionChars))
+			question = strings.Clone(questionContext(p.questionOf(in, format)))
 		}
 	}
 	if streamID != "" {

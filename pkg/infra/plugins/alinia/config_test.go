@@ -15,6 +15,7 @@
 package alinia
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -65,25 +66,45 @@ func TestParseConfigRejects(t *testing.T) {
 func TestValidateSettingsWriteRequiresHTTPSForANewEndpoint(t *testing.T) {
 	t.Parallel()
 	p := newPlugin()
-	plain := map[string]any{"api_key": "k", "detection_config_id": "c", "endpoint": "http://example.com/v1/chat/moderations"}
+	plain := map[string]any{"api_key": "k", "detection_config_id": testConfigID, "endpoint": "http://example.com/v1/chat/moderations"}
 	require.Error(t, p.ValidateSettingsWrite(plain, nil))
 
-	secure := map[string]any{"api_key": "k", "detection_config_id": "c", "endpoint": "https://example.com/v1/chat/moderations"}
+	secure := map[string]any{"api_key": "k", "detection_config_id": testConfigID, "endpoint": "https://example.com/v1/chat/moderations"}
 	require.NoError(t, p.ValidateSettingsWrite(secure, nil))
-	require.NoError(t, p.ValidateSettingsWrite(map[string]any{"api_key": "k", "detection_config_id": "c"}, nil),
+	require.NoError(t, p.ValidateSettingsWrite(map[string]any{"api_key": "k", "detection_config_id": testConfigID}, nil),
 		"the default endpoint is https")
 
 	for _, host := range []string{"127.0.0.1:8080", "localhost", "[::1]:9000"} {
-		local := map[string]any{"api_key": "k", "detection_config_id": "c", "endpoint": "http://" + host + "/v1/chat/moderations"}
+		local := map[string]any{"api_key": "k", "detection_config_id": testConfigID, "endpoint": "http://" + host + "/v1/chat/moderations"}
 		require.NoError(t, p.ValidateSettingsWrite(local, nil), "a loopback endpoint never leaves the machine: %s", host)
 	}
 	for _, host := range []string{"10.0.0.5", "localhost.example.com", "127.0.0.1.example.com"} {
-		remote := map[string]any{"api_key": "k", "detection_config_id": "c", "endpoint": "http://" + host + "/x"}
+		remote := map[string]any{"api_key": "k", "detection_config_id": testConfigID, "endpoint": "http://" + host + "/x"}
 		require.Error(t, p.ValidateSettingsWrite(remote, nil), host)
 	}
 
-	edited := map[string]any{"api_key": "k", "detection_config_id": "other", "endpoint": "http://example.com/v1/chat/moderations"}
+	edited := map[string]any{"api_key": "k", "detection_config_id": testResponseConfigID, "endpoint": "http://example.com/v1/chat/moderations"}
 	require.NoError(t, p.ValidateSettingsWrite(edited, plain), "a stored http endpoint stays editable")
+}
+
+// Alinia accepts only a UUID: a configuration's name, saved by mistake, would
+// be refused on every call as a validation error the plugin reads as content.
+func TestValidateSettingsWriteRequiresUUIDConfigIDs(t *testing.T) {
+	t.Parallel()
+	p := newPlugin()
+	require.NoError(t, p.ValidateSettingsWrite(map[string]any{
+		"api_key": "k", "detection_config_id": testConfigID, "response_detection_config_id": testResponseConfigID,
+	}, nil))
+	err := p.ValidateSettingsWrite(map[string]any{"api_key": "k", "detection_config_id": "prod-safety"}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "detection_config_id must be the UUID")
+	err = p.ValidateSettingsWrite(map[string]any{
+		"api_key": "k", "detection_config_id": testConfigID, "response_detection_config_id": "answers",
+	}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "response_detection_config_id must be the UUID")
+	_, err = parseConfig(map[string]any{"api_key": "k", "detection_config_id": "prod-safety"})
+	require.NoError(t, err, "a stored policy keeps loading")
 }
 
 func TestCredentialDeclarations(t *testing.T) {
@@ -122,14 +143,14 @@ func TestFlattenScores(t *testing.T) {
 		"sensitive_information": map[string]any{"financial_and_account": map[string]any{"cvv": 0.4, "pin": true}},
 		"security":              true,
 		"ignored":               "text",
-	})
+	}, maxRecordedScores, maxRecordedNameBytes)
 	assert.Equal(t, map[string]float64{
 		"compliance.investment_advice":                    0.93,
 		"sensitive_information.financial_and_account.cvv": 0.4,
 		"sensitive_information.financial_and_account.pin": 1,
 		"security": 1,
 	}, got)
-	assert.Nil(t, flattenScores(nil))
+	assert.Nil(t, flattenScores(nil, maxRecordedScores, maxRecordedNameBytes))
 }
 
 // category_details can carry the matched text: raw spans for sensitive
@@ -146,8 +167,23 @@ func TestFlattenScoresDropsSpansAndText(t *testing.T) {
 		},
 		"custom":            map[string]any{"deny_list": []any{"forbidden phrase"}},
 		"custom_guardrails": []any{map[string]any{"name": "g", "score": 0.5, "justification": "quoted input"}},
-	})
+	}, maxRecordedScores, maxRecordedNameBytes)
 	assert.Equal(t, map[string]float64{"sensitive_information.contact_and_location.email": 0.97}, got)
+}
+
+// An answer with thousands of scores or very long paths records a bounded number.
+func TestFlattenScoresIsBounded(t *testing.T) {
+	t.Parallel()
+	details := map[string]any{}
+	for i := 0; i < 1000; i++ {
+		details[fmt.Sprintf("category_%d", i)] = 0.5
+	}
+	details[strings.Repeat("k", 500)] = 0.9
+	got := flattenScores(details, maxRecordedScores, maxRecordedNameBytes)
+	assert.Len(t, got, maxRecordedScores)
+	for k := range got {
+		assert.LessOrEqual(t, len(k), maxRecordedNameBytes)
+	}
 }
 
 // category_details scores every evaluated guardrail, flagged or not: only a
