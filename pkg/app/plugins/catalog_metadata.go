@@ -1189,6 +1189,56 @@ var pluginCatalogMeta = map[string]catalogMeta{
 			},
 		},
 	},
+	"alinia": {
+		name:        "Alinia",
+		group:       groupGuardrails,
+		description: "Screen the user message (request stage) or the assistant answer with the user question as context (response stage) with Alinia's moderation API, using a detection configuration saved in Alinia. A flagged verdict is blocked in enforce and only recorded in observe. The request stage screens only the newest user message, not the system prompt, earlier turns or tool results. Set a separate response detection configuration to apply different criteria to the answer. Long answers are split and every part is screened, and streamed responses are inspected block by block. With failure_mode open (default), if Alinia is unavailable, slow, rate limited or rejects the key or configuration, the request goes through and the event records failed_open; with closed it is blocked in enforce and only recorded in observe. Content Alinia refuses for its size is blocked in enforce and only recorded in observe.",
+		schema: SettingsSchema{
+			Fields: []Field{
+				{
+					Key:         "api_key",
+					Label:       "API Key",
+					Type:        FieldTypeString,
+					Description: "Alinia API key, sent as a Bearer token. Changing the endpoint requires re-entering it.",
+					Required:    true,
+				},
+				{
+					Key:         "endpoint",
+					Label:       "Endpoint",
+					Type:        FieldTypeString,
+					Description: "Alinia moderation endpoint (https). Defaults to https://eu.api.alinia.ai/v1/chat/moderations when empty.",
+					Default:     "https://eu.api.alinia.ai/v1/chat/moderations",
+				},
+				{
+					Key:         "detection_config_id",
+					Label:       "Detection Configuration ID",
+					Type:        FieldTypeString,
+					Description: "Id of the detection configuration saved in Alinia that defines which guardrails run and their thresholds. Used on every stage the policy runs on, unless a response detection configuration is set.",
+					Required:    true,
+				},
+				{
+					Key:         "response_detection_config_id",
+					Label:       "Response Detection Configuration ID",
+					Type:        FieldTypeString,
+					Description: "Optional; id of the detection configuration saved in Alinia used on the response stage instead of the one above, to apply different criteria to the answer.",
+				},
+				{
+					Key:         "failure_mode",
+					Label:       "Failure mode",
+					Type:        FieldTypeEnum,
+					Description: "What happens when Alinia cannot evaluate a request: open lets it through, closed blocks it (enforce) or records it (observe).",
+					Enum:        enumOptions("open", "closed"),
+					Default:     "open",
+				},
+				{
+					Key:         "message",
+					Label:       "Block Message",
+					Type:        FieldTypeString,
+					Description: `Optional; returned to the caller when the guardrail blocks, alongside the policy name and the flagged categories. Defaults to "This content violates our usage policy." when empty.`,
+				},
+			},
+		},
+	},
 	"bedrock_guardrail": {
 		name:        "AWS Bedrock Guardrail",
 		group:       groupGuardrails,

@@ -29,10 +29,10 @@ import (
 
 // FailureReason names why a third-party (external) guardrail call did not
 // produce a verdict the chain can act on. It is the shared taxonomy every
-// external guardrail (azure_content_safety, bedrock_guardrail,
+// external guardrail (alinia, azure_content_safety, bedrock_guardrail,
 // google_model_armor, openai_moderation) records on its own Data, so an
 // operator reading one plugin's telemetry already knows the vocabulary for
-// the other three.
+// the others.
 type FailureReason string
 
 const (

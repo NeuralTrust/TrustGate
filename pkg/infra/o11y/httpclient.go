@@ -38,7 +38,7 @@ const peerServiceAttribute = "peer.service"
 // uninstrumented, because those requests carry our trace identity to someone who
 // has no business holding it and their URLs come from consumer configuration.
 // That covers the LLM provider pool in pkg/infra/providers and also the
-// openaimoderation and azurecontentsafety plugin clients.
+// openaimoderation, azurecontentsafety and alinia plugin clients.
 //
 // The wrapper is inert until NewSDK installs a tracer provider and a propagator,
 // so with OPS_TRACES_ENABLED unset the outbound request is byte-for-byte what it

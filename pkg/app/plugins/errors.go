@@ -24,8 +24,8 @@ import (
 
 // DefaultBlockMessage is the vendor-neutral message a guardrail plugin returns
 // to the caller when its configured message is empty or whitespace-only. Every
-// guardrail plugin (azure_content_safety, bedrock_guardrail, google_model_armor,
-// openai_moderation) falls back to this same string on both the buffered and
+// guardrail plugin (alinia, azure_content_safety, bedrock_guardrail,
+// google_model_armor, openai_moderation) falls back to this same string on both the buffered and
 // streamed legs, so the caller never sees which vendor made the call.
 const DefaultBlockMessage = "This content violates our usage policy."
 
