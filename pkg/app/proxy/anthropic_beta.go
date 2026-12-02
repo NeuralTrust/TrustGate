@@ -74,8 +74,23 @@ func anthropicBetas(req *infracontext.RequestContext) string {
 
 // carriesAnthropicBetas reports whether a provider serving the Anthropic
 // Messages wire takes the caller's beta flags as a header: Anthropic itself,
-// and Azure Foundry's Anthropic Messages surface (the only Azure surface with
-// that wire). Bedrock maps them into its own request (bedrockBetas).
+// Azure Foundry's Anthropic Messages surface (the only Azure surface with that
+// wire) and Vertex AI's Anthropic publisher, which serves Claude models.
+// Bedrock maps them into its own request (bedrockBetas).
 func carriesAnthropicBetas(provider string) bool {
-	return provider == providers.ProviderAnthropic || provider == providers.ProviderAzure
+	return provider == providers.ProviderAnthropic ||
+		provider == providers.ProviderAzure ||
+		provider == providers.ProviderVertex
+}
+
+// passthroughAnthropicBetas is anthropicBetas narrowed to what the provider
+// accepts. Vertex AI, like Bedrock, refuses a request naming a flag only the
+// Anthropic API knows (Claude Code sends claude-code-20250219), and the two
+// clouds enable the same subset of Claude betas.
+func passthroughAnthropicBetas(provider string, req *infracontext.RequestContext) string {
+	betas := anthropicBetas(req)
+	if provider != providers.ProviderVertex || betas == "" {
+		return betas
+	}
+	return strings.Join(bedrockBetas(betas), ",")
 }

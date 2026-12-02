@@ -18,10 +18,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/provider"
@@ -39,6 +41,16 @@ const (
 	batchEmbedAction = "batchEmbedContents"
 	predictAction    = "predict"
 
+	googlePublisher    = "google"
+	anthropicPublisher = "anthropic"
+
+	// anthropicVersion is the Messages API version Vertex AI requires in the
+	// body of every Anthropic publisher request, in place of the header.
+	anthropicVersion = "vertex-2023-10-16"
+	// defaultVersionSuffix marks the catalog's unpinned Claude ids
+	// (claude-sonnet-4-5@default); Vertex AI names those models without it.
+	defaultVersionSuffix = "@default"
+
 	optKeyAction = "action"
 )
 
@@ -46,6 +58,15 @@ var (
 	_ providers.Client           = (*client)(nil)
 	_ providers.EmbeddingsClient = (*client)(nil)
 )
+
+// modelIDPattern is the shape of a Vertex AI model id (gemini-2.5-flash,
+// claude-opus-4-1@20250805). The model becomes a path segment of a request
+// sent with the registry's credentials, so a '/', '?', '#' or '%' that would
+// move it to another resource, or a ':' that would add a method to it, is
+// refused, whatever the allow-list matched.
+var modelIDPattern = regexp.MustCompile(`^[A-Za-z0-9._@-]+$`)
+
+var errBodyNotObject = errors.New("request body is not a JSON object")
 
 type client struct {
 	pool        *providers.HTTPClientPool
@@ -64,17 +85,7 @@ func (c *client) Completions(
 	config *providers.Config,
 	reqBody []byte,
 ) ([]byte, error) {
-	url, err := c.buildRequestURL(config, reqBody, false)
-	if err != nil {
-		return nil, err
-	}
-
-	token, err := c.bearerToken(ctx, config)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := c.newHTTPRequest(ctx, url, token, reqBody)
+	req, err := c.completionRequest(ctx, config, reqBody, false)
 	if err != nil {
 		return nil, err
 	}
@@ -101,17 +112,7 @@ func (c *client) CompletionsStream(
 	config *providers.Config,
 	reqBody []byte,
 ) (iter.Seq2[[]byte, error], error) {
-	url, err := c.buildRequestURL(config, reqBody, true)
-	if err != nil {
-		return nil, err
-	}
-
-	token, err := c.bearerToken(ctx, config)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := c.newHTTPRequest(ctx, url, token, reqBody)
+	req, err := c.completionRequest(ctx, config, reqBody, true)
 	if err != nil {
 		return nil, err
 	}
@@ -232,19 +233,98 @@ func (c *client) bearerToken(ctx context.Context, config *providers.Config) (str
 	return config.Credentials.ApiKey, nil
 }
 
-func (c *client) buildRequestURL(config *providers.Config, reqBody []byte, stream bool) (string, error) {
+type completionTarget struct {
+	url       string
+	body      []byte
+	anthropic bool
+}
+
+func (c *client) completionRequest(
+	ctx context.Context,
+	config *providers.Config,
+	reqBody []byte,
+	stream bool,
+) (*http.Request, error) {
+	target, err := resolveCompletionTarget(config, reqBody, stream)
+	if err != nil {
+		return nil, err
+	}
+
+	token, err := c.bearerToken(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := c.newHTTPRequest(ctx, target.url, token, target.body)
+	if err != nil {
+		return nil, err
+	}
+	if target.anthropic && config.AnthropicBeta != "" {
+		req.Header.Set("anthropic-beta", config.AnthropicBeta)
+	}
+	return req, nil
+}
+
+// resolveCompletionTarget picks the publisher a chat request goes to. Claude
+// models live on the Anthropic publisher, which takes an Anthropic Messages body
+// on rawPredict and streamRawPredict; every other model is a Google one.
+func resolveCompletionTarget(config *providers.Config, reqBody []byte, stream bool) (completionTarget, error) {
 	opts, err := providers.DecodeVertexOptions(config.Options)
 	if err != nil {
-		return "", err
+		return completionTarget{}, err
 	}
 
 	model, err := resolveModel(reqBody, config)
 	if err != nil {
-		return "", err
+		return completionTarget{}, err
 	}
 
-	action := resolveAction(config.Options, stream)
-	return buildVertexURL(opts, model, action), nil
+	if !adapter.IsVertexAnthropicModel(model) {
+		action := resolveAction(config.Options, stream)
+		return completionTarget{url: buildVertexURL(opts, model, action), body: reqBody}, nil
+	}
+
+	body, err := anthropicRequestBody(reqBody, stream)
+	if err != nil {
+		return completionTarget{}, err
+	}
+	action := adapter.VertexAnthropicActionRawPredict
+	if stream {
+		action = adapter.VertexAnthropicActionStreamRawPredict
+	}
+	upstreamModel := strings.TrimSuffix(model, defaultVersionSuffix)
+	return completionTarget{
+		url:       buildPublisherURL(opts, anthropicPublisher, upstreamModel, action),
+		body:      body,
+		anthropic: true,
+	}, nil
+}
+
+// anthropicRequestBody turns an Anthropic Messages body into the one Vertex AI
+// accepts: the model travels in the URL, the API version in the body, and the
+// stream flag must match the action the request is sent to.
+func anthropicRequestBody(reqBody []byte, stream bool) ([]byte, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(reqBody, &raw); err != nil || raw == nil {
+		if err == nil {
+			err = errBodyNotObject
+		}
+		return nil, &adapter.RequestDecodeError{Format: adapter.FormatAnthropic, Cause: err}
+	}
+	delete(raw, "model")
+	if _, ok := raw["anthropic_version"]; !ok {
+		raw["anthropic_version"] = json.RawMessage(`"` + anthropicVersion + `"`)
+	}
+	if stream {
+		raw["stream"] = json.RawMessage(`true`)
+	} else {
+		delete(raw, "stream")
+	}
+	out, err := json.Marshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("encoding vertex anthropic request: %w", err)
+	}
+	return out, nil
 }
 
 func (c *client) newHTTPRequest(ctx context.Context, url, token string, body []byte) (*http.Request, error) {
@@ -274,6 +354,9 @@ func resolveModel(reqBody []byte, config *providers.Config) (string, error) {
 	}
 	if err := modelmatch.RequireConcrete("model", model); err != nil {
 		return "", err
+	}
+	if !modelIDPattern.MatchString(model) {
+		return "", fmt.Errorf("model %q is not a valid Vertex AI model id", model)
 	}
 
 	if len(config.AllowedModels) > 0 && !isModelAllowed(model, config.AllowedModels) {
@@ -306,6 +389,10 @@ func vertexHost(location string) string {
 }
 
 func buildVertexURL(opts providers.VertexOptions, model, action string) string {
+	return buildPublisherURL(opts, googlePublisher, model, action)
+}
+
+func buildPublisherURL(opts providers.VertexOptions, publisher, model, action string) string {
 	var sb strings.Builder
 	sb.WriteString("https://")
 	sb.WriteString(vertexHost(opts.Location))
@@ -315,7 +402,9 @@ func buildVertexURL(opts providers.VertexOptions, model, action string) string {
 	sb.WriteString(opts.Project)
 	sb.WriteString("/locations/")
 	sb.WriteString(opts.Location)
-	sb.WriteString("/publishers/google/models/")
+	sb.WriteString("/publishers/")
+	sb.WriteString(publisher)
+	sb.WriteString("/models/")
 	sb.WriteString(model)
 	sb.WriteByte(':')
 	sb.WriteString(action)
