@@ -531,6 +531,45 @@ func TestTrustGuardV2Schema(t *testing.T) {
 	}
 }
 
+func TestAliniaSchema(t *testing.T) {
+	meta, ok := pluginCatalogMeta["alinia"]
+	require.True(t, ok)
+	assert.Equal(t, "Alinia", meta.name)
+	assert.Equal(t, groupGuardrails, meta.group)
+
+	fields := meta.schema.Fields
+	keys := make([]string, 0, len(fields))
+	for _, f := range fields {
+		keys = append(keys, f.Key)
+	}
+	assert.Equal(t, []string{"api_key", "endpoint", "detection_config_id", "response_detection_config_id", "failure_mode", "message"}, keys)
+
+	apiKey, ok := fieldByKey(fields, "api_key")
+	require.True(t, ok)
+	assert.True(t, apiKey.Required)
+
+	configID, ok := fieldByKey(fields, "detection_config_id")
+	require.True(t, ok)
+	assert.True(t, configID.Required)
+
+	responseConfigID, ok := fieldByKey(fields, "response_detection_config_id")
+	require.True(t, ok)
+	assert.False(t, responseConfigID.Required, "the response falls back to detection_config_id")
+
+	endpoint, ok := fieldByKey(fields, "endpoint")
+	require.True(t, ok)
+	assert.False(t, endpoint.Required, "the endpoint defaults to Alinia's EU region")
+	assert.Equal(t, "https://eu.api.alinia.ai/v1/chat/moderations", endpoint.Default)
+
+	failureMode, ok := fieldByKey(fields, "failure_mode")
+	require.True(t, ok)
+	assert.Equal(t, []string{"open", "closed"}, enumValues(failureMode.Enum))
+	assert.Equal(t, "open", failureMode.Default)
+
+	_, ok = fieldByKey(fields, "mode")
+	assert.False(t, ok, "enforce and observe are the policy's mode, not a plugin setting")
+}
+
 func TestAzureContentSafetySchema(t *testing.T) {
 	meta, ok := pluginCatalogMeta["azure_content_safety"]
 	require.True(t, ok)
@@ -864,7 +903,7 @@ func TestPromptCompressionSchema_ExposesNoFields(t *testing.T) {
 }
 
 func TestGuardrailSchemasExposeNoFailureControls(t *testing.T) {
-	for _, slug := range []string{"trustguard", "bedrock_guardrail", "google_model_armor", "azure_content_safety", "openai_moderation", "regex_replace"} {
+	for _, slug := range []string{"trustguard", "bedrock_guardrail", "google_model_armor", "azure_content_safety", "openai_moderation", "alinia", "regex_replace"} {
 		meta, ok := pluginCatalogMeta[slug]
 		require.True(t, ok, slug)
 		for _, removed := range []string{"on_error", "on_timeout", "on_mask_failure", "streaming.on_error", "streaming.guard_timeout"} {
@@ -875,7 +914,7 @@ func TestGuardrailSchemasExposeNoFailureControls(t *testing.T) {
 			assert.NotContains(t, meta.description, "fail_closed", slug)
 		}
 	}
-	for _, slug := range []string{"trustguard", "bedrock_guardrail", "google_model_armor", "azure_content_safety", "openai_moderation"} {
+	for _, slug := range []string{"trustguard", "bedrock_guardrail", "google_model_armor", "azure_content_safety", "openai_moderation", "alinia"} {
 		assert.Contains(t, pluginCatalogMeta[slug].description, "fail", slug)
 	}
 }
