@@ -119,6 +119,31 @@ func TestMCPAuthMiddleware_AttachesPrincipalAndGatewayScope(t *testing.T) {
 	require.Equal(t, fiber.StatusOK, res.StatusCode)
 }
 
+func TestMCPAuthMiddleware_HandsTheGroupKeysGroupToTheHandler(t *testing.T) {
+	t.Parallel()
+	gatewayID := ids.New[ids.GatewayKind]()
+	for groupID, want := range map[string]any{"g-data": "g-data", "": nil} {
+		m := middleware.NewMCPAuthMiddleware(
+			stubIdentityResolver{identity: middleware.Identity{
+				GatewayID:  gatewayID,
+				AuthID:     ids.New[ids.AuthKind](),
+				Principal:  &identitydomain.Principal{Subject: "alice", Method: identitydomain.MethodPersonalKey},
+				KeyGroupID: groupID,
+			}},
+			stubDataFinder{data: &appconsumer.Data{}},
+			stubGatewayFinder{gw: &gatewaydomain.Gateway{ID: gatewayID}},
+		)
+		app := newMCPAuthApp(t, m, func(c *fiber.Ctx) error {
+			require.Equal(t, want, c.Locals(middleware.KeyGroupIDLocal))
+			return c.SendStatus(fiber.StatusOK)
+		})
+
+		res, err := app.Test(httptest.NewRequest(fiber.MethodPost, "/store/mcp", nil))
+		require.NoError(t, err)
+		require.Equal(t, fiber.StatusOK, res.StatusCode)
+	}
+}
+
 // tenantGateway builds a gateway stamped with a tenant, as the cloud control
 // plane provisions it.
 func tenantGateway(id ids.GatewayID, tenant string) *gatewaydomain.Gateway {
