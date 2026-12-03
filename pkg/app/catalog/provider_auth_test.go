@@ -16,6 +16,7 @@ package catalog
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers"
@@ -103,6 +104,14 @@ func TestProviderAuthOptions_BedrockVariants(t *testing.T) {
 	}
 	if defaultVal, ok := fieldDefault(assumeRole.Fields, "use_role"); !ok || defaultVal != true {
 		t.Fatalf("use_role default = %#v, want true", defaultVal)
+	}
+}
+
+func TestProviderAuthOptions_SageMakerMatchesBedrock(t *testing.T) {
+	t.Parallel()
+
+	if got, want := ProviderAuthOptions(providers.ProviderSageMaker), ProviderAuthOptions(providers.ProviderBedrock); !reflect.DeepEqual(got, want) {
+		t.Fatalf("sagemaker auth options = %+v, want the Bedrock AWS options %+v", got, want)
 	}
 }
 

@@ -35,6 +35,7 @@ const (
 	Moonshot         = "moonshot"
 	DigitalOcean     = "digitalocean"
 	Watsonx          = "watsonx"
+	SageMaker        = "sagemaker"
 )
 
 // Supported returns every provider name the gateway can route to.
@@ -57,6 +58,7 @@ func Supported() []string {
 		Moonshot,
 		DigitalOcean,
 		Watsonx,
+		SageMaker,
 	}
 }
 
@@ -79,7 +81,8 @@ func IsValid(name string) bool {
 		Cohere,
 		Moonshot,
 		DigitalOcean,
-		Watsonx:
+		Watsonx,
+		SageMaker:
 		return true
 	default:
 		return false

@@ -62,6 +62,7 @@ export function fallbackAuthOptions(providerCode: string): CatalogAuthTypeOption
         },
       ];
     case "bedrock":
+    case "sagemaker":
       return [
         {
           type: "aws",

@@ -80,6 +80,11 @@ func llmUpstream(t *registry.LLMTarget) string {
 	case provider.Watsonx:
 		region, _ := t.ProviderOptions["region"].(string)
 		return provider.WatsonxHost(strings.ToLower(strings.TrimSpace(region)))
+	case provider.SageMaker:
+		if t.Auth != nil && t.Auth.AWS != nil {
+			return provider.SageMakerRuntimeHost(t.Auth.AWS.Region)
+		}
+		return ""
 	}
 	return provider.DefaultHost(t.Provider)
 }
@@ -103,6 +108,9 @@ func llmHosts(t *registry.LLMTarget, path []string) []string {
 		}
 		if t.Provider == provider.Bedrock && t.Auth.AWS.Region != "" {
 			hosts = append(hosts, "bedrock."+t.Auth.AWS.Region+".amazonaws.com")
+		}
+		if t.Provider == provider.SageMaker {
+			hosts = append(hosts, provider.SageMakerAPIHost(t.Auth.AWS.Region))
 		}
 		return allOrNone(hosts...)
 	case "azure":

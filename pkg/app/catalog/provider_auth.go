@@ -286,6 +286,7 @@ var providerAuthCatalog = map[string][]AuthTypeOption{
 	providerdomain.Moonshot:         {apiKeyAuthOption},
 	providerdomain.DigitalOcean:     {apiKeyAuthOption},
 	providerdomain.Watsonx:          {watsonxAuthOption},
+	providerdomain.SageMaker:        awsAuthOptions,
 }
 
 func ProviderAuthOptions(code string) []AuthTypeOption {

@@ -322,6 +322,10 @@ func resolveProviderWireFormat(providerName string) Format {
 		return FormatCohere
 	case provider.OpenAICompatible:
 		return FormatOpenAI
+	case provider.SageMaker:
+		// SageMaker endpoints served by OpenAI-compatible containers take
+		// Chat Completions bodies, so the gateway encodes for OpenAI.
+		return FormatOpenAI
 	default:
 		return Format(providerName)
 	}
@@ -466,7 +470,7 @@ func ResolveAgentFormat(providerName, sourceFormat string, providerOptions map[s
 		return Format(sourceFormat), nil
 	}
 	switch providerName {
-	case provider.OpenAI, provider.OpenAICompatible, provider.Azure, provider.Groq, provider.DeepSeek, provider.XAI, provider.Cerebras, provider.Moonshot, provider.DigitalOcean, provider.OpenRouter, provider.Watsonx:
+	case provider.OpenAI, provider.OpenAICompatible, provider.Azure, provider.Groq, provider.DeepSeek, provider.XAI, provider.Cerebras, provider.Moonshot, provider.DigitalOcean, provider.OpenRouter, provider.Watsonx, provider.SageMaker:
 		return ResolveTargetFormat(providerName, providerOptions), nil
 	case provider.Anthropic:
 		return FormatAnthropic, nil

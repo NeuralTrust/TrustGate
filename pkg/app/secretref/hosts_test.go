@@ -116,6 +116,33 @@ func TestCredentialHostsFollowTheFieldThatSendsThem(t *testing.T) {
 	}
 }
 
+func TestSageMakerCredentialHosts(t *testing.T) {
+	t.Parallel()
+	path := []string{"llm_target", "auth", "aws", "secret_access_key"}
+	keys := &registry.LLMTarget{
+		Provider:        "sagemaker",
+		ProviderOptions: map[string]any{"endpoint_name": "example-chat-endpoint", "base_url": "https://ignored.example"},
+		Auth:            &registry.TargetAuth{AWS: &registry.AWSAuth{Region: "eu-west-1"}},
+	}
+	if got := llmHosts(keys, path); !slices.Equal(got, []string{"runtime.sagemaker.eu-west-1.amazonaws.com", "api.sagemaker.eu-west-1.amazonaws.com"}) {
+		t.Errorf("sagemaker key hosts = %v, want the runtime and control-plane hosts", got)
+	}
+	role := &registry.LLMTarget{
+		Provider: "sagemaker",
+		Auth:     &registry.TargetAuth{AWS: &registry.AWSAuth{Region: "eu-west-1", UseRole: true, Role: "test-role"}},
+	}
+	if got := llmHosts(role, path); !slices.Equal(got, []string{"runtime.sagemaker.eu-west-1.amazonaws.com", "sts.eu-west-1.amazonaws.com", "api.sagemaker.eu-west-1.amazonaws.com"}) {
+		t.Errorf("sagemaker assume-role hosts = %v, want STS too", got)
+	}
+	bad := &registry.LLMTarget{
+		Provider: "sagemaker",
+		Auth:     &registry.TargetAuth{AWS: &registry.AWSAuth{Region: "x.attacker.example#"}},
+	}
+	if got := llmHosts(bad, path); got != nil {
+		t.Errorf("a malformed region must leave no host: %v", got)
+	}
+}
+
 func TestDestinationAllowlistIsEnforced(t *testing.T) {
 	t.Parallel()
 	gw := ids.New[ids.GatewayKind]()

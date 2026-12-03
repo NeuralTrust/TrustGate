@@ -204,7 +204,7 @@ func isOpaqueModelRef(model string) bool {
 // models.dev prices only some of the models a watsonx region serves.
 func providerListingIsNotAuthoritative(providerCode string) bool {
 	switch providerCode {
-	case providers.ProviderAzure, providers.ProviderOpenAICompatible, providers.ProviderWatsonx:
+	case providers.ProviderAzure, providers.ProviderOpenAICompatible, providers.ProviderWatsonx, providers.ProviderSageMaker:
 		return true
 	default:
 		return false

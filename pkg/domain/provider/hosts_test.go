@@ -20,7 +20,7 @@ import "testing"
 // saying where its credentials go: a store with allowed destinations would
 // otherwise refuse every reference it holds.
 func TestEveryProviderHasAHostRule(t *testing.T) {
-	derived := map[string]bool{Vertex: true, Bedrock: true, Azure: true, OpenAICompatible: true, Watsonx: true}
+	derived := map[string]bool{Vertex: true, Bedrock: true, Azure: true, OpenAICompatible: true, Watsonx: true, SageMaker: true}
 	for _, name := range Supported() {
 		if DefaultHost(name) == "" && !derived[name] {
 			t.Errorf("provider %q has no default host and derives none", name)
@@ -41,5 +41,34 @@ func TestWatsonxHost(t *testing.T) {
 	}
 	if !HonorsBaseURL(Watsonx) {
 		t.Error("watsonx calls provider_options.base_url when it is set")
+	}
+}
+
+func TestSageMakerHosts(t *testing.T) {
+	for region, want := range map[string][2]string{
+		"eu-west-1":     {"runtime.sagemaker.eu-west-1.amazonaws.com", "api.sagemaker.eu-west-1.amazonaws.com"},
+		"us-gov-west-1": {"runtime.sagemaker.us-gov-west-1.amazonaws.com", "api.sagemaker.us-gov-west-1.amazonaws.com"},
+		"cn-north-1":    {"runtime.sagemaker.cn-north-1.amazonaws.com.cn", "api.sagemaker.cn-north-1.amazonaws.com.cn"},
+	} {
+		if got := SageMakerRuntimeHost(region); got != want[0] {
+			t.Errorf("SageMakerRuntimeHost(%q) = %q, want %q", region, got, want[0])
+		}
+		if got := SageMakerAPIHost(region); got != want[1] {
+			t.Errorf("SageMakerAPIHost(%q) = %q, want %q", region, got, want[1])
+		}
+	}
+	for _, region := range []string{"", "EU-WEST-1", "eu-west-1.attacker.example", "eu-west", "eu-west-1/x"} {
+		if got := SageMakerRuntimeHost(region); got != "" {
+			t.Errorf("SageMakerRuntimeHost(%q) = %q, want no host", region, got)
+		}
+		if got := SageMakerAPIHost(region); got != "" {
+			t.Errorf("SageMakerAPIHost(%q) = %q, want no host", region, got)
+		}
+	}
+	if HonorsBaseURL(SageMaker) {
+		t.Error("sagemaker derives its host from the region and ignores base_url")
+	}
+	if DefaultHost(SageMaker) != "" {
+		t.Error("sagemaker has no fixed default host")
 	}
 }

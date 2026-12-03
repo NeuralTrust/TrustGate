@@ -34,6 +34,9 @@ func ValidateProviderOptions(provider string, options map[string]any) error {
 	case ProviderWatsonx:
 		_, err := DecodeWatsonxOptions(options)
 		return err
+	case ProviderSageMaker:
+		_, err := DecodeSageMakerOptions(options)
+		return err
 	default:
 		return nil
 	}

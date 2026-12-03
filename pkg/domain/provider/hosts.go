@@ -14,16 +14,19 @@
 
 package provider
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // WatsonxIAMHost is the IBM Cloud IAM host a watsonx registry sends its API
 // key to, in exchange for the bearer token its inference calls carry.
 const WatsonxIAMHost = "iam.cloud.ibm.com"
 
 // defaultHosts is the API host each provider with a fixed endpoint calls
-// when no base_url overrides it. Vertex, Bedrock, Azure and watsonx derive
-// theirs from a location, region or endpoint; openai_compatible always names
-// its own.
+// when no base_url overrides it. Vertex, Bedrock, SageMaker, Azure and
+// watsonx derive theirs from a location, region or endpoint;
+// openai_compatible always names its own.
 var defaultHosts = map[string]string{
 	OpenAI:       "api.openai.com",
 	Google:       "generativelanguage.googleapis.com",
@@ -99,4 +102,27 @@ func VertexHost(location string) string {
 		return "aiplatform.googleapis.com"
 	}
 	return location + "-aiplatform.googleapis.com"
+}
+
+func awsHost(service, region string) string {
+	if !ValidAWSRegion(region) {
+		return ""
+	}
+	suffix := ".amazonaws.com"
+	if strings.HasPrefix(region, "cn-") {
+		suffix = ".amazonaws.com.cn"
+	}
+	return service + "." + region + suffix
+}
+
+// SageMakerRuntimeHost is the SageMaker Runtime host of an AWS region, the
+// host InvokeEndpoint calls go to, or "" for a malformed region.
+func SageMakerRuntimeHost(region string) string {
+	return awsHost("runtime.sagemaker", region)
+}
+
+// SageMakerAPIHost is the SageMaker control-plane host of an AWS region, the
+// host DescribeEndpoint calls go to, or "" for a malformed region.
+func SageMakerAPIHost(region string) string {
+	return awsHost("api.sagemaker", region)
 }

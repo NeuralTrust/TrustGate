@@ -15,6 +15,7 @@
 package providers
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -83,6 +84,21 @@ func TestValidateProviderOptions(t *testing.T) {
 		{name: "watsonx impossible api version date", provider: ProviderWatsonx, options: map[string]any{"region": "eu-de", "project_id": "0f8c3a52-7f4e-4d2b-9a61-2b7c0e5d9f13", "api_version": "2025-13-40"}, errContains: "api_version"},
 		{name: "watsonx invalid base_url", provider: ProviderWatsonx, options: map[string]any{"region": "eu-de", "project_id": "0f8c3a52-7f4e-4d2b-9a61-2b7c0e5d9f13", "base_url": "eu-de.ml.cloud.ibm.com"}, errContains: "base_url"},
 		{name: "watsonx region wrong type", provider: ProviderWatsonx, options: map[string]any{"region": 1, "project_id": "0f8c3a52-7f4e-4d2b-9a61-2b7c0e5d9f13"}, errContains: "watsonx"},
+
+		{name: "sagemaker endpoint only", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-chat-endpoint"}},
+		{name: "sagemaker with inference component", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-chat-endpoint", "inference_component": "example-component"}},
+		{name: "sagemaker with target variant", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-chat-endpoint", "target_variant": "AllTraffic"}},
+		{name: "sagemaker with served model name", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-chat-endpoint", "served_model_name": "org/example-model"}},
+		{name: "sagemaker nil options", provider: ProviderSageMaker, options: nil, errContains: "endpoint_name"},
+		{name: "sagemaker blank endpoint", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "  "}, errContains: "endpoint_name"},
+		{name: "sagemaker endpoint with dot", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example.endpoint"}, errContains: "endpoint_name"},
+		{name: "sagemaker endpoint ending in hyphen", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-"}, errContains: "endpoint_name"},
+		{name: "sagemaker endpoint too long", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": strings.Repeat("a", 64)}, errContains: "endpoint_name"},
+		{name: "sagemaker bad inference component", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-chat-endpoint", "inference_component": "bad_name"}, errContains: "inference_component"},
+		{name: "sagemaker bad target variant", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-chat-endpoint", "target_variant": "bad/variant"}, errContains: "target_variant"},
+		{name: "sagemaker component and variant together", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-chat-endpoint", "inference_component": "example-component", "target_variant": "AllTraffic"}, errContains: "cannot both be set"},
+		{name: "sagemaker served model name too long", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-chat-endpoint", "served_model_name": strings.Repeat("m", 257)}, errContains: "served_model_name"},
+		{name: "sagemaker endpoint wrong type", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": 1}, errContains: "sagemaker"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -105,4 +121,18 @@ func TestDecodeBedrockOptions_ReasoningDefaultsToDrop(t *testing.T) {
 	opts, err = DecodeBedrockOptions(map[string]any{"reasoning": "FORWARD"})
 	require.NoError(t, err)
 	assert.True(t, opts.ForwardsReasoning())
+}
+
+func TestDecodeSageMakerOptions_TrimsValues(t *testing.T) {
+	opts, err := DecodeSageMakerOptions(map[string]any{
+		"endpoint_name":       " example-chat-endpoint ",
+		"inference_component": " example-component ",
+		"served_model_name":   " org/example-model ",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, SageMakerOptions{
+		EndpointName:       "example-chat-endpoint",
+		InferenceComponent: "example-component",
+		ServedModelName:    "org/example-model",
+	}, opts)
 }

@@ -15,6 +15,7 @@
 package catalog
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers"
@@ -40,4 +41,29 @@ func TestProviderOptions_AzureAPISurfaces(t *testing.T) {
 		providers.AzureAPIResponses,
 		providers.AzureAPIAnthropic,
 	}, values)
+}
+
+func TestProviderOptions_SageMakerFieldsDecode(t *testing.T) {
+	t.Parallel()
+
+	options := ProviderOptions(providers.ProviderSageMaker)
+	keys := make([]string, 0, len(options))
+	required := make([]string, 0, 1)
+	for _, option := range options {
+		keys = append(keys, option.Key)
+		if option.Required {
+			required = append(required, option.Key)
+		}
+		assert.Equal(t, OptionFieldTypeString, option.Type, option.Key)
+		assert.NotEqual(t, "endpoint", option.Key, "the console reads a field keyed endpoint as a URL")
+	}
+	assert.Equal(t, []string{"endpoint_name", "inference_component", "target_variant", "served_model_name"}, keys)
+	assert.Equal(t, []string{"endpoint_name"}, required)
+
+	decoded := reflect.TypeOf(providers.SageMakerOptions{})
+	tags := make([]string, 0, decoded.NumField())
+	for i := range decoded.NumField() {
+		tags = append(tags, decoded.Field(i).Tag.Get("mapstructure"))
+	}
+	assert.ElementsMatch(t, keys, tags, "every catalog field is a decoded option and the other way round")
 }

@@ -77,6 +77,7 @@ var seedProviders = []seedProvider{
 	{providers.ProviderMoonshot, "Moonshot AI", "openai"},
 	{providers.ProviderDigitalOcean, "DigitalOcean", "openai"},
 	{providers.ProviderWatsonx, "IBM watsonx.ai", "openai"},
+	{providers.ProviderSageMaker, "Amazon SageMaker", "openai"},
 }
 
 // manualSeedModels are models a provider serves that models.dev does not
