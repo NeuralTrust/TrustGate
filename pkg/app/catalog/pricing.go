@@ -46,6 +46,12 @@ type PricingResolver interface {
 
 var _ PricingResolver = (*pricingResolver)(nil)
 
+// vertexDefaultVersionSuffix is how the catalog names a Vertex AI partner model
+// without a pinned version (claude-sonnet-5-5@default). Vertex AI serves the
+// same model under the bare id, which is what callers usually send, so a bare
+// id that misses is priced as its @default entry.
+const vertexDefaultVersionSuffix = "@default"
+
 type pricingResolver struct {
 	repo        domain.Repository
 	memoryCache *cache.TTLMap
@@ -76,6 +82,9 @@ func (r *pricingResolver) Resolve(ctx context.Context, providerCode, slug string
 		p := r.load(ctx, providerCode, slug)
 		if !p.Found && providerCode == providers.ProviderOpenAICompatible {
 			p = r.load(ctx, providers.ProviderOpenAI, slug)
+		}
+		if !p.Found && providerCode == providers.ProviderVertex && !strings.Contains(slug, "@") {
+			p = r.load(ctx, providerCode, slug+vertexDefaultVersionSuffix)
 		}
 		r.memoryCache.Set(key, p)
 		return p, nil
