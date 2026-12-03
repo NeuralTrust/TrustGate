@@ -96,8 +96,9 @@ func TestPluginE2E_AzureContentSafety_Enforce(t *testing.T) {
 		)
 		assert.Equal(t, http.StatusForbidden, status)
 		assert.Equal(t, "application/json", header.Get("Content-Type"))
+		assert.Equal(t, "trustgate_toxic_content", header.Get("X-NeuralTrust-Error-Code"))
 		assert.JSONEq(t,
-			`{"error":{"type":"content_flagged","message":"Request blocked by content policy.","categories":[{"category":"Hate","severity":6,"threshold":2}]}}`,
+			`{"error":{"type":"content_flagged","message":"Request blocked by content policy.","categories":[{"category":"Hate","severity":6,"threshold":2}]},"code":"trustgate_toxic_content"}`,
 			string(raw),
 		)
 		assert.Equal(t, hitsBefore, up.Hits(), "a blocked request must not reach the upstream")
