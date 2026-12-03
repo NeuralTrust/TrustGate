@@ -16,8 +16,10 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/metrics"
@@ -31,10 +33,15 @@ const unlockTimeout = 5 * time.Second
 // exporter concurrently. The value is arbitrary but must stay stable (ENG-1020).
 const advisoryLockKey int64 = 942_020
 
-// indexLockKey keeps one replica building the concurrent indexes at a time.
-// It is not advisoryLockKey: a build can take minutes, and every replica's
-// exporter build waits on that one.
+// indexLockKey lets exporter startup proceed while a replica builds concurrent indexes.
 const indexLockKey int64 = 942_030
+
+const (
+	initialIndexRetry = 15 * time.Second
+	maxIndexRetry     = time.Minute
+)
+
+var errIndexBuildInProgress = errors.New("postgres: another session is building concurrent indexes")
 
 // legacyVersionTableName is the shared tracking table used before it was
 // namespaced per service; kept only to migrate existing deployments.
@@ -143,10 +150,28 @@ func applyMigration(ctx context.Context, conn *pgxpool.Conn, m metrics.Migration
 	return tx.Commit(ctx)
 }
 
-// buildIndexes builds the pending Concurrent migrations, in order, on a
-// connection of its own with no statement timeout, and records each once it is
-// built. A replica that does not get indexLockKey leaves them to the one that
-// does; whatever is left unbuilt is retried on the next start.
+func buildIndexesUntilReady(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger, retry time.Duration) {
+	for ctx.Err() == nil {
+		err := buildIndexes(ctx, pool, logger)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		wait := retry/2 + rand.N(retry/2) // #nosec G404 -- spreads retry attempts across exporters
+		if !errors.Is(err, errIndexBuildInProgress) {
+			logger.Warn("postgres: retrying concurrent indexes",
+				slog.String("error", err.Error()), slog.Duration("retry_in", wait))
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		retry = min(retry*2, maxIndexRetry)
+	}
+}
+
 func buildIndexes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger) error {
 	conn, err := dedicatedConn(ctx, pool)
 	if err != nil {
@@ -162,7 +187,7 @@ func buildIndexes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger) 
 		return fmt.Errorf("postgres: try index build lock: %w", err)
 	}
 	if !locked {
-		return nil
+		return errIndexBuildInProgress
 	}
 	applied, err := appliedMigrations(ctx, conn)
 	if err != nil {
@@ -175,8 +200,6 @@ func buildIndexes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger) 
 		start := time.Now()
 		logger.Info("postgres: building index", slog.String("migration", m.ID), slog.String("index", m.Index))
 		if err := buildIndex(ctx, conn, m); err != nil {
-			logger.Warn("postgres: index build failed",
-				slog.String("migration", m.ID), slog.String("index", m.Index), slog.String("error", err.Error()))
 			return fmt.Errorf("postgres: build index %s (migration %s): %w", m.Index, m.ID, err)
 		}
 		logger.Info("postgres: index built",
