@@ -1,0 +1,73 @@
+name: Warm Go build cache
+
+# Compiles each CI test build mode on develop and saves its GOCACHE, so the test
+# jobs on PRs restore a warm cache instead of compiling from scratch. One cache
+# per mode, shared by every shard of that mode: a different flag or tag set never
+# reuses another's objects. -exec true compiles every test binary and runs none,
+# so no TestMain boots servers or needs a database here.
+on:
+  push:
+    branches: [develop]
+    paths-ignore: ["k8s/**", "docs/**", "**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-go-cache
+  cancel-in-progress: true
+
+jobs:
+  warm:
+    name: Warm ${{ matrix.mode }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: race-cover
+            prefix: go-race-cover
+            compile: go test -race -count=1 -covermode=atomic -coverprofile="$RUNNER_TEMP/coverage.txt" -exec true ./pkg/...
+          - mode: functional
+            prefix: go-functional
+            compile: >-
+              go test -tags functional -race -count=1 -exec true ./tests/functional/... ./pkg/infra/database/migrations
+              && go test -tags integration -race -count=1 -exec true
+              ./pkg/infra/configsync/grpc ./pkg/infra/telemetry/postgres/... ./pkg/infra/database/
+              && go build -o /dev/null ./cmd/trustgate
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+
+      - name: Restore Go build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ matrix.prefix }}-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ matrix.prefix }}-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-
+            ${{ matrix.prefix }}-${{ runner.os }}-1.27.4-
+
+      # The restored cache keeps the modules; its build objects are dropped so the saved cache holds only what this
+      # commit compiles. Without this every develop push adds to the previous cache and it outgrows the runner's disk.
+      - name: Start from an empty build cache
+        run: go clean -cache
+
+      - name: Compile the ${{ matrix.mode }} test build, run nothing
+        run: ${{ matrix.compile }}
+
+      - name: Save Go build cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ matrix.prefix }}-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-${{ github.sha }}

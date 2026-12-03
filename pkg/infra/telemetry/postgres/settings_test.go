@@ -42,9 +42,7 @@ func TestValidate(t *testing.T) {
 	}{
 		{"dsn_env accepted", Settings{DSNEnv: "SENSIBLE_PG_DSN", Table: metrics.TableName}, ""},
 		{"literal dsn accepted", Settings{DSN: "postgres://localhost/db", Table: metrics.TableName}, ""},
-		// Neither dsn nor dsn_env is valid: the template falls back to the
-		// service DatabaseConfig (RUN-1086).
-		{"neither dsn nor dsn_env", Settings{Table: metrics.TableName}, ""},
+		{"service database fallback", Settings{Table: metrics.TableName}, ""},
 		{"foreign table rejected", Settings{DSNEnv: "SENSIBLE_PG_DSN", Table: "other_table"}, "owned"},
 	}
 	for _, tt := range tests {
@@ -136,21 +134,24 @@ func TestRetention(t *testing.T) {
 	}
 }
 
-func TestRetentionOnATenantChosenDatabase(t *testing.T) {
+func TestTenantExportersDoNotPrune(t *testing.T) {
 	t.Parallel()
 
-	own := Settings{DSN: "postgres://tenant.example.com/db"}
-	got, err := own.retention(own.tenantChosen(true))
-	require.NoError(t, err)
-	assert.Zero(t, got, "unset retention deletes nothing from a tenant's own database")
-
-	own.Retention = "720h"
-	got, err = own.retention(own.tenantChosen(true))
-	require.NoError(t, err)
-	assert.Equal(t, 720*time.Hour, got, "a tenant's own retention applies")
-
-	operator := Settings{}
-	got, err = operator.retention(operator.tenantChosen(true))
-	require.NoError(t, err)
-	assert.Equal(t, 90*24*time.Hour, got, "a tenant exporter without a dsn writes to the operator's database")
+	for _, tt := range []struct {
+		name     string
+		settings Settings
+	}{
+		{"operator database with implicit retention", Settings{}},
+		{"operator database with stored gateway retention", Settings{Retention: "1h"}},
+		{"tenant database with implicit retention", Settings{DSN: "postgres://tenant.example.com/db"}},
+		{"tenant database with stored gateway retention", Settings{DSN: "postgres://tenant.example.com/db", Retention: "1h"}},
+		{"self-hosted gateway with an environment DSN", Settings{DSNEnv: defaultDSNEnv, Retention: "1h"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			retention, err := tt.settings.retention(true)
+			require.NoError(t, err)
+			require.Zero(t, retention)
+		})
+	}
 }

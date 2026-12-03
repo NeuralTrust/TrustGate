@@ -22,13 +22,13 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
 	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
@@ -230,6 +230,32 @@ func TestDecodeBody_HoldsAtMostTheLimit(t *testing.T) {
 	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(4*limit), "decoding must stop near the limit, not inflate the whole input")
 }
 
+// roundTripAllowingEarlyClose sends req on its own connection and reads the
+// response even when the server answers and closes before reading the whole
+// body, as fasthttp does for a Content-Length over the limit; fasthttp.Client
+// would fail on the write instead.
+func roundTripAllowingEarlyClose(t *testing.T, ln *fasthttputil.InmemoryListener, req *fasthttp.Request) *fasthttp.Response {
+	t.Helper()
+	conn, err := ln.Dial()
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		w := bufio.NewWriter(conn)
+		if req.Write(w) == nil {
+			_ = w.Flush()
+		}
+	}()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(10*time.Second)))
+	res := &fasthttp.Response{}
+	err = res.Read(bufio.NewReader(conn))
+	_ = conn.Close()
+	<-written
+	require.NoError(t, err, "%s %s", req.Header.Method(), req.URI().PathOriginal())
+	return res
+}
+
 func TestMCPRegistrationBodyLimit(t *testing.T) {
 	t.Parallel()
 	for _, plane := range []string{"mcp", "proxy"} {
@@ -240,8 +266,6 @@ func TestMCPRegistrationBodyLimit(t *testing.T) {
 			ln := fasthttputil.NewInmemoryListener()
 			go func() { _ = app.Listener(ln) }()
 			t.Cleanup(func() { _ = app.Shutdown() })
-			client := fasthttp.Client{Dial: func(string) (net.Conn, error) { return ln.Dial() }}
-			t.Cleanup(client.CloseIdleConnections)
 			payload := bytes.Repeat([]byte("x"), appoauth.MaxRegistrationBodyBytes+1)
 			for _, tc := range []struct {
 				method, path            string
@@ -263,8 +287,7 @@ func TestMCPRegistrationBodyLimit(t *testing.T) {
 				if tc.compressed {
 					req.Header.SetContentEncoding("gzip")
 				}
-				var res fasthttp.Response
-				require.NoError(t, client.Do(&req, &res), "%s %s", tc.method, tc.path)
+				res := roundTripAllowingEarlyClose(t, ln, &req)
 				wantStatus := fiber.StatusNoContent
 				if plane == "mcp" && tc.rejectOnMCP {
 					wantStatus = fiber.StatusRequestEntityTooLarge

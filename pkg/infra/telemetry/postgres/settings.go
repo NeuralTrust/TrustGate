@@ -45,17 +45,15 @@ const defaultRetention = 90 * 24 * time.Hour
 //  4. the service's own DatabaseConfig — discrete DB_* / POSTGRES_LOGIN parts
 //
 // A postgres exporter can omit settings entirely. Hybrid pods that do not set
-// SENSIBLE_PG_DSN still fall through to (4) (RUN-1086).
+// SENSIBLE_PG_DSN still fall through to (4).
 type Settings struct {
 	DSN    string `mapstructure:"dsn"`
 	DSNEnv string `mapstructure:"dsn_env"`
 	// Table is validated against the module-owned table name; it is an explicit,
 	// forward-compatible knob and is not allowed to point anywhere else.
 	Table string `mapstructure:"table"`
-	// Retention is how long records are kept, as a Go duration ("2160h"), and
-	// "0" keeps them forever. Empty is 90 days on the operator's database and
-	// forever on a database the tenant chose with its own dsn: TrustGate does
-	// not delete a tenant's data unless the tenant asks.
+	// Retention is the operator's table-wide retention as a Go duration.
+	// Empty defaults to 90 days and "0" disables pruning.
 	Retention string `mapstructure:"retention"`
 }
 
@@ -82,15 +80,12 @@ func (s Settings) validate() error {
 	return nil
 }
 
-// retention is how long records are kept; zero keeps them forever.
-// tenantChosen is a database the tenant wrote the dsn of, where an unset
-// retention keeps everything.
-func (s Settings) retention(tenantChosen bool) (time.Duration, error) {
+func (s Settings) retention(tenant bool) (time.Duration, error) {
+	if tenant {
+		return 0, nil
+	}
 	raw := strings.TrimSpace(s.Retention)
 	if raw == "" {
-		if tenantChosen {
-			return 0, nil
-		}
 		return defaultRetention, nil
 	}
 	d, err := time.ParseDuration(raw)
