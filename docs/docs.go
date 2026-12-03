@@ -13376,6 +13376,10 @@ const docTemplate = `{
                 "gateway_id": {
                     "type": "string"
                 },
+                "gateway_mcp_host": {
+                    "description": "GatewayMCPHost is the host the gateway's MCP plane is published on, the\nsame on every plane's events; empty when it cannot be computed.",
+                    "type": "string"
+                },
                 "ip": {
                     "type": "string"
                 },
