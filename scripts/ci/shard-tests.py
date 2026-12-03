@@ -14,7 +14,9 @@ import os
 import re
 import sys
 
-TEST_FUNC = re.compile(r"^func (Test\w+)\(\w+ \*testing\.T\)", re.MULTILINE)
+# Every top-level func go test would run: Test, then end of name or a non-lowercase
+# character, whatever the parameter is called or however it is wrapped.
+TEST_FUNC = re.compile(r"^func (Test(?:[^a-z\W]\w*)?)\s*\(", re.MULTILINE)
 
 
 def main() -> None:
@@ -35,7 +37,7 @@ def main() -> None:
     tests = []
     for path in sorted(glob.glob(os.path.join(directory, "*_test.go"))):
         with open(path) as f:
-            tests += TEST_FUNC.findall(f.read())
+            tests += [t for t in TEST_FUNC.findall(f.read()) if t != "TestMain"]
     if len(tests) != len(set(tests)):
         sys.exit("duplicate test names in " + directory)
     if not tests:

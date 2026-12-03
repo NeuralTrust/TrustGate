@@ -26,7 +26,6 @@ jobs:
       - name: Check license headers
         run: make license-check
 
-  # Lint only: the tests run sharded in unit-tests-shards.
   unit-tests:
     uses: NeuralTrust/workflows/.github/workflows/tests.yml@main
     # tests.yml's lint and test jobs both request contents: read + id-token: write.
@@ -80,6 +79,7 @@ jobs:
       - name: Run unit tests (shard ${{ matrix.shard }}/3)
         run: |
           pkgs=$(python3 scripts/ci/shard-packages.py ${{ matrix.shard }} 3 ./pkg/...)
+          test -n "$pkgs"
           go test -v -race -count=1 -coverprofile=coverage-${{ matrix.shard }}.txt -covermode=atomic $pkgs
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -327,13 +327,19 @@ jobs:
 
       # -p 1 below also builds one package at a time. -exec true compiles every
       # test binary in parallel first and runs none of them.
+      # Every tests/functional package but the sharded top-level one, so a new subpackage runs here unasked.
+      - name: List repository test packages
+        run: |
+          pkgs=$(go list -tags functional ./tests/functional/... | grep -vx 'github.com/NeuralTrust/TrustGate/tests/functional' | tr '\n' ' ')
+          echo "REPOSITORY_PACKAGES=${pkgs}./pkg/infra/database/migrations" >> "$GITHUB_ENV"
+
       - name: Compile repository tests
-        run: go test -tags functional -race -count=1 -exec true ./tests/functional/repositories/... ./pkg/infra/database/migrations
+        run: go test -tags functional -race -count=1 -exec true $REPOSITORY_PACKAGES
 
       - name: Run repository tests
         env:
           PG_TEST_URL: postgres://postgres:postgres@localhost:5432/trustgate_repo_test?sslmode=disable
-        run: go test -tags functional -v -race -count=1 -p 1 ./tests/functional/repositories/... ./pkg/infra/database/migrations
+        run: go test -tags functional -v -race -count=1 -p 1 $REPOSITORY_PACKAGES
 
       - name: Verify Config Sync sockets and regional routes
         run: |
