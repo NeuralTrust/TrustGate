@@ -33,6 +33,22 @@ const (
 	ColumnClientTraceID = "client_trace_id"
 	// ColumnMCPSessionID is the Mcp-Session-Id header of an MCP request.
 	ColumnMCPSessionID = "mcp_session_id"
+
+	// ColumnGatewayMCPHost is the host the gateway's MCP plane is published on.
+	ColumnGatewayMCPHost = "gateway_mcp_host"
+	// ColumnURLPath is the request path, e.g. /<consumer slug>/mcp.
+	ColumnURLPath = "url_path"
+	// ColumnConsumerID is the consumer that served the request.
+	ColumnConsumerID = "consumer_id"
+	// ColumnConsumerName is the name of the consumer that served the request.
+	ColumnConsumerName = "consumer_name"
+	// ColumnPrincipalMethod is how the gateway authenticated the caller.
+	ColumnPrincipalMethod = "principal_method"
+	// ColumnKeyKind is "personal" or "application" for an api key, empty for
+	// any other credential.
+	ColumnKeyKind = "key_kind"
+	// ColumnHTTPStatus is the status the client got, 0 when unknown.
+	ColumnHTTPStatus = "http_status"
 )
 
 type Migration = migrations.Migration
@@ -56,5 +72,30 @@ func InsertColumns() []string {
 		ColumnResponseBody,
 		ColumnClientTraceID,
 		ColumnMCPSessionID,
+		ColumnGatewayMCPHost,
+		ColumnURLPath,
+		ColumnConsumerID,
+		ColumnConsumerName,
+		ColumnPrincipalMethod,
+		ColumnKeyKind,
+		ColumnHTTPStatus,
+	}
+}
+
+// MetadataColumns are the request metadata columns of the table, named and
+// filled like the trustgate_events columns of the same name so a Data Plane
+// reader derives the same facts from either store. They stay out of
+// ReadColumns and RawColumns: the SaaS raw record does not carry them, and a
+// reader selects them only once the table has them. Rows written before
+// SchemaVersion 4 read empty strings and 0, which means unknown.
+func MetadataColumns() []string {
+	return []string{
+		ColumnGatewayMCPHost,
+		ColumnURLPath,
+		ColumnConsumerID,
+		ColumnConsumerName,
+		ColumnPrincipalMethod,
+		ColumnKeyKind,
+		ColumnHTTPStatus,
 	}
 }

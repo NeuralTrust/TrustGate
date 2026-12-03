@@ -31,8 +31,9 @@ func TestDataClassIsRaw(t *testing.T) {
 
 func TestBuildInsertSQL(t *testing.T) {
 	t.Parallel()
-	want := "INSERT INTO " + metrics.TableName + " (trace_id, gateway_id, tenant_id, occurred_on, schema_version, request_body, response_body, client_trace_id, mcp_session_id) " +
-		"VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (trace_id) DO NOTHING"
+	want := "INSERT INTO " + metrics.TableName + " (trace_id, gateway_id, tenant_id, occurred_on, schema_version, request_body, response_body, client_trace_id, mcp_session_id, " +
+		"gateway_mcp_host, url_path, consumer_id, consumer_name, principal_method, key_kind, http_status) " +
+		"VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (trace_id) DO NOTHING"
 	assert.Equal(t, want, buildInsertSQL(metrics.TableName))
 }
 
@@ -70,6 +71,71 @@ func TestToRecordMapsSensibleViewAndStampsSchemaVersion(t *testing.T) {
 	assert.Equal(t, "mcp-sess-1", *rec.MCPSessionID)
 }
 
+func TestInsertFieldsFollowInsertColumns(t *testing.T) {
+	t.Parallel()
+	cols := make([]string, len(insertFields))
+	for i, f := range insertFields {
+		cols[i] = f.column
+	}
+	assert.Equal(t, metrics.InsertColumns(), cols, "insert args must bind in the order of the insert columns")
+}
+
+func TestToRecordMapsTheRequestMetadata(t *testing.T) {
+	t.Parallel()
+
+	evt := events.Event{
+		TraceID:         "t3",
+		GatewayID:       "g3",
+		GatewayMCPHost:  "default-70293662.mcp.dev.neuraltrust.ai",
+		Consumer:        events.Consumer{ID: "c-1", Name: "billing"},
+		PrincipalMethod: "api_key",
+		AuthKind:        "application",
+		Request:         events.Request{Body: "{}", Path: "/billing/mcp"},
+		Response:        events.Response{StatusCode: 403},
+	}
+
+	rec := toRecord(evt.SensibleView())
+
+	assert.Equal(t, "default-70293662.mcp.dev.neuraltrust.ai", rec.GatewayMCPHost)
+	assert.Equal(t, "/billing/mcp", rec.URLPath)
+	assert.Equal(t, "c-1", rec.ConsumerID)
+	assert.Equal(t, "billing", rec.ConsumerName)
+	assert.Equal(t, "api_key", rec.PrincipalMethod)
+	assert.Equal(t, "application", rec.KeyKind)
+	assert.Equal(t, int32(403), rec.HTTPStatus)
+
+	args := insertArgs(rec)
+	require.Len(t, args, len(metrics.InsertColumns()))
+	for i, col := range metrics.InsertColumns() {
+		if col == metrics.ColumnHTTPStatus {
+			assert.Equal(t, int32(403), args[i])
+		}
+		if col == metrics.ColumnGatewayMCPHost {
+			assert.Equal(t, "default-70293662.mcp.dev.neuraltrust.ai", args[i])
+		}
+	}
+}
+
+func TestHTTPStatusKeepsOnlyARealStatus(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		in   int
+		want int32
+	}{
+		{in: 0, want: 0},
+		{in: 99, want: 0},
+		{in: 100, want: 100},
+		{in: 200, want: 200},
+		{in: 403, want: 403},
+		{in: 599, want: 599},
+		{in: 600, want: 0},
+		{in: -1, want: 0},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, httpStatus(tt.in), "status %d", tt.in)
+	}
+}
+
 func TestToRecordNilTeamAndResponse(t *testing.T) {
 	t.Parallel()
 
@@ -82,6 +148,12 @@ func TestToRecordNilTeamAndResponse(t *testing.T) {
 	assert.Empty(t, rec.RequestBody)
 	assert.Nil(t, rec.ClientTraceID)
 	assert.Nil(t, rec.MCPSessionID)
+	assert.Empty(t, rec.GatewayMCPHost)
+	assert.Empty(t, rec.URLPath)
+	assert.Empty(t, rec.ConsumerID)
+	assert.Empty(t, rec.PrincipalMethod)
+	assert.Empty(t, rec.KeyKind)
+	assert.Zero(t, rec.HTTPStatus)
 }
 
 func TestPublishOnClosedExporterFails(t *testing.T) {

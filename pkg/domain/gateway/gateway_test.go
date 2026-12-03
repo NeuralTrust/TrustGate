@@ -354,3 +354,27 @@ func TestCheckDomainNotReserved(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayMCPHost(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		gateway    *Gateway
+		baseDomain string
+		want       string
+	}{
+		{name: "slug under the base domain", gateway: &Gateway{Slug: "default-70293662"}, baseDomain: "mcp.dev.neuraltrust.ai", want: "default-70293662.mcp.dev.neuraltrust.ai"},
+		{name: "lowercased and trimmed", gateway: &Gateway{Slug: " GW-Abc "}, baseDomain: " .MCP.Example.Test. ", want: "gw-abc.mcp.example.test"},
+		{name: "no base domain", gateway: &Gateway{Slug: "gw-abc"}, baseDomain: "", want: ""},
+		{name: "no slug", gateway: &Gateway{}, baseDomain: "mcp.example.test", want: ""},
+		{name: "no gateway", gateway: nil, baseDomain: "mcp.example.test", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tt.gateway.MCPHost(tt.baseDomain); got != tt.want {
+				t.Fatalf("MCPHost(%q) = %q, want %q", tt.baseDomain, got, tt.want)
+			}
+		})
+	}
+}

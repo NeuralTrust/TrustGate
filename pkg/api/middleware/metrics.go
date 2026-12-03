@@ -42,6 +42,7 @@ type MetricsMiddleware struct {
 	telemetryEnabled    bool
 	enableRequestTraces bool
 	enablePluginTraces  bool
+	mcpBaseDomain       string
 }
 
 func NewMetricsMiddleware(worker appmetrics.Worker, usage appusage.RequestRecorder, cfg *config.Config) *MetricsMiddleware {
@@ -52,6 +53,7 @@ func NewMetricsMiddleware(worker appmetrics.Worker, usage appusage.RequestRecord
 		telemetryEnabled:    cfg.Telemetry.Enabled,
 		enableRequestTraces: cfg.Telemetry.EnableRequestTraces,
 		enablePluginTraces:  cfg.Telemetry.EnablePluginTraces,
+		mcpBaseDomain:       cfg.Server.MCPBaseDomain,
 	}
 }
 
@@ -192,11 +194,12 @@ func (m *MetricsMiddleware) attachTrace(c *fiber.Ctx, requestTrace *trace.Reques
 
 func (m *MetricsMiddleware) buildTraceMetadata(c *fiber.Ctx, gatewayID string, gw *gatewaydomain.Gateway) trace.Metadata {
 	meta := trace.Metadata{
-		GatewayID: gatewayID,
-		TenantID:  gw.TenantID(),
-		Path:      strings.Clone(c.Path()),
-		Method:    strings.Clone(c.Method()),
-		IP:        strings.Clone(metricsClientIP(c, m.resolveClientIP)),
+		GatewayID:      gatewayID,
+		GatewayMCPHost: gw.MCPHost(m.mcpBaseDomain),
+		TenantID:       gw.TenantID(),
+		Path:           strings.Clone(c.Path()),
+		Method:         strings.Clone(c.Method()),
+		IP:             strings.Clone(metricsClientIP(c, m.resolveClientIP)),
 	}
 	if window, ok := gw.RetentionWindow(); ok {
 		meta.RetentionWindow = window
