@@ -25,6 +25,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	installationdomain "github.com/NeuralTrust/TrustGate/pkg/domain/installation"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
+	storeaccessdomain "github.com/NeuralTrust/TrustGate/pkg/domain/storeaccess"
 )
 
 // customServer is an MCP server an admin added by URL: no catalog code, so the
@@ -219,6 +220,49 @@ func TestCustomServer_OpenModeScoperReadsNoGrantsForCatalogInstalls(t *testing.T
 	scoped, err := sc.Scope(withOpenPrincipal("ana"), rc)
 	if err != nil || len(scoped.Registries) != 1 {
 		t.Fatalf("Open with only catalog installs needs no grant read, got %+v / %v", scoped.Registries, err)
+	}
+}
+
+type unavailableGrantReader struct{ calls int }
+
+func (r *unavailableGrantReader) ListByGateway(context.Context, ids.GatewayID) ([]*storeaccessdomain.Grant, error) {
+	r.calls++
+	return nil, errors.New("grants unavailable")
+}
+
+func TestCustomServer_ScoperOnlyReadsGrantsWhenAToolCanBelongToCustom(t *testing.T) {
+	gw := ids.New[ids.GatewayKind]()
+	github := githubRegistry()
+	custom, code := customServer("Team tools")
+	grants := &unavailableGrantReader{}
+	sc := newScoperT(t,
+		&fakeInstalls{byPrincipal: []*installationdomain.Installation{
+			mustInstall(t, gw, "ana", "github"), mustInstall(t, gw, "ana", code),
+		}},
+		&fakeRegistries{items: []*registrydomain.Registry{github, custom}},
+		grants,
+	).(ToolScoper)
+	rc := &appconsumer.RoutableConsumer{Consumer: consumerdomain.BuildStoreConsumer(gw)}
+
+	for _, test := range []struct {
+		name      string
+		matches   func(*registrydomain.Registry) bool
+		wantReads int
+	}{
+		{"full surface", nil, 1},
+		{"catalog owner", func(reg *registrydomain.Registry) bool { return reg.ID == github.ID }, 0},
+		{"ambiguous owner", func(*registrydomain.Registry) bool { return true }, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			grants.calls = 0
+			scoped, err := sc.ScopeForTool(withOpenPrincipal("ana"), rc, test.matches)
+			if err != nil {
+				t.Fatalf("ScopeForTool: %v", err)
+			}
+			if len(scoped.Registries) != 1 || scoped.Registries[0].ID != github.ID || grants.calls != test.wantReads {
+				t.Fatalf("scope = %+v, grant reads = %d, want catalog and %d reads", scoped.Registries, grants.calls, test.wantReads)
+			}
+		})
 	}
 }
 

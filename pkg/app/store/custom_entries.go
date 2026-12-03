@@ -18,6 +18,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"sort"
 	"strings"
 
 	catalogdomain "github.com/NeuralTrust/TrustGate/pkg/domain/catalog"
@@ -29,8 +30,31 @@ import (
 // custom MCP servers of the gateway that codes name. Codes that are not custom
 // Store codes are ignored, and with none left no registry is read.
 func CustomEntries(ctx context.Context, lister RegistryLister, gatewayID ids.GatewayID, codes []string) ([]catalogdomain.MCPServer, error) {
+	entries, _, err := CustomEntriesMatching(ctx, lister, gatewayID, codes, nil, 0)
+	return entries, err
+}
+
+type keyedCustomEntry struct {
+	key   string
+	entry catalogdomain.MCPServer
+}
+
+func compareCustomEntries(a, b keyedCustomEntry) int {
+	return cmp.Or(cmp.Compare(a.key, b.key), cmp.Compare(a.entry.Code, b.entry.Code))
+}
+
+// CustomEntriesMatching returns the sorted first limit matches and the full match count.
+// A nonpositive limit returns all matches.
+func CustomEntriesMatching(
+	ctx context.Context,
+	lister RegistryLister,
+	gatewayID ids.GatewayID,
+	codes []string,
+	matches func(catalogdomain.MCPServer) bool,
+	limit int,
+) ([]catalogdomain.MCPServer, int, error) {
 	if lister == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
 	wanted := make(map[ids.RegistryID]struct{})
 	registryIDs := make([]ids.RegistryID, 0, len(codes))
@@ -45,17 +69,18 @@ func CustomEntries(ctx context.Context, lister RegistryLister, gatewayID ids.Gat
 		}
 	}
 	if len(registryIDs) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	registries, err := registriesByIDs(ctx, lister, gatewayID, registryIDs)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	type keyed struct {
-		key   string
-		entry catalogdomain.MCPServer
+	capacity := len(registryIDs)
+	if limit > 0 {
+		capacity = min(capacity, limit)
 	}
-	found := make([]keyed, 0, len(registryIDs))
+	found := make([]keyedCustomEntry, 0, capacity)
+	total := 0
 	for _, reg := range registries {
 		if reg == nil || !reg.Enabled || reg.MCPTarget == nil || strings.TrimSpace(reg.MCPTarget.Code) != "" {
 			continue
@@ -67,16 +92,32 @@ func CustomEntries(ctx context.Context, lister RegistryLister, gatewayID ids.Gat
 			continue
 		}
 		entry := customEntry(registrydomain.CustomStoreCode(reg.ID), reg)
-		found = append(found, keyed{key: strings.ToLower(entry.DisplayName), entry: entry})
+		if matches != nil && !matches(entry) {
+			continue
+		}
+		total++
+		candidate := keyedCustomEntry{key: strings.ToLower(entry.DisplayName), entry: entry}
+		if limit <= 0 {
+			found = append(found, candidate)
+			continue
+		}
+		pos := sort.Search(len(found), func(i int) bool { return compareCustomEntries(found[i], candidate) > 0 })
+		if pos == limit {
+			continue
+		}
+		if len(found) == limit {
+			found = found[:limit-1]
+		}
+		found = slices.Insert(found, pos, candidate)
 	}
-	slices.SortStableFunc(found, func(a, b keyed) int {
-		return cmp.Or(cmp.Compare(a.key, b.key), cmp.Compare(a.entry.Code, b.entry.Code))
-	})
+	if limit <= 0 {
+		slices.SortStableFunc(found, compareCustomEntries)
+	}
 	entries := make([]catalogdomain.MCPServer, len(found))
 	for i := range found {
 		entries[i] = found[i].entry
 	}
-	return entries, nil
+	return entries, total, nil
 }
 
 // CustomServer describes the custom server a Store code names, enabled or
