@@ -39,11 +39,87 @@ jobs:
       # v2.13.x cannot load go1.27.2's stdlib export data ("could not import
       # internal/reflectlite"); v2.14.0 can. Keep in sync with the Makefile.
       golangci_version: v2.14.0
-      coverage_enabled: true
-      test_command: |
-        go test -v -race -coverprofile=unit-coverage.txt -covermode=atomic ./pkg/...
-      setup_commands: |
-        cp .env.example .env
+      test_enabled: false
+
+  # The shared tests.yml keys its Go cache on the test command, so a sharded
+  # matrix would save one multi-GB cache per shard. The test job is inline
+  # instead: shards balanced by scripts/ci/test-weights.txt, all of them
+  # restoring the one GOCACHE that warm-go-cache.yml saves on develop.
+  unit-tests-shards:
+    name: Test (go) ${{ matrix.shard }}/3
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+
+      - name: Restore Go build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-race-cover-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-race-cover-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-
+            go-race-cover-${{ runner.os }}-1.27.4-
+
+      - name: Prepare test environment
+        run: cp .env.example .env
+
+      # -count=1: the restored GOCACHE also holds test results; never skip a test because develop passed it.
+      - name: Run unit tests (shard ${{ matrix.shard }}/3)
+        run: |
+          pkgs=$(python3 scripts/ci/shard-packages.py ${{ matrix.shard }} 3 ./pkg/...)
+          test -n "$pkgs"
+          go test -v -race -count=1 -coverprofile=coverage-${{ matrix.shard }}.txt -covermode=atomic $pkgs
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage-shard-${{ matrix.shard }}
+          path: coverage-${{ matrix.shard }}.txt
+          retention-days: 7
+
+  coverage:
+    name: Coverage
+    needs: unit-tests-shards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-shard-*
+          merge-multiple: true
+
+      - name: Merge shard profiles
+        run: |
+          { echo "mode: atomic"; cat coverage-[0-9].txt | grep -v '^mode:'; } > coverage.txt
+          {
+            echo "## Coverage Report"
+            echo
+            echo "**Total coverage: $(go tool cover -func=coverage.txt | grep '^total:' | awk '{print $NF}')**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-coverage.txt
+          path: coverage.txt
+          retention-days: 7
 
   metrics-module:
     name: Metrics Schema Module
@@ -74,9 +150,17 @@ jobs:
           install-mode: goinstall
           working-directory: pkg/metrics
 
-  functional-tests:
-    name: Functional Tests
+  # tests/functional is one package, so its shards split it by top-level test
+  # (scripts/ci/shard-tests.py, balanced by functional-weights.txt). Every shard
+  # boots its own planes against its own Postgres and Redis.
+  functional-tests-shards:
+    name: Functional Tests ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
 
     services:
       redis:
@@ -104,8 +188,18 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
-          check-latest: true
-          cache: true
+          cache: false
+
+      - name: Restore Go build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-functional-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-functional-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-
+            go-functional-${{ runner.os }}-1.27.4-
 
       # psql and redis-cli run inside the service containers, so the job does not
       # depend on the Ubuntu package mirrors being reachable from the runner.
@@ -113,7 +207,7 @@ jobs:
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           REDIS_CONTAINER: ${{ job.services.redis.id }}
-        run: |
+        run: &wait-for-services |
           echo "Waiting for PostgreSQL to be ready..."
           for i in {1..120}; do
             if docker exec "$POSTGRES_CONTAINER" psql -U postgres -d postgres -c "SELECT 1;" > /dev/null 2>&1; then
@@ -154,6 +248,69 @@ jobs:
           echo "" >> .env.functional
           echo "OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}" >> .env.functional
 
+      # -count=1: the restored GOCACHE also holds test results; never skip a test because develop passed it.
+      - name: Run functional tests (shard ${{ matrix.shard }}/3)
+        run: |
+          pattern=$(python3 scripts/ci/shard-tests.py ${{ matrix.shard }} 3 tests/functional)
+          go test -tags functional -v -race -count=1 -run "$pattern" ./tests/functional
+
+  # The Postgres-backed packages outside tests/functional itself. They share
+  # one database, hence -p 1.
+  functional-integration-tests:
+    name: Functional Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      redis:
+        image: redis
+        ports:
+          - 6379:6379
+      postgres:
+        image: postgres:13
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+
+      - name: Restore Go build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-functional-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-functional-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-
+            go-functional-${{ runner.os }}-1.27.4-
+
+      - name: Wait for services to be ready
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: *wait-for-services
+
+      - name: Copy environment files
+        run: |
+          cp .env.example .env
+          cp .env.functional.example .env.functional
+
       - name: Create repository integration test database
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
@@ -168,10 +325,22 @@ jobs:
           docker exec "$POSTGRES_CONTAINER" psql -U postgres -d postgres \
             -c "CREATE DATABASE sensible_pg_test;" || true
 
-      - name: Run Functional tests
+      # -p 1 below also builds one package at a time. -exec true compiles every
+      # test binary in parallel first and runs none of them.
+      # Every tests/functional package but the sharded top-level one, so a new subpackage runs here unasked.
+      - name: List repository test packages
+        run: |
+          all=$(go list -tags functional ./tests/functional/...)
+          pkgs=$(printf '%s\n' "$all" | grep -vx 'github.com/NeuralTrust/TrustGate/tests/functional' | tr '\n' ' ')
+          echo "REPOSITORY_PACKAGES=${pkgs}./pkg/infra/database/migrations" >> "$GITHUB_ENV"
+
+      - name: Compile repository tests
+        run: go test -tags functional -race -count=1 -exec true $REPOSITORY_PACKAGES
+
+      - name: Run repository tests
         env:
           PG_TEST_URL: postgres://postgres:postgres@localhost:5432/trustgate_repo_test?sslmode=disable
-        run: go test -tags functional -v -race -count=1 -p 1 ./tests/functional/... ./pkg/infra/database/migrations
+        run: go test -tags functional -v -race -count=1 -p 1 $REPOSITORY_PACKAGES
 
       - name: Verify Config Sync sockets and regional routes
         run: |
@@ -187,6 +356,18 @@ jobs:
         env:
           TEST_DB_NAME: postgres
         run: go test -tags integration -race -count=1 ./pkg/infra/database/
+
+  # Stable name for branch protection and the tools that look for it: the jobs above carry the work.
+  functional-tests:
+    name: Functional Tests
+    needs: [functional-tests-shards, functional-integration-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every functional job
+        run: |
+          test "${{ needs.functional-tests-shards.result }}" = "success"
+          test "${{ needs.functional-integration-tests.result }}" = "success"
 
   openapi-drift:
     name: OpenAPI Drift
