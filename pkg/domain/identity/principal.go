@@ -41,9 +41,8 @@ const (
 	// principal is the key's owner, with the groups the platform recorded on
 	// the key, and nothing renames it to an application subject.
 	MethodPersonalKey Method = "personal_key"
-	// MethodPlayground is a console playground token. It names the console
-	// user it was minted for and authorizes nothing outside the playground; it
-	// only labels the caller in telemetry.
+	// MethodPlayground labels, in telemetry only, a request authenticated by a
+	// console playground token. No principal is built with it.
 	MethodPlayground Method = "playground"
 )
 

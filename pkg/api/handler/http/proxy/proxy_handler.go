@@ -779,10 +779,11 @@ func stampCallerTrace(c *fiber.Ctx, authCtx *appauth.AuthContext) {
 		return
 	}
 	// A playground token is the only credential that resolves no identity
-	// principal. Record the console user it was minted for, so the event does
-	// not read as an unauthenticated request.
+	// principal. Record only how it authenticated, so the event does not read
+	// as an unauthenticated request; the subject stays empty so no user id
+	// reaches the guardrails.
 	if authCtx != nil && authCtx.Method == appauth.MethodPlayground {
-		rt.SetPrincipalIdentity(authCtx.Subject, string(identity.MethodPlayground), "")
+		rt.SetPrincipalIdentity("", string(identity.MethodPlayground), "")
 	}
 }
 
