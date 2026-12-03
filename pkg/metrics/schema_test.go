@@ -52,7 +52,7 @@ func TestMigrationsReturnsIndependentSlices(t *testing.T) {
 
 func TestInsertColumnsSubsetOfReadColumns(t *testing.T) {
 	read := make(map[string]bool)
-	for _, c := range ReadColumns() {
+	for _, c := range append(ReadColumns(), MetadataColumns()...) {
 		read[c] = true
 	}
 	for _, c := range InsertColumns() {
@@ -87,6 +87,28 @@ func TestMigrationsAddEveryInsertColumn(t *testing.T) {
 	for _, c := range InsertColumns() {
 		if !strings.Contains(ddl.String(), c) {
 			t.Errorf("insert column %q is created by no migration", c)
+		}
+	}
+}
+
+func TestMetadataColumnsAreInsertedButNotRawOrRead(t *testing.T) {
+	insert := make(map[string]bool)
+	for _, c := range InsertColumns() {
+		insert[c] = true
+	}
+	read := make(map[string]bool)
+	for _, c := range ReadColumns() {
+		read[c] = true
+	}
+	for _, c := range RawColumns() {
+		read[c.Name] = true
+	}
+	for _, c := range MetadataColumns() {
+		if !insert[c] {
+			t.Errorf("metadata column %q is not inserted", c)
+		}
+		if read[c] {
+			t.Errorf("metadata column %q must stay out of ReadColumns and RawColumns", c)
 		}
 	}
 }

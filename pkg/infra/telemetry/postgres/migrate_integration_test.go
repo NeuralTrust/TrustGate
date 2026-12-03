@@ -147,6 +147,61 @@ func TestExporterInsertsSensibleRowIdempotently(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// The pipeline hands a raw exporter the sensible view of the event, so the
+// request metadata has to survive that view to reach its columns.
+func TestExporterStoresTheRequestMetadataOfTheSensibleView(t *testing.T) {
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, integrationDSN(t))
+	require.NoError(t, err)
+	require.NoError(t, runMigrations(ctx, pool, discardLogger()))
+
+	e := newExporter(pool, metrics.TableName, discardLogger())
+	defer e.Close()
+
+	trace := "meta-" + time.Now().Format("150405.000000000")
+	full := events.Event{
+		TraceID:         trace,
+		GatewayID:       "279dc1eb-3141-41a4-8cb1-2f352cdf3e0b",
+		TenantID:        "tm",
+		OccurredOn:      time.Now().UnixMilli(),
+		GatewayMCPHost:  "default-70293662.mcp.dev.neuraltrust.ai",
+		Consumer:        events.Consumer{ID: "570e570e-5701-4570-8570-e570e570e570", Name: "MCP Store"},
+		PrincipalMethod: "api_key",
+		AuthKind:        "personal",
+		IP:              "10.0.0.1",
+		Request:         events.Request{Body: "{}", Path: "/store/mcp", Method: "POST"},
+		Response:        events.Response{StatusCode: 403},
+	}
+	view := full.SensibleView()
+	require.NoError(t, e.Publish(ctx, &view))
+
+	var host, path, consumerID, consumerName, method, keyKind string
+	var status int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT gateway_mcp_host, url_path, consumer_id, consumer_name, principal_method, key_kind, http_status FROM "+
+			metrics.TableName+" WHERE trace_id=$1", trace,
+	).Scan(&host, &path, &consumerID, &consumerName, &method, &keyKind, &status))
+	require.Equal(t, "default-70293662.mcp.dev.neuraltrust.ai", host)
+	require.Equal(t, "/store/mcp", path)
+	require.Equal(t, "570e570e-5701-4570-8570-e570e570e570", consumerID)
+	require.Equal(t, "MCP Store", consumerName)
+	require.Equal(t, "api_key", method)
+	require.Equal(t, "personal", keyKind)
+	require.Equal(t, 403, status)
+
+	bare := "bare-" + trace
+	require.NoError(t, e.Publish(ctx, &events.Event{TraceID: bare, GatewayID: "g", Request: events.Request{Body: "b"}}))
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT gateway_mcp_host, url_path, consumer_id, consumer_name, principal_method, key_kind, http_status FROM "+
+			metrics.TableName+" WHERE trace_id=$1", bare,
+	).Scan(&host, &path, &consumerID, &consumerName, &method, &keyKind, &status))
+	require.Equal(t, []string{"", "", "", "", "", ""}, []string{host, path, consumerID, consumerName, method, keyKind})
+	require.Zero(t, status)
+
+	_, err = pool.Exec(ctx, "DELETE FROM "+metrics.TableName+" WHERE trace_id = ANY($1)", []string{trace, bare})
+	require.NoError(t, err)
+}
+
 func TestRunMigrationsUpgradesAnExistingTableAndOldRowsReadNull(t *testing.T) {
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, integrationDSN(t))
@@ -174,6 +229,15 @@ func TestRunMigrationsUpgradesAnExistingTableAndOldRowsReadNull(t *testing.T) {
 	).Scan(&clientTraceID, &mcpSessionID))
 	require.Nil(t, clientTraceID)
 	require.Nil(t, mcpSessionID)
+
+	var host, path, consumerID, consumerName, method, keyKind string
+	var status int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT gateway_mcp_host, url_path, consumer_id, consumer_name, principal_method, key_kind, http_status FROM "+
+			metrics.TableName+" WHERE trace_id='old-row'",
+	).Scan(&host, &path, &consumerID, &consumerName, &method, &keyKind, &status))
+	require.Equal(t, []string{"", "", "", "", "", ""}, []string{host, path, consumerID, consumerName, method, keyKind})
+	require.Zero(t, status, "a row written before the status column reads 0, unknown")
 
 	_, err = pool.Exec(ctx, "DELETE FROM "+metrics.TableName+" WHERE trace_id='old-row'")
 	require.NoError(t, err)

@@ -24,4 +24,12 @@ type SensibleRecord struct {
 	ResponseBody  *string `db:"response_body" json:"response_body,omitempty"`
 	ClientTraceID *string `db:"client_trace_id" json:"client_trace_id,omitempty"`
 	MCPSessionID  *string `db:"mcp_session_id" json:"mcp_session_id,omitempty"`
+
+	GatewayMCPHost  string `db:"gateway_mcp_host" json:"gateway_mcp_host"`
+	URLPath         string `db:"url_path" json:"url_path"`
+	ConsumerID      string `db:"consumer_id" json:"consumer_id"`
+	ConsumerName    string `db:"consumer_name" json:"consumer_name"`
+	PrincipalMethod string `db:"principal_method" json:"principal_method"`
+	KeyKind         string `db:"key_kind" json:"key_kind"`
+	HTTPStatus      int32  `db:"http_status" json:"http_status"`
 }

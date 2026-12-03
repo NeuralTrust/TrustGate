@@ -71,6 +71,7 @@ func (b *Builder) Build(
 		Kind:             events.KindLLM,
 		TraceID:          traceID,
 		GatewayID:        meta.GatewayID,
+		GatewayMCPHost:   meta.GatewayMCPHost,
 		TenantID:         meta.TenantID,
 		Timestamp:        startTime.UTC().Format(time.RFC3339),
 		OccurredOn:       startTime.UnixMilli(),

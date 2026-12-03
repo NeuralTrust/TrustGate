@@ -25,16 +25,20 @@ import (
 )
 
 type Metadata struct {
-	GatewayID    string
-	TenantID     string
-	ConsumerID   string
-	ConsumerName string
-	AuthID       string
-	Path         string
-	Method       string
-	IP           string
-	SessionID    string
-	Kind         string
+	GatewayID string
+	// GatewayMCPHost is the host the resolved gateway's MCP plane is published
+	// on (Gateway.MCPHost under MCP_BASE_DOMAIN), never the Host the client
+	// sent; empty when it cannot be computed.
+	GatewayMCPHost string
+	TenantID       string
+	ConsumerID     string
+	ConsumerName   string
+	AuthID         string
+	Path           string
+	Method         string
+	IP             string
+	SessionID      string
+	Kind           string
 	// ClientTraceID is the trace-id of the client's traceparent and
 	// MCPSessionID the Mcp-Session-Id of an MCP request; empty when the client
 	// sent none or sent an invalid one.

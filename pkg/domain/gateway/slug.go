@@ -17,6 +17,7 @@ package gateway
 import (
 	"crypto/rand"
 	"fmt"
+	"strings"
 )
 
 const (
@@ -48,4 +49,19 @@ func NewSlug() (string, error) {
 			}
 		}
 	}
+}
+
+// MCPHost is the host a gateway's MCP plane is published on: the slug under
+// baseDomain, lowercased, with no scheme or port. It is empty when either part
+// is missing, so a caller never falls back to the host a client sent.
+func (g *Gateway) MCPHost(baseDomain string) string {
+	if g == nil {
+		return ""
+	}
+	slug := NormalizeSlug(g.Slug)
+	baseDomain = strings.Trim(strings.ToLower(strings.TrimSpace(baseDomain)), ".")
+	if slug == "" || baseDomain == "" {
+		return ""
+	}
+	return slug + "." + baseDomain
 }
