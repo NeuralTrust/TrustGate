@@ -24,11 +24,21 @@ const VersionTableDDL = `CREATE TABLE IF NOT EXISTS trustgate_migration_versions
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );`
 
+// Migration is one step of the sensible store's schema.
 type Migration struct {
 	ID      string
 	Name    string
 	UpSQL   string
 	DownSQL string
+	// Concurrent marks a migration that is a single CREATE INDEX CONCURRENTLY
+	// statement. Building an index on a large table locks writes unless it is
+	// concurrent, and a concurrent build cannot run in a transaction and may
+	// outlast startup, so it is built in the background, outside one.
+	Concurrent bool
+	// Index is the index a Concurrent migration builds. A concurrent build
+	// that fails leaves the index INVALID, and IF NOT EXISTS would then skip
+	// it forever, so an invalid one is dropped before the build is retried.
+	Index string
 }
 
 var registry []Migration

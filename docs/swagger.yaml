@@ -4005,6 +4005,11 @@ definitions:
         $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_infra_metrics_events.EndUser'
       gateway_id:
         type: string
+      gateway_mcp_host:
+        description: |-
+          GatewayMCPHost is the host the gateway's MCP plane is published on, the
+          same on every plane's events; empty when it cannot be computed.
+        type: string
       ip:
         type: string
       is_flagged:

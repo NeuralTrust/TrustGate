@@ -125,15 +125,13 @@ func TestIsModelAllowedWildcard(t *testing.T) {
 	assert.False(t, isModelAllowed("gemini-*", []string{"gemini-*"}))
 }
 
-func TestBuildRequestURL(t *testing.T) {
-	c := &client{}
-
+func TestCompletionURL(t *testing.T) {
 	t.Run("credentials are not needed to build the URL", func(t *testing.T) {
 		cfg := &providers.Config{
 			Model:   "gemini-2.5-flash",
 			Options: map[string]any{"project": "p", "location": "us-central1"},
 		}
-		_, err := c.buildRequestURL(cfg, []byte(`{}`), false)
+		_, err := completionURL(cfg, []byte(`{}`), false)
 		require.NoError(t, err)
 	})
 
@@ -143,7 +141,7 @@ func TestBuildRequestURL(t *testing.T) {
 			Model:       "m",
 			Options:     map[string]any{"location": "l"},
 		}
-		_, err := c.buildRequestURL(cfg, []byte(`{}`), false)
+		_, err := completionURL(cfg, []byte(`{}`), false)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "project")
 	})
@@ -154,7 +152,7 @@ func TestBuildRequestURL(t *testing.T) {
 			Model:       "gemini-2.5-flash",
 			Options:     map[string]any{"project": "p", "location": "global"},
 		}
-		url, err := c.buildRequestURL(cfg, []byte(`{}`), false)
+		url, err := completionURL(cfg, []byte(`{}`), false)
 		require.NoError(t, err)
 		assert.Equal(t,
 			"https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/google/models/gemini-2.5-flash:generateContent",
@@ -168,7 +166,7 @@ func TestBuildRequestURL(t *testing.T) {
 			Model:       "gemini-2.5-flash",
 			Options:     map[string]any{"project": "p", "location": " Europe-West1 "},
 		}
-		url, err := c.buildRequestURL(cfg, []byte(`{}`), false)
+		url, err := completionURL(cfg, []byte(`{}`), false)
 		require.NoError(t, err)
 		assert.Equal(t,
 			"https://europe-west1-aiplatform.googleapis.com/v1/projects/p/locations/europe-west1/publishers/google/models/gemini-2.5-flash:generateContent",
@@ -182,7 +180,7 @@ func TestBuildRequestURL(t *testing.T) {
 			Model:       "gemini-2.5-flash",
 			Options:     map[string]any{"project": "p", "location": "us-central1"},
 		}
-		url, err := c.buildRequestURL(cfg, []byte(`{}`), false)
+		url, err := completionURL(cfg, []byte(`{}`), false)
 		require.NoError(t, err)
 		assert.Equal(t,
 			"https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent",
@@ -236,7 +234,7 @@ func TestBuildEmbeddingsURL(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "http://127.0.0.1:9/v1/text-embedding-004:embedContent", url)
 
-		chatURL, err := c.buildRequestURL(cfg, []byte(`{}`), false)
+		chatURL, err := completionURL(cfg, []byte(`{}`), false)
 		require.NoError(t, err)
 		assert.Contains(t, chatURL, "aiplatform.googleapis.com")
 		assert.Contains(t, chatURL, ":generateContent")
@@ -360,4 +358,9 @@ func TestEmbeddings_EmbedContentKeepsTheModel(t *testing.T) {
 	}, []byte(body))
 	require.NoError(t, err)
 	assert.Equal(t, body, string(gotBody))
+}
+
+func completionURL(cfg *providers.Config, body []byte, stream bool) (string, error) {
+	target, err := resolveCompletionTarget(cfg, body, stream)
+	return target.url, err
 }

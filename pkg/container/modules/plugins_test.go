@@ -22,6 +22,7 @@ import (
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
 	cachemocks "github.com/NeuralTrust/TrustGate/pkg/infra/cache/mocks"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/alinia"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/openaimoderation"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/stretchr/testify/assert"
@@ -59,6 +60,7 @@ func TestNewPluginRegistry_SupportedProtocolsMatrix(t *testing.T) {
 		"openai_moderation":     {appplugins.ProtocolLLM},
 		"bedrock_guardrail":     {appplugins.ProtocolLLM},
 		"azure_content_safety":  {appplugins.ProtocolLLM},
+		"alinia":                {appplugins.ProtocolLLM},
 		"semantic_cache":        {appplugins.ProtocolLLM},
 	}
 	for slug, protocols := range want {
@@ -124,7 +126,7 @@ func TestNewPluginRegistry_ContentReaderSet(t *testing.T) {
 			got = append(got, name)
 		}
 	}
-	assert.ElementsMatch(t, []string{"azure_content_safety", "openai_moderation", "semantic_cache"}, got)
+	assert.ElementsMatch(t, []string{"alinia", "azure_content_safety", "openai_moderation", "semantic_cache"}, got)
 }
 
 // TestNewPluginRegistry_LocalRewriterSet pins which rewriters the planner runs
@@ -210,6 +212,7 @@ func TestNewPluginRegistry_RetiredSettingsSet(t *testing.T) {
 		"google_model_armor":   {"timeout", "on_timeout", "streaming"},
 		"openai_moderation":    {"timeout", "on_timeout", "on_mask_failure", "streaming"},
 		"azure_content_safety": {"timeout", "on_timeout", "on_mask_failure", "streaming"},
+		"alinia":               {"timeout", "on_timeout", "on_mask_failure", "streaming"},
 		"regex_replace":        {"on_error", "on_timeout", "timeout", "streaming"},
 	}
 	for slug, want := range kept {
@@ -261,6 +264,9 @@ func TestNewPluginRegistry_StreamInspectorsRefuseANewStreamingOptOut(t *testing.
 		},
 		"google_model_armor": func() map[string]any {
 			return map[string]any{"project": "proj", "location": "us-central1", "template": "tmpl-1"}
+		},
+		"alinia": func() map[string]any {
+			return map[string]any{"api_key": "k", "detection_config_id": "3f2b8c1e-5d4a-4e6b-9c7d-1a2b3c4d5e6f"}
 		},
 		"regex_replace": func() map[string]any {
 			return map[string]any{
@@ -320,4 +326,26 @@ func TestCredentialPluginsSayWhereTheirCredentialsGo(t *testing.T) {
 	if checked < 5 {
 		t.Fatalf("checked %d credential plugins, want every registered one", checked)
 	}
+}
+
+// The catalog copies Alinia's default endpoint as a literal (pkg/app may not
+// import infra), so this ties the two: the console prefills what the plugin
+// treats as its default.
+func TestAliniaCatalogDefaultEndpointIsThePlugins(t *testing.T) {
+	reg := newTestPluginRegistry(t)
+	var found bool
+	for _, group := range appplugins.NewCatalogService(reg).Catalog().Groups {
+		for _, item := range group.Items {
+			if item.Slug != alinia.PluginName {
+				continue
+			}
+			for _, f := range item.SettingsSchema.Fields {
+				if f.Key == "endpoint" {
+					found = true
+					assert.Equal(t, alinia.DefaultEndpoint, f.Default)
+				}
+			}
+		}
+	}
+	require.True(t, found, "the alinia catalog entry has an endpoint field")
 }

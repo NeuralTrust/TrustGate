@@ -326,6 +326,23 @@ func stampRequestIdentity(c *fiber.Ctx, rt *trace.RequestTrace, rc *appconsumer.
 		email = surface.ConnectedEmail(c.UserContext(), rc.Consumer.GatewayID, p.Subject)
 	}
 	rt.SetPrincipalIdentity(subject, string(p.Method), email)
+	groupID, _ := c.Locals(middleware.KeyGroupIDLocal).(string)
+	rt.SetAuthKey(keyKind(p.Method), groupID)
+}
+
+// keyKind is what kind of api key authenticated an MCP request, named as the
+// LLM plane names it: a person's own key (a personal or a group key) is
+// personal, any other api key is an application's. Any other credential is
+// not a key and has no kind.
+func keyKind(method identity.Method) string {
+	switch method {
+	case identity.MethodPersonalKey:
+		return trace.AuthKindPersonal
+	case identity.MethodAPIKey:
+		return trace.AuthKindApplication
+	default:
+		return ""
+	}
 }
 
 func (h *Handler) recordInitialize(c *fiber.Ctx) {

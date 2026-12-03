@@ -60,14 +60,24 @@ func (h *RegisterHandler) Handle(c *fiber.Ctx) error {
 		return err
 	}
 	var req appoauth.RegisterRequest
-	if err := c.BodyParser(&req); err != nil {
-		return fiber.NewError(fiber.StatusBadRequest, "invalid client registration request")
+	if err := parseRegistration(c, &req); err != nil {
+		return err
 	}
 	res, err := h.metadata.RegisterClient(c.UserContext(), c.BaseURL(), req)
 	if err != nil {
 		return h.writeError(c, err)
 	}
 	return httpio.WriteCreated(c, res)
+}
+
+func parseRegistration(c *fiber.Ctx, req *appoauth.RegisterRequest) error {
+	if len(c.BodyRaw()) > appoauth.MaxRegistrationBodyBytes {
+		return fiber.ErrRequestEntityTooLarge
+	}
+	if err := c.BodyParser(req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid client registration request")
+	}
+	return nil
 }
 
 // checkSource reports whether the request may proceed; when it may not, the
@@ -101,8 +111,8 @@ func (h *RegisterHandler) Read(c *fiber.Ctx) error {
 // Update replaces the metadata of one registration.
 func (h *RegisterHandler) Update(c *fiber.Ctx) error {
 	var req appoauth.RegisterRequest
-	if err := c.BodyParser(&req); err != nil {
-		return fiber.NewError(fiber.StatusBadRequest, "invalid client registration request")
+	if err := parseRegistration(c, &req); err != nil {
+		return err
 	}
 	// RFC 7592 section 2.2 requires the body to name the client it addresses.
 	// A mismatch is a client-side error, not a licence to update whatever the
@@ -132,6 +142,10 @@ func (h *RegisterHandler) Delete(c *fiber.Ctx) error {
 func (h *RegisterHandler) writeError(c *fiber.Ctx, err error) error {
 	var oauthErr *appoauth.OAuthError
 	switch {
+	case errors.Is(err, appoauth.ErrRegistrationCapacity):
+		return fiber.NewError(fiber.StatusTooManyRequests, "client registration capacity reached")
+	case errors.Is(err, appoauth.ErrRegistrationStoreUnavailable):
+		return fiber.NewError(fiber.StatusServiceUnavailable, "client registration is temporarily unavailable")
 	case errors.Is(err, appoauth.ErrClientNotFound), errors.Is(err, appoauth.ErrRegistrationForbidden):
 		return fiber.NewError(fiber.StatusUnauthorized, "invalid registration access token")
 	case errors.Is(err, appoauth.ErrRegistrationUnavailable), errors.As(err, &oauthErr):

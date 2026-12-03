@@ -359,6 +359,7 @@ func API(c *container.Container) error {
 	if err := c.Provide(func(cc cache.Client, cfg *config.Config) *infraoauth.Store {
 		store := infraoauth.NewStore(cc.RedisClient())
 		store.SetDefaultIDPSessionMaxAge(cfg.Server.MCPDefaultIdP.SessionMaxAge)
+		store.SetRegistrationQuota(cfg.RegistrationQuota)
 		return store
 	}); err != nil {
 		return err

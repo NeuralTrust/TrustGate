@@ -127,6 +127,62 @@ func TestPricingResolver_OpenAICompatibleFallsBackToOpenAIPrices(t *testing.T) {
 	assert.Equal(t, 2, repo.calls, "compatible hit must stay cached under openai_compatible key")
 }
 
+func TestPricingResolver_VertexBareIDUsesTheDefaultVersionPrice(t *testing.T) {
+	repo := &priceRepo{
+		fakeRepo: newFakeRepo(),
+		byKey: map[string]*domain.Model{
+			"vertex:claude-sonnet-4-5@default": {
+				DisplayName: "Claude Sonnet 4.5",
+				InputPrice:  "0.000003",
+				OutputPrice: "0.000015",
+			},
+		},
+	}
+	resolver := newPricingResolver(repo)
+
+	got := resolver.Resolve(context.Background(), providers.ProviderVertex, "claude-sonnet-4-5")
+	require.True(t, got.Found)
+	assert.Equal(t, "Claude Sonnet 4.5", got.ModelLabel)
+	assert.InDelta(t, 0.000003, got.InputPrice, 1e-12)
+	assert.InDelta(t, 0.000015, got.OutputPrice, 1e-12)
+	assert.Equal(t, 2, repo.calls, "bare miss then @default hit")
+
+	cached := resolver.Resolve(context.Background(), providers.ProviderVertex, "claude-sonnet-4-5")
+	assert.Equal(t, got, cached)
+	assert.Equal(t, 2, repo.calls, "the bare id stays cached under its own key")
+
+	withSuffix := resolver.Resolve(context.Background(), providers.ProviderVertex, "claude-sonnet-4-5@default")
+	assert.Equal(t, got, withSuffix)
+	assert.Equal(t, 3, repo.calls, "the @default id is found directly")
+}
+
+func TestPricingResolver_VertexDefaultFallbackOnlyForBareVertexIDs(t *testing.T) {
+	repo := &priceRepo{
+		fakeRepo: newFakeRepo(),
+		byKey: map[string]*domain.Model{
+			"vertex:claude-opus-4-1@default": {DisplayName: "Claude Opus 4.1", InputPrice: "0.000015", OutputPrice: "0.000075"},
+			"anthropic:claude-sonnet-4-5":    {DisplayName: "Claude Sonnet 4.5", InputPrice: "0.000003", OutputPrice: "0.000015"},
+		},
+	}
+	resolver := newPricingResolver(repo)
+
+	assert.False(t, resolver.Resolve(context.Background(), providers.ProviderVertex, "claude-opus-4-1@20250805").Found,
+		"a pinned version is not repriced as @default")
+	assert.Equal(t, 1, repo.calls)
+
+	assert.False(t, resolver.Resolve(context.Background(), providers.ProviderBedrock, "claude-opus-4-1").Found,
+		"other providers do not fall back to @default")
+	assert.Equal(t, 2, repo.calls)
+
+	assert.True(t, resolver.Resolve(context.Background(), providers.ProviderAnthropic, "claude-sonnet-4-5").Found)
+	assert.Equal(t, 3, repo.calls, "a hit needs no fallback")
+
+	assert.False(t, resolver.Resolve(context.Background(), providers.ProviderVertex, "gemini-unknown").Found)
+	assert.Equal(t, 5, repo.calls, "a bare Vertex miss tries @default once")
+	assert.False(t, resolver.Resolve(context.Background(), providers.ProviderVertex, "gemini-unknown").Found)
+	assert.Equal(t, 5, repo.calls, "and the miss is cached")
+}
+
 func TestPricingResolver_EmptyPricesAreNotFound(t *testing.T) {
 	repo := &priceRepo{
 		fakeRepo: newFakeRepo(),

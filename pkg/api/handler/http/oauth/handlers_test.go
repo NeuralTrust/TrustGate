@@ -93,6 +93,18 @@ func (s *memFlowStore) GetGatewayClient(_ context.Context, id string) (*appoauth
 	return &c, nil
 }
 
+func (s *memFlowStore) PeekGatewayClient(ctx context.Context, id string) (*appoauth.RegisteredGatewayClient, error) {
+	return s.GetGatewayClient(ctx, id)
+}
+
+func (s *memFlowStore) UpdateGatewayClient(_ context.Context, c appoauth.RegisteredGatewayClient) error {
+	if _, ok := s.clients[c.ClientID]; !ok {
+		return appoauth.ErrClientNotFound
+	}
+	s.clients[c.ClientID] = c
+	return nil
+}
+
 func (s *memFlowStore) DeleteGatewayClient(_ context.Context, id string) error {
 	delete(s.clients, id)
 	return nil
@@ -229,5 +241,45 @@ func TestRegisterHandlerUnavailable(t *testing.T) {
 	}
 	if res.StatusCode != fiber.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", res.StatusCode)
+	}
+}
+
+type registrationStoreAtCapacity struct {
+	*memFlowStore
+	saveErr error
+}
+
+func (s registrationStoreAtCapacity) SaveGatewayClient(context.Context, appoauth.RegisteredGatewayClient) error {
+	return s.saveErr
+}
+
+func TestRegisterHandlerAdmissionErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"quota", appoauth.ErrRegistrationCapacity, fiber.StatusTooManyRequests},
+		{"store unavailable", appoauth.ErrRegistrationStoreUnavailable, fiber.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := registrationStoreAtCapacity{newMemFlowStore(), tc.err}
+			finder := &fakeCredentialFinder{oauth2: []*authdomain.Auth{oauth2Auth("https://idp.example.com", "mcp-public-client")}}
+			handler := NewRegisterHandler(appoauth.NewMetadataService(finder, nil, nil, store))
+			app := fiber.New()
+			app.Post(RegisterPath, handler.Handle)
+			req := httptest.NewRequest(fiber.MethodPost, RegisterPath, strings.NewReader(`{"redirect_uris":["https://client.example/callback"]}`))
+			req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+			res, err := app.Test(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = res.Body.Close() }()
+			if res.StatusCode != tc.status {
+				t.Fatalf("got status %d, want %d", res.StatusCode, tc.status)
+			}
+		})
 	}
 }

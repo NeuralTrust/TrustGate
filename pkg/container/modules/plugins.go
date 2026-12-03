@@ -26,6 +26,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/cache/semantic"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/database"
 	embeddingfactory "github.com/NeuralTrust/TrustGate/pkg/infra/embedding/factory"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/alinia"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/azurecontentsafety"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/bedrockguardrail"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/googlemodelarmor"
@@ -109,6 +110,7 @@ func newPluginRegistry(p pluginParams) (appplugins.Registry, error) {
 		trustguard.NewV2(p.Adapters, p.Cfg.TrustGuard.BaseURL, p.Cfg.TrustGuard.Timeout, p.Cfg.TrustGuard.ClientID, p.Cfg.TrustGuard.ClientSecret, p.Logger),
 		openaimoderation.New(p.Adapters, p.Cfg.OpenAIModeration.BaseURL, p.Cfg.OpenAIModeration.Timeout, p.Logger),
 		azurecontentsafety.New(p.Adapters, p.Logger),
+		alinia.New(p.Adapters, p.Logger),
 		bedrockguardrail.New(p.Adapters, p.Logger),
 		googlemodelarmor.New(p.Adapters, p.Cfg.ModelArmor.BaseURL, p.Cfg.ModelArmor.Timeout, p.Cfg.ModelArmor.AllowAmbientIdentity, p.Logger),
 		regexreplace.New(p.Adapters, p.Logger),

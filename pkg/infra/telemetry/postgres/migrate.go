@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/metrics"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -29,6 +30,11 @@ const unlockTimeout = 5 * time.Second
 // advisoryLockKey serializes first-time DDL across replicas that enable the
 // exporter concurrently. The value is arbitrary but must stay stable (ENG-1020).
 const advisoryLockKey int64 = 942_020
+
+// indexLockKey keeps one replica building the concurrent indexes at a time.
+// It is not advisoryLockKey: a build can take minutes, and every replica's
+// exporter build waits on that one.
+const indexLockKey int64 = 942_030
 
 // legacyVersionTableName is the shared tracking table used before it was
 // namespaced per service; kept only to migrate existing deployments.
@@ -72,7 +78,7 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger)
 		return err
 	}
 	for _, m := range metrics.Migrations() {
-		if applied[m.ID] {
+		if applied[m.ID] || m.Concurrent {
 			continue
 		}
 		if err := applyMigration(ctx, conn, m); err != nil {
@@ -98,7 +104,12 @@ END $$;`, legacyVersionTableName, metrics.MigrationVersionTable)
 	return nil
 }
 
-func appliedMigrations(ctx context.Context, conn *pgxpool.Conn) (map[string]bool, error) {
+// querier is a pooled or a dedicated connection.
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func appliedMigrations(ctx context.Context, conn querier) (map[string]bool, error) {
 	rows, err := conn.Query(ctx, "SELECT id FROM "+metrics.MigrationVersionTable)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: load applied migrations: %w", err)
@@ -130,4 +141,91 @@ func applyMigration(ctx context.Context, conn *pgxpool.Conn, m metrics.Migration
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// buildIndexes builds the pending Concurrent migrations, in order, on a
+// connection of its own with no statement timeout, and records each once it is
+// built. A replica that does not get indexLockKey leaves them to the one that
+// does; whatever is left unbuilt is retried on the next start.
+func buildIndexes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger) error {
+	conn, err := dedicatedConn(ctx, pool)
+	if err != nil {
+		return err
+	}
+	defer closeConn(conn, logger)
+
+	if _, err := conn.Exec(ctx, "SET statement_timeout = 0"); err != nil {
+		return fmt.Errorf("postgres: lift statement timeout: %w", err)
+	}
+	var locked bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", indexLockKey).Scan(&locked); err != nil {
+		return fmt.Errorf("postgres: try index build lock: %w", err)
+	}
+	if !locked {
+		return nil
+	}
+	applied, err := appliedMigrations(ctx, conn)
+	if err != nil {
+		return err
+	}
+	for _, m := range metrics.Migrations() {
+		if !m.Concurrent || applied[m.ID] {
+			continue
+		}
+		start := time.Now()
+		logger.Info("postgres: building index", slog.String("migration", m.ID), slog.String("index", m.Index))
+		if err := buildIndex(ctx, conn, m); err != nil {
+			logger.Warn("postgres: index build failed",
+				slog.String("migration", m.ID), slog.String("index", m.Index), slog.String("error", err.Error()))
+			return fmt.Errorf("postgres: build index %s (migration %s): %w", m.Index, m.ID, err)
+		}
+		logger.Info("postgres: index built",
+			slog.String("migration", m.ID), slog.String("index", m.Index), slog.Duration("took", time.Since(start)))
+	}
+	return nil
+}
+
+// buildIndex drops the index when a failed build left it invalid, builds it,
+// and records the migration. Each statement runs alone: a multi-statement
+// string is one implicit transaction, where a concurrent build cannot run.
+func buildIndex(ctx context.Context, conn *pgx.Conn, m metrics.Migration) error {
+	var invalid bool
+	if err := conn.QueryRow(ctx, `SELECT EXISTS (
+    SELECT 1 FROM pg_index i
+    JOIN pg_class c ON c.oid = i.indexrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relname = $1 AND n.nspname = current_schema() AND NOT i.indisvalid)`, m.Index).Scan(&invalid); err != nil {
+		return fmt.Errorf("check index: %w", err)
+	}
+	if invalid {
+		if _, err := conn.Exec(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+pgx.Identifier{m.Index}.Sanitize()); err != nil {
+			return fmt.Errorf("drop invalid index: %w", err)
+		}
+	}
+	if _, err := conn.Exec(ctx, m.UpSQL); err != nil {
+		return err
+	}
+	_, err := conn.Exec(ctx, "INSERT INTO "+metrics.MigrationVersionTable+" (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING", m.ID, m.Name)
+	return err
+}
+
+// dedicatedConn takes a connection out of the pool. It is opened by the pool,
+// so the pool's connect hooks (an IAM token, the dialer) apply, and hijacked:
+// the pool opens another on demand, so long work on it never holds one of the
+// few connections the inserts use, and a session setting or lock on it ends
+// when it is closed.
+func dedicatedConn(ctx context.Context, pool *pgxpool.Pool) (*pgx.Conn, error) {
+	pooled, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: acquire dedicated connection: %w", err)
+	}
+	return pooled.Hijack(), nil
+}
+
+func closeConn(conn *pgx.Conn, logger *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), unlockTimeout)
+	defer cancel()
+	if err := conn.Close(ctx); err != nil {
+		logger.Warn("postgres: close dedicated connection failed", slog.String("error", err.Error()))
+	}
 }

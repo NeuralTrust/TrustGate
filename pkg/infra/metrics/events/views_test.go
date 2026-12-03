@@ -35,12 +35,20 @@ func fullEvent() events.Event {
 		EndTimestamp:  1751760001,
 		Consumer:      events.Consumer{ID: "c-1", Name: "consumer"},
 		SessionID:     "sess-1",
-		TurnID:        "turn-1",
-		IP:            "203.0.113.7",
-		ClientTraceID: "4bf92f3577b34da6a3ce929d0e0e4736",
-		MCPSessionID:  "mcp-sess-1",
-		Status:        events.Status{Code: 200, Outcome: "ok"},
-		Security:      []string{"rule-a"},
+		AuthID:        "auth-1",
+		AuthKind:      "personal",
+
+		GatewayMCPHost:   "gw-1.mcp.example.test",
+		PrincipalSubject: "user-1",
+		PrincipalMethod:  "api_key",
+		PrincipalEmail:   "user@example.test",
+		EndUser:          &events.EndUser{ID: "end-1"},
+		TurnID:           "turn-1",
+		IP:               "203.0.113.7",
+		ClientTraceID:    "4bf92f3577b34da6a3ce929d0e0e4736",
+		MCPSessionID:     "mcp-sess-1",
+		Status:           events.Status{Code: 200, Outcome: "ok"},
+		Security:         []string{"rule-a"},
 		Request: events.Request{
 			Method:   "POST",
 			Path:     "/v1/chat",
@@ -95,7 +103,7 @@ func TestEvent_MetadataView_ExcludesBodies(t *testing.T) {
 	assert.Equal(t, evt.Response.StatusCode, meta.Response.StatusCode)
 }
 
-func TestEvent_SensibleView_OnlyBodiesAndCorrelationKeys(t *testing.T) {
+func TestEvent_SensibleView_OnlyBodiesCorrelationKeysAndRequestMetadata(t *testing.T) {
 	evt := fullEvent()
 
 	sensible := evt.SensibleView()
@@ -113,9 +121,20 @@ func TestEvent_SensibleView_OnlyBodiesAndCorrelationKeys(t *testing.T) {
 	assert.Equal(t, evt.ClientTraceID, sensible.ClientTraceID)
 	assert.Equal(t, evt.MCPSessionID, sensible.MCPSessionID)
 
+	// The request metadata a raw-only store needs to be read on its own.
+	assert.Equal(t, evt.GatewayMCPHost, sensible.GatewayMCPHost)
+	assert.Equal(t, evt.Request.Path, sensible.Request.Path)
+	assert.Equal(t, evt.Consumer, sensible.Consumer)
+	assert.Equal(t, evt.PrincipalMethod, sensible.PrincipalMethod)
+	assert.Equal(t, evt.AuthKind, sensible.AuthKind)
+	assert.Equal(t, evt.Response.StatusCode, sensible.Response.StatusCode)
+
 	assert.Empty(t, sensible.Kind)
 	assert.Empty(t, sensible.IP)
-	assert.Equal(t, events.Consumer{}, sensible.Consumer)
+	assert.Empty(t, sensible.AuthID)
+	assert.Empty(t, sensible.PrincipalSubject)
+	assert.Empty(t, sensible.PrincipalEmail)
+	assert.Nil(t, sensible.EndUser)
 	assert.Equal(t, events.Status{}, sensible.Status)
 	assert.Nil(t, sensible.Usage)
 	assert.Nil(t, sensible.Cost)
@@ -125,7 +144,6 @@ func TestEvent_SensibleView_OnlyBodiesAndCorrelationKeys(t *testing.T) {
 	assert.Nil(t, sensible.Request.Headers)
 	assert.Empty(t, sensible.Request.Method)
 	assert.Nil(t, sensible.Response.Headers)
-	assert.Zero(t, sensible.Response.StatusCode)
 }
 
 func TestEvent_Views_DoNotMutateOriginal(t *testing.T) {

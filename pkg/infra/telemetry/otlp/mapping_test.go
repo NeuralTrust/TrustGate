@@ -517,3 +517,63 @@ func TestRawEventToRecord_OmitsAbsentCorrelationIDs(t *testing.T) {
 	assert.False(t, hasTrace)
 	assert.False(t, hasSession)
 }
+
+func TestEventToRecord_EmitsTheGatewayMCPHostOnlyWhenPresent(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"resolved gateway":    "default-70293662.mcp.dev.neuraltrust.ai",
+		"host not computable": "",
+	}
+	for name, host := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			evt := fullEvent()
+			evt.GatewayMCPHost = host
+
+			got, present := attrsOf(eventToRecord(evt))["trustgate.gateway.mcp_host"]
+
+			assert.Equal(t, host != "", present)
+			if present {
+				assert.Equal(t, host, got.AsString())
+			}
+		})
+	}
+}
+
+// The hybrid raw table reads the key kind and group of the same event, so an MCP
+// record must carry them for both stores to agree.
+func TestEventToRecord_EmitsTheKeyKindOfAnMCPRequest(t *testing.T) {
+	t.Parallel()
+	evt := fullEvent()
+	evt.Kind = events.KindMCP
+	evt.AuthKind = "personal"
+	evt.AuthGroupID = "g-data"
+
+	attrs := attrsOf(eventToRecord(evt))
+
+	assert.Equal(t, "personal", attrs["trustgate.auth.kind"].AsString())
+	assert.Equal(t, "g-data", attrs["trustgate.auth.group_id"].AsString())
+	assert.Equal(t, evt.AuthKind, evt.SensibleView().AuthKind, "the hybrid row reads the same value")
+}
+
+// The sensible view carries the request metadata for the hybrid raw table; the
+// raw OTLP record must still carry none of it, so trustgate_raw is unchanged.
+func TestRawEventToRecord_EmitsNoRequestMetadata(t *testing.T) {
+	t.Parallel()
+	evt := fullEvent()
+	evt.GatewayMCPHost = "default-70293662.mcp.dev.neuraltrust.ai"
+	evt.AuthKind = "personal"
+	evt.Request.Path = "/store/mcp"
+	evt.Response.StatusCode = 403
+	raw := evt.SensibleView()
+
+	attrs := attrsOf(rawEventToRecord(&raw))
+
+	for _, key := range []string{
+		"trustgate.gateway.mcp_host", "url.path", "trustgate.consumer.id", "trustgate.consumer.name",
+		"trustgate.principal.method", "trustgate.auth.kind", "http.response.status_code",
+	} {
+		_, present := attrs[key]
+		assert.False(t, present, "raw record must not carry %s", key)
+	}
+}

@@ -224,6 +224,29 @@ func TestSplitGeminiModelActionKeepsUnknownMethodsInTheModel(t *testing.T) {
 	}
 }
 
+func TestResolveProxyPathRoutesVertexAnthropicPaths(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"/slug/v1/projects/p/locations/global/publishers/anthropic/models/claude-sonnet-4-5:rawPredict":                   "claude-sonnet-4-5",
+		"/slug/v1/projects/p/locations/us-east5/publishers/anthropic/models/claude-sonnet-4-5:streamRawPredict":           "claude-sonnet-4-5",
+		"/slug/v1beta1/projects/p/locations/europe-west1/publishers/anthropic/models/claude-opus-4-1@20250805:rawPredict": "claude-opus-4-1@20250805",
+		"/slug/v1/projects/p/locations/global/publishers/anthropic/models/claude-sonnet-4-5:streamRawPredict/":            "claude-sonnet-4-5",
+	}
+	for path, wantModel := range cases {
+		route, err := ResolveProxyPath(path)
+		if err != nil {
+			t.Fatalf("ResolveProxyPath(%q) error = %v", path, err)
+		}
+		if route.SourceFormat != adapter.FormatAnthropic || route.Capability != CapabilityChat {
+			t.Fatalf("ResolveProxyPath(%q) = %+v, want an Anthropic chat route", path, route)
+		}
+		model, _, ok := adapter.ParseVertexAnthropicPath(path)
+		if !ok || model != wantModel {
+			t.Fatalf("ParseVertexAnthropicPath(%q) = (%q, %v), want %q", path, model, ok, wantModel)
+		}
+	}
+}
+
 func TestResolveProxyPathRejectsMalformedVertexPaths(t *testing.T) {
 	t.Parallel()
 	paths := []string{
@@ -232,7 +255,16 @@ func TestResolveProxyPathRejectsMalformedVertexPaths(t *testing.T) {
 		"/slug/v1/projects/p/locations/r/publishers/google/models/:generateContent",
 		"/slug/v1/projects/p/locations/r/publishers/google/models/gemini-pro",
 		"/slug/v1/projects/p/locations/r/publishers/google/models/gemini-pro:countTokens",
-		"/slug/v1/projects/p/locations/r/publishers/anthropic/models/claude:rawPredict",
+		"/slug/v1/projects/p/locations/r/publishers/anthropic/models/claude-sonnet-4-5:generateContent",
+		"/slug/v1/projects/p/locations/r/publishers/anthropic/models/claude-sonnet-4-5:countTokens",
+		"/slug/v1/projects/p/locations/r/publishers/anthropic/models/claude-sonnet-4-5",
+		"/slug/v1/projects/p/locations/r/publishers/anthropic/models/:rawPredict",
+		"/slug/v1/projects/p/locations/r/publishers/anthropic/models/count-tokens:rawPredict",
+		"/slug/v1/projects/p/locations/r/publishers/anthropic/models/claude-haiku-4-5:countTokens:rawPredict",
+		"/slug/extra/v1/projects/p/locations/r/publishers/anthropic/models/claude-sonnet-4-5:rawPredict",
+		"/slug/v1/projects//locations/r/publishers/anthropic/models/claude-sonnet-4-5:rawPredict",
+		"/slug/v2/projects/p/locations/r/publishers/anthropic/models/claude-sonnet-4-5:rawPredict",
+		"/slug/v1/projects/p/locations/r/publishers/anthropic/models/claude-sonnet-4-5:rawPredict/extra",
 		"/slug/v2/projects/p/locations/r/publishers/google/models/gemini-pro:generateContent",
 		"/slug/v1/projects/p/regions/r/publishers/google/models/gemini-pro:generateContent",
 		"/slug/v1/projects/p/locations/r/extra/publishers/google/models/gemini-pro:generateContent",

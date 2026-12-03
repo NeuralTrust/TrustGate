@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -46,6 +47,11 @@ type Exporter struct {
 	insertSQL string
 	logger    *slog.Logger
 	closed    atomic.Bool
+
+	// stop ends the background index build and prune; Close waits on
+	// background until both are done before it closes the pool.
+	stop       context.CancelFunc
+	background sync.WaitGroup
 }
 
 func newExporter(pool *pgxpool.Pool, table string, logger *slog.Logger) *Exporter {
@@ -82,29 +88,47 @@ func (e *Exporter) Publish(ctx context.Context, evt *events.Event) error {
 	rec := toRecord(raw)
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	if _, err := e.pool.Exec(ctx, e.insertSQL,
-		rec.TraceID,
-		rec.GatewayID,
-		rec.TenantID,
-		rec.OccurredOn,
-		rec.SchemaVersion,
-		rec.RequestBody,
-		rec.ResponseBody,
-		rec.ClientTraceID,
-		rec.MCPSessionID,
-	); err != nil {
+	if _, err := e.pool.Exec(ctx, e.insertSQL, insertArgs(rec)...); err != nil {
 		return fmt.Errorf("postgres: insert sensible record: %w", err)
 	}
 	infratelemetry.LogPublish(e.logger, ExporterName, metrics.Raw, &raw)
 	return nil
 }
 
-// Close releases the connection pool exactly once; further Publish calls fail
-// fast rather than touching a closed pool.
+// startBackground builds the pending concurrent indexes and, when retention
+// is set, prunes the expired records, until Close. Neither is on the path that
+// builds the exporter.
+func (e *Exporter) startBackground(retention time.Duration) {
+	ctx, stop := context.WithCancel(context.Background())
+	e.stop = stop
+	e.background.Add(1)
+	go func() {
+		defer e.background.Done()
+		if err := buildIndexes(ctx, e.pool, e.logger); err != nil && ctx.Err() == nil {
+			e.logger.Warn("postgres: concurrent indexes not built; retried on next start", slog.String("error", err.Error()))
+		}
+	}()
+	if retention <= 0 {
+		return
+	}
+	p := newPruner(e.pool, e.logger, retention)
+	e.background.Add(1)
+	go func() {
+		defer e.background.Done()
+		p.run(ctx)
+	}()
+}
+
+// Close stops the background work and releases the connection pool exactly
+// once; further Publish calls fail fast rather than touching a closed pool.
 func (e *Exporter) Close() {
 	if e.pool == nil || !e.closed.CompareAndSwap(false, true) {
 		return
 	}
+	if e.stop != nil {
+		e.stop()
+	}
+	e.background.Wait()
 	e.pool.Close()
 }
 
@@ -126,7 +150,54 @@ func toRecord(view events.Event) metrics.SensibleRecord {
 	if view.MCPSessionID != "" {
 		rec.MCPSessionID = &view.MCPSessionID
 	}
+	rec.GatewayMCPHost = view.GatewayMCPHost
+	rec.URLPath = view.Request.Path
+	rec.ConsumerID = view.Consumer.ID
+	rec.ConsumerName = view.Consumer.Name
+	rec.PrincipalMethod = view.PrincipalMethod
+	rec.KeyKind = view.AuthKind
+	rec.HTTPStatus = httpStatus(view.Response.StatusCode)
 	return rec
+}
+
+// httpStatus keeps a real status and reads anything outside 100-599 as 0,
+// unknown, so a bogus value never lands in the integer column.
+func httpStatus(code int) int32 {
+	if code < 100 || code > 599 {
+		return 0
+	}
+	return int32(code) // #nosec G115 -- bounded to 100-599 above
+}
+
+// insertFields must follow metrics.InsertColumns order; a test keeps them equal.
+var insertFields = []struct {
+	column string
+	value  func(*metrics.SensibleRecord) any
+}{
+	{metrics.ColumnTraceID, func(r *metrics.SensibleRecord) any { return r.TraceID }},
+	{metrics.ColumnGatewayID, func(r *metrics.SensibleRecord) any { return r.GatewayID }},
+	{metrics.ColumnTenantID, func(r *metrics.SensibleRecord) any { return r.TenantID }},
+	{metrics.ColumnOccurredOn, func(r *metrics.SensibleRecord) any { return r.OccurredOn }},
+	{metrics.ColumnSchemaVersion, func(r *metrics.SensibleRecord) any { return r.SchemaVersion }},
+	{metrics.ColumnRequestBody, func(r *metrics.SensibleRecord) any { return r.RequestBody }},
+	{metrics.ColumnResponseBody, func(r *metrics.SensibleRecord) any { return r.ResponseBody }},
+	{metrics.ColumnClientTraceID, func(r *metrics.SensibleRecord) any { return r.ClientTraceID }},
+	{metrics.ColumnMCPSessionID, func(r *metrics.SensibleRecord) any { return r.MCPSessionID }},
+	{metrics.ColumnGatewayMCPHost, func(r *metrics.SensibleRecord) any { return r.GatewayMCPHost }},
+	{metrics.ColumnURLPath, func(r *metrics.SensibleRecord) any { return r.URLPath }},
+	{metrics.ColumnConsumerID, func(r *metrics.SensibleRecord) any { return r.ConsumerID }},
+	{metrics.ColumnConsumerName, func(r *metrics.SensibleRecord) any { return r.ConsumerName }},
+	{metrics.ColumnPrincipalMethod, func(r *metrics.SensibleRecord) any { return r.PrincipalMethod }},
+	{metrics.ColumnKeyKind, func(r *metrics.SensibleRecord) any { return r.KeyKind }},
+	{metrics.ColumnHTTPStatus, func(r *metrics.SensibleRecord) any { return r.HTTPStatus }},
+}
+
+func insertArgs(rec metrics.SensibleRecord) []any {
+	args := make([]any, len(insertFields))
+	for i, f := range insertFields {
+		args[i] = f.value(&rec)
+	}
+	return args
 }
 
 func buildInsertSQL(table string) string {

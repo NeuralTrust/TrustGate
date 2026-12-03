@@ -33,7 +33,14 @@ func (e Event) SensibleView() Event {
 		Retention:     e.Retention,
 		ClientTraceID: e.ClientTraceID,
 		MCPSessionID:  e.MCPSessionID,
-		Request:       Request{Body: e.Request.Body, Preview: e.Request.Preview},
-		Response:      Response{Body: e.Response.Body},
+		// A Data Plane raw store has no metadata stream to join, so its reader
+		// needs these on the row. They are metadata, not payload, and the raw
+		// OTLP record does not emit them.
+		GatewayMCPHost:  e.GatewayMCPHost,
+		Consumer:        e.Consumer,
+		PrincipalMethod: e.PrincipalMethod,
+		AuthKind:        e.AuthKind,
+		Request:         Request{Body: e.Request.Body, Preview: e.Request.Preview, Path: e.Request.Path},
+		Response:        Response{Body: e.Response.Body, StatusCode: e.Response.StatusCode},
 	}
 }

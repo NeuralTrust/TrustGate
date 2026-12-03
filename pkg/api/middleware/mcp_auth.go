@@ -33,7 +33,14 @@ type Identity struct {
 	GatewayID ids.GatewayID
 	AuthID    ids.AuthID
 	Principal *identitydomain.Principal
+	// KeyGroupID is the directory group a group key is held for, empty for
+	// every other credential, as the proxy plane records it.
+	KeyGroupID string
 }
+
+// KeyGroupIDLocal holds Identity.KeyGroupID for the MCP handler, which
+// attributes the request to the group the way the proxy plane does.
+const KeyGroupIDLocal = "trustgate.auth.key_group_id"
 
 type IdentityResolver interface {
 	Resolve(c *fiber.Ctx) (Identity, error)
@@ -119,6 +126,9 @@ func attachIdentity(c *fiber.Ctx, identity Identity, gw *gatewaydomain.Gateway, 
 	c.Locals(string(appconsumer.GatewayIDKey), identity.GatewayID)
 	c.Locals(string(appconsumer.AuthIDKey), identity.AuthID)
 	c.Locals(string(appconsumer.ConsumerDataKey), data)
+	if identity.KeyGroupID != "" {
+		c.Locals(KeyGroupIDLocal, identity.KeyGroupID)
+	}
 	ctx := appconsumer.WithGatewayID(c.UserContext(), identity.GatewayID)
 	ctx = appconsumer.WithAuthID(ctx, identity.AuthID)
 	ctx = appconsumer.WithData(ctx, data)

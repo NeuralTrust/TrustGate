@@ -13,6 +13,8 @@ resources:
 - service-configsync-external.yaml
 - config-sync-cert.yaml
 - external-exposure/agentgateway-routes-external.yaml
+components:
+- ../../components/config-sync-public-listener
 patchesStrategicMerge:
 - patches/hpa-patch.yaml
 - patches/resources-patch.yaml
@@ -53,7 +55,7 @@ namespace: agentgateway
 images:
 - name: agentgateway
   newName: europe-west1-docker.pkg.dev/neuraltrust-app-dev/nt-docker/agentgateway
-  newTag: d8aec16aa3749fc5b6c084d02261c1531e6d631e
+  newTag: e3312f7cdcad237241822480493ea56fefed3780
 configMapGenerator:
 - behavior: create
   envs:

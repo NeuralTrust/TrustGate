@@ -93,6 +93,38 @@ func TestBuilder_SetsTenantIDFromMetadata(t *testing.T) {
 	assert.Equal(t, "team-123", evt.TenantID)
 }
 
+// The hybrid raw table is filled from the sensible view of the built event, so
+// what the gateway resolved and how the caller authenticated has to survive it
+// on every plane.
+func TestBuilder_RequestMetadataReachesTheSensibleView(t *testing.T) {
+	for _, kind := range []string{events.KindLLM, events.KindMCP} {
+		t.Run(kind, func(t *testing.T) {
+			rt := trace.New("trace-"+kind, trace.Metadata{
+				GatewayID:      "gw-1",
+				GatewayMCPHost: "default-70293662.mcp.dev.neuraltrust.ai",
+				Kind:           kind,
+			})
+			rt.SetConsumer("570e570e-5701-4570-8570-e570e570e570", "MCP Store")
+			rt.SetAuthKey(trace.AuthKindPersonal, "")
+			rt.SetPrincipalIdentity("user-1", "api_key", "")
+			req := &infracontext.RequestContext{GatewayID: "gw-1", Method: "POST", Path: "/store/mcp"}
+			resp := &infracontext.ResponseContext{StatusCode: 403}
+			start := time.UnixMilli(1_000_000)
+
+			evt := newBuilder(appcatalog.Pricing{}).Build(context.Background(), rt, req, resp, start, start.Add(time.Millisecond))
+			view := evt.SensibleView()
+
+			assert.Equal(t, "default-70293662.mcp.dev.neuraltrust.ai", evt.GatewayMCPHost)
+			assert.Equal(t, "default-70293662.mcp.dev.neuraltrust.ai", view.GatewayMCPHost)
+			assert.Equal(t, "/store/mcp", view.Request.Path)
+			assert.Equal(t, events.Consumer{ID: "570e570e-5701-4570-8570-e570e570e570", Name: "MCP Store"}, view.Consumer)
+			assert.Equal(t, "api_key", view.PrincipalMethod)
+			assert.Equal(t, "personal", view.AuthKind)
+			assert.Equal(t, 403, view.Response.StatusCode)
+		})
+	}
+}
+
 func TestBuilder_CarriesTheKeyKindAndGroup(t *testing.T) {
 	rt := trace.New("trace-group-key", trace.Metadata{GatewayID: "gw-1"})
 	rt.SetAuthID("auth-1")

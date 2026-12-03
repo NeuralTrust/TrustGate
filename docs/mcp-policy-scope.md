@@ -397,7 +397,7 @@ isolated copies of the request and writes a rewrite back only when it ends, so a
 policy that reads content would otherwise score the original text next to a
 masker at the same priority. The planner therefore splits such a run into the
 rewriters first and then the plugins that opted in as content readers:
-`openai_moderation`, `azure_content_safety` and `semantic_cache` (at
+`openai_moderation`, `azure_content_safety`, `alinia` and `semantic_cache` (at
 `pre_request`). Readers stay parallel among themselves, and a run with no
 rewriter, no reader, or a different priority is planned as before. If an earlier
 rewriter blocks, or short-circuits at a request stage (a cache hit), the readers
@@ -534,12 +534,17 @@ ceilings follow the providers' per-request limits and deadlines, and a larger
   deadline.
 - `trustguard`: 64 KiB, and never more, fitted to the 2 second deadline that
   covers the token and the evaluate call.
+- `alinia`: 10,000 bytes, and never more: one Alinia message holds at most
+  10,000 characters and a byte is never fewer than a character. Every block sends
+  the answer so far as the evaluated message, with the end of the last user
+  message (its last 2,000 UTF-16 units) as context, under a 2 second guard
+  timeout.
 
 A buffered request (the whole prompt or response, not a stream block) is split
 too, and the text a guardrail screens is bounded by what half of its evaluation budget
 admits, which is separate from the timeout of each call (a provider that hangs
 fails open after about one call, not after the budget). The budget is 30 seconds
-for `azure_content_safety`, `openai_moderation` and `bedrock_guardrail`; Model
+for `azure_content_safety`, `openai_moderation`, `alinia` and `bedrock_guardrail`; Model
 Armor's is the timeout of its call (15 seconds by default), which admits 16
 chunks, and fewer with a shorter timeout. The first chunk is sent alone, so it is
 a round of its own in the estimate. A
@@ -551,6 +556,7 @@ in tokens at about four characters a token:
 |---|---|---|---|
 | `azure_content_safety` | 57 | about 458,000 UTF-16 units | about 115,000 |
 | `openai_moderation` | 25 | about 721,000 bytes | about 180,000 |
+| `alinia` | 25 | about 202,000 UTF-16 units | about 50,000 |
 | `bedrock_guardrail` | 10 | about 203,000 bytes | about 50,000 |
 | `google_model_armor` | 16 | about 856,000 bytes | about 210,000 |
 

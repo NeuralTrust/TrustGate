@@ -23,10 +23,13 @@ const (
 )
 
 type Event struct {
-	SchemaVersion    int    `json:"schema_version"`
-	Kind             string `json:"kind"`
-	TraceID          string `json:"trace_id"`
-	GatewayID        string `json:"gateway_id"`
+	SchemaVersion int    `json:"schema_version"`
+	Kind          string `json:"kind"`
+	TraceID       string `json:"trace_id"`
+	GatewayID     string `json:"gateway_id"`
+	// GatewayMCPHost is the host the gateway's MCP plane is published on, the
+	// same on every plane's events; empty when it cannot be computed.
+	GatewayMCPHost   string `json:"gateway_mcp_host,omitempty"`
 	TenantID         string `json:"tenant_id,omitempty"`
 	AuthID           string `json:"auth_id,omitempty"`
 	PrincipalSubject string `json:"principal_subject,omitempty"`

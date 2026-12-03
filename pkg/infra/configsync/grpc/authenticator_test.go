@@ -241,6 +241,7 @@ func instanceClaims(instanceID, jti string, iat int64) jwt.MapClaims {
 		"aud":         testAudience,
 		"scope":       instanceID,
 		"instance_id": instanceID,
+		"product":     "trustgate",
 		"exp":         time.Now().Add(time.Hour).Unix(),
 	}
 	if jti != "" {
@@ -263,7 +264,7 @@ func TestVerify_ClaimsExtraction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify instance token: %v", err)
 	}
-	want := configsyncrevocation.Identity{Scope: "gw-1", JTI: "jti-1", IssuedAt: iat, Signed: true, InstanceScoped: true}
+	want := configsyncrevocation.Identity{Scope: "gw-1", Product: "trustgate", JTI: "jti-1", IssuedAt: iat, Signed: true, InstanceScoped: true}
 	if id != want {
 		t.Fatalf("identity = %+v, want %+v", id, want)
 	}

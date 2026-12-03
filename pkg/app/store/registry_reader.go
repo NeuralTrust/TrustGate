@@ -39,6 +39,28 @@ type registryIDLister interface {
 	ListByGatewayAndIDs(ctx context.Context, gatewayID ids.GatewayID, registryIDs []ids.RegistryID) ([]*registrydomain.Registry, error)
 }
 
+type registryFinder interface {
+	FindByIDs(ctx context.Context, gatewayID ids.GatewayID, registryIDs []ids.RegistryID) ([]*registrydomain.Registry, error)
+}
+
+func registriesByIDs(ctx context.Context, lister RegistryLister, gatewayID ids.GatewayID, registryIDs []ids.RegistryID) ([]*registrydomain.Registry, error) {
+	if indexed, ok := lister.(registryIDLister); ok {
+		items, err := indexed.ListByGatewayAndIDs(ctx, gatewayID, registryIDs)
+		if err != nil {
+			return nil, fmt.Errorf("store: list registries by id: %w", err)
+		}
+		return items, nil
+	}
+	if finder, ok := lister.(registryFinder); ok {
+		items, err := finder.FindByIDs(ctx, gatewayID, registryIDs)
+		if err != nil {
+			return nil, fmt.Errorf("store: find registries by id: %w", err)
+		}
+		return items, nil
+	}
+	return listRegistriesByGateway(ctx, lister, gatewayID)
+}
+
 func listRegistriesByGateway(ctx context.Context, lister RegistryLister, gatewayID ids.GatewayID) ([]*registrydomain.Registry, error) {
 	if indexed, ok := lister.(gatewayRegistryLister); ok {
 		items, err := indexed.ListByGateway(ctx, gatewayID)
@@ -108,14 +130,8 @@ func findRegistriesByCode(ctx context.Context, lister RegistryLister, gatewayID 
 // findCustomRegistry is the one instance a custom server's Store code names:
 // the registry itself, while it is still a custom MCP server of the gateway.
 func findCustomRegistry(ctx context.Context, lister RegistryLister, gatewayID ids.GatewayID, id ids.RegistryID) ([]*registrydomain.Registry, error) {
-	var items []*registrydomain.Registry
-	var err error
-	if indexed, ok := lister.(registryIDLister); ok {
-		items, err = indexed.ListByGatewayAndIDs(ctx, gatewayID, []ids.RegistryID{id})
-		if err != nil {
-			return nil, fmt.Errorf("store: list registries by id: %w", err)
-		}
-	} else if items, err = listRegistriesByGateway(ctx, lister, gatewayID); err != nil {
+	items, err := registriesByIDs(ctx, lister, gatewayID, []ids.RegistryID{id})
+	if err != nil {
 		return nil, err
 	}
 	code := registrydomain.CustomStoreCode(id)

@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: agentgateway-admin
+    spec:
+      template:
+        spec:
+          containers:
+          - name: admin
+            env:
+            - name: CONFIG_SYNC_GRPC_PUBLIC_LISTEN_ADDR
+              value: ":8085"
+            - name: CONFIG_SYNC_GRPC_PUBLIC_MODE
+              value: observe
+            ports:
+            - name: grpc-public
+              containerPort: 8085
+              protocol: TCP

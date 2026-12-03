@@ -15,6 +15,7 @@
 package adapter
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"strconv"
@@ -97,12 +98,29 @@ func ProviderErrorMessage(body []byte) string {
 	}
 	var env modelErrorEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
+		if first, ok := firstArrayElement(body); ok {
+			return ProviderErrorMessage(first)
+		}
 		return ""
 	}
 	if env.Error != nil && env.Error.Message != "" {
 		return env.Error.Message
 	}
 	return env.Message
+}
+
+// firstArrayElement returns the first element of a JSON array body. Google's
+// streaming endpoints answer an error as a one-element array of the envelope.
+func firstArrayElement(body []byte) (json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, false
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil || len(items) == 0 || bytes.HasPrefix(bytes.TrimSpace(items[0]), []byte("[")) {
+		return nil, false
+	}
+	return items[0], true
 }
 
 type providerErrorEnvelope struct {

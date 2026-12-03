@@ -14,7 +14,7 @@
 
 package metrics
 
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 type DataClass string
 

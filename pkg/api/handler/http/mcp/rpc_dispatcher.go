@@ -134,10 +134,21 @@ func (g *RPCGateway) finishSpan(span *trace.Span, err error) {
 		consentErr   *appmcp.ConsentRequiredError
 		notPermitted *appmcp.ToolNotPermittedError
 		refused      *appmcp.UpstreamStatusError
+		notServing   *appmcp.ServerNotServingError
+		clientReject *appmcp.OAuthClientRejectedError
 	)
 	switch {
 	case errors.As(err, &refused):
 		span.SetMCPStatus(refused.Status, codeInternalError)
+	case errors.Is(err, appmcp.ErrUnreachable), errors.Is(err, appmcp.ErrUpstreamUnavailable),
+		errors.As(err, &notServing), errors.As(err, &clientReject):
+		// An upstream that cannot be reached, a server installed but not
+		// serving, and a server whose own OAuth client its provider rejects are
+		// failures of that server, not of the gateway. writeAppError answers
+		// all four with codeInternalError; the event records the same code, so
+		// it agrees with the response and stays apart from rpc_error_code 0,
+		// the gateway's own unclassified failure.
+		span.SetMCPStatus(http.StatusBadGateway, codeInternalError)
 	case errors.As(err, &rpcErr):
 		span.SetMCPStatus(rpcErr.ResolvedHTTPStatus(), int(rpcErr.Code))
 	case errors.As(err, &consentErr):

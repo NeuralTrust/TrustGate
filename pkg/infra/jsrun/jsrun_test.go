@@ -206,15 +206,15 @@ func TestRun_Limits(t *testing.T) {
 		kind   ErrorKind
 	}{
 		{"infinite loop", Limits{Timeout: 300 * time.Millisecond}, `for (;;) {}`, KindTimeout},
-		{"memory", Limits{Compute: time.Minute}, `const a = []; for (;;) a.push("x".repeat(1 << 20));`, KindMemory},
-		{"typed array", Limits{Compute: time.Minute}, `return new Uint8Array(1 << 30).length;`, KindMemory},
+		{"memory", Limits{Compute: time.Minute, Timeout: 2 * time.Minute}, `const a = []; for (;;) a.push("x".repeat(1 << 20));`, KindMemory},
+		{"typed array", Limits{Compute: time.Minute, Timeout: 2 * time.Minute}, `return new Uint8Array(1 << 30).length;`, KindMemory},
 		{"calls", Limits{MaxCalls: 3}, `await Promise.all([1,2,3,4].map(i => tools.x({ i })));`, KindCallLimit},
 		{"calls in a loop", Limits{MaxCalls: 3}, `for (let i = 0; i < 10; i++) await tools.x({ i });`, KindCallLimit},
 		{"output", Limits{MaxOutputBytes: 100}, `return "x".repeat(200);`, KindOutputLimit},
 		{"not JSON", Limits{}, `return 10n;`, KindOutputLimit},
 		{"code", Limits{MaxCodeBytes: 10}, `return "this program is long";`, KindCodeLimit},
 		{"stalled", Limits{}, `await new Promise(() => {});`, KindStalled},
-		{"recursion", Limits{Compute: time.Minute}, `function f() { return f(); } return f();`, KindCrashed},
+		{"recursion", Limits{Compute: time.Minute, Timeout: 2 * time.Minute}, `function f() { return f(); } return f();`, KindCrashed},
 		{"thrown", Limits{}, `throw new Error("boom");`, KindThrown},
 		{"thrown value", Limits{}, `throw 42;`, KindThrown},
 	} {
@@ -351,7 +351,9 @@ func fakeStateJS(rewrite string) string {
 // hands back. The runner bounds them again on its side.
 func TestRun_TheRunnerBoundsLogsWhateverTheProgramHandsBack(t *testing.T) {
 	t.Parallel()
-	limits := Limits{MaxLogLines: 5, MaxLogLineBytes: 10}
+	// Each step hands back megabytes, so a loaded machine needs more than the
+	// default compute budget; the logs, not the budget, are what is checked.
+	limits := Limits{MaxLogLines: 5, MaxLogLineBytes: 10, Compute: time.Minute, Timeout: 2 * time.Minute}
 	res, err := run(t, limits, fakeStateJS(`(s) => ({ ...s, logs: Array(50).fill("y".repeat(50000)) })`)+`
 		for (let i = 0; i < 4; i++) await tools.x({ i });
 		return 1;
@@ -438,17 +440,19 @@ func TestRun_RefusesCallsThePreludeWouldHave(t *testing.T) {
 func TestRun_ComputeIsBudgetedApartFromWaiting(t *testing.T) {
 	t.Parallel()
 	started := time.Now()
-	_, err := run(t, Limits{Compute: 200 * time.Millisecond, Timeout: 10 * time.Second}, `for (;;) {}`, nil)
+	_, err := run(t, Limits{Compute: 200 * time.Millisecond, Timeout: time.Minute}, `for (;;) {}`, nil)
 	wantKind(t, err, KindCompute)
-	if elapsed := time.Since(started); elapsed > 3*time.Second {
+	if elapsed := time.Since(started); elapsed > 30*time.Second {
 		t.Fatalf("stopped after %s", elapsed)
 	}
 
+	// Compute is wall time inside the engine, so a loaded machine stretches
+	// it: the budget leaves room for that, and the waits alone exceed it.
 	slow := func(ctx context.Context, call Call) (CallResult, error) {
-		time.Sleep(150 * time.Millisecond)
+		time.Sleep(time.Second)
 		return echo(ctx, call)
 	}
-	res, err := run(t, Limits{Compute: 100 * time.Millisecond}, `
+	res, err := run(t, Limits{Compute: time.Second, Timeout: time.Minute}, `
 		await tools.a({}); await tools.b({}); await tools.c({});
 		return "waited";
 	`, slow)

@@ -17,6 +17,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -145,6 +146,64 @@ func TestRPCGateway_Dispatch_RecordsConsentAsForbidden(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, http.StatusForbidden, attrs.UpstreamStatus)
 	assert.Equal(t, -32003, attrs.RPCErrorCode)
+}
+
+// A failure of the upstream server is answered with -32603 naming that server
+// (writeAppError), and the event must carry the same code. Recording it as
+// rpc_error_code 0 made an upstream outage read as the gateway's own failure:
+// that code is reserved for errors the gateway did not classify, and dashboards
+// page on it.
+func TestRPCGateway_Dispatch_RecordsUpstreamFailureAsInternalError(t *testing.T) {
+	t.Parallel()
+	cases := map[string]error{
+		"unreachable":       fmt.Errorf("discover: %w", appmcp.ErrUnreachable),
+		"no upstream":       fmt.Errorf("%w: registry %q: boom", appmcp.ErrUpstreamUnavailable, "example"),
+		"not serving":       &appmcp.ServerNotServingError{Server: "example", State: "suspended"},
+		"oauth client gone": &appmcp.OAuthClientRejectedError{Server: "example", Code: "unauthorized_client"},
+	}
+	for name, failure := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			composer := mocks.NewComposer(t)
+			composer.EXPECT().
+				ListTools(mock.Anything, mock.Anything).
+				Return(nil, failure).Once()
+
+			rt := trace.New("t-up-"+name, trace.Metadata{Kind: events.KindMCP})
+			ctx := trace.NewContext(context.Background(), rt)
+
+			g := mcphttp.NewRPCGateway(composer, noopRunner(), nil)
+			_, err := g.Dispatch(ctx, &appconsumer.RoutableConsumer{}, "tools/list", nil)
+			require.Error(t, err)
+
+			attrs, ok := rt.Spans()[0].MCPAttrsCopy()
+			require.True(t, ok)
+			assert.Equal(t, http.StatusBadGateway, attrs.UpstreamStatus)
+			assert.Equal(t, -32603, attrs.RPCErrorCode)
+		})
+	}
+}
+
+// An error nothing classified stays rpc_error_code 0: that is the gateway's own
+// catch-all, and the one code a 5xx alert must keep counting.
+func TestRPCGateway_Dispatch_RecordsUnclassifiedFailureAsZero(t *testing.T) {
+	t.Parallel()
+	composer := mocks.NewComposer(t)
+	composer.EXPECT().
+		ListTools(mock.Anything, mock.Anything).
+		Return(nil, assertErr{}).Once()
+
+	rt := trace.New("t-unclassified", trace.Metadata{Kind: events.KindMCP})
+	ctx := trace.NewContext(context.Background(), rt)
+
+	g := mcphttp.NewRPCGateway(composer, noopRunner(), nil)
+	_, err := g.Dispatch(ctx, &appconsumer.RoutableConsumer{}, "tools/list", nil)
+	require.Error(t, err)
+
+	attrs, ok := rt.Spans()[0].MCPAttrsCopy()
+	require.True(t, ok)
+	assert.Equal(t, http.StatusBadGateway, attrs.UpstreamStatus)
+	assert.Equal(t, 0, attrs.RPCErrorCode)
 }
 
 type assertErr struct{}

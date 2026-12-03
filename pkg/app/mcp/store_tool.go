@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 
@@ -26,6 +27,7 @@ import (
 	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
 	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
 	catalogdomain "github.com/NeuralTrust/TrustGate/pkg/domain/catalog"
+	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
@@ -95,12 +97,13 @@ type StoreTool interface {
 }
 
 type storeTool struct {
-	catalog   MCPServerCatalog
-	installer appstore.Installer
-	grants    storeaccessdomain.Reader
-	modes     appstore.ModeResolver
-	configure ConfigureGateway
-	connect   ServerConnectGateway
+	catalog    MCPServerCatalog
+	installer  appstore.Installer
+	registries appstore.RegistryLister
+	grants     storeaccessdomain.Reader
+	modes      appstore.ModeResolver
+	configure  ConfigureGateway
+	connect    ServerConnectGateway
 	// personalKeys offers the personal key page; nil keeps the tool dark.
 	personalKeys PersonalKeyLinks
 	// ownedKeys and modelLister answer the models tool; nil keeps it dark.
@@ -111,10 +114,17 @@ type storeTool struct {
 	// it dark.
 	modelRequests     appoauth.ModelAccessConsole
 	modelRequestLinks ModelRequestLinks
+	logger            *slog.Logger
 }
 
 // StoreToolOption tunes NewStoreToolWithInstaller.
 type StoreToolOption func(*storeTool)
+
+// WithStoreToolLogger reports lookups the Store answers around, such as a
+// failed read of the gateway's custom servers.
+func WithStoreToolLogger(logger *slog.Logger) StoreToolOption {
+	return func(t *storeTool) { t.logger = logger }
+}
 
 // WithStoreToolModes resolves the caller's Store mode live from the gateway's
 // per-principal policies (see appstore.ModeResolver).
@@ -129,14 +139,16 @@ func NewStoreTool(catalog MCPServerCatalog) (StoreTool, error) {
 
 // NewStoreToolWithInstaller wires the Store meta-tools. When installer is nil
 // only SEARCH is offered (e.g. a plane without the installation store); when
-// grants is nil SEARCH reports every server as a request under Selected access; when
-// configure is nil an install that needs per-user setup returns the variable
-// list but no hosted-form link; when connect is nil an install that needs the
-// user's account returns requires_auth but no OAuth connect link.
+// registries is nil SEARCH lists the catalog without the gateway's custom
+// servers; when grants is nil SEARCH reports every server as a request under
+// Selected access; when configure is nil an install that needs per-user setup
+// returns the variable list but no hosted-form link; when connect is nil an
+// install that needs the user's account returns requires_auth but no OAuth
+// connect link.
 func NewStoreToolWithInstaller(
 	catalog MCPServerCatalog,
 	installer appstore.Installer,
-	_ appstore.RegistryLister,
+	registries appstore.RegistryLister,
 	grants storeaccessdomain.Reader,
 	configure ConfigureGateway,
 	connect ServerConnectGateway,
@@ -146,11 +158,12 @@ func NewStoreToolWithInstaller(
 		return nil, ErrStoreToolUnavailable
 	}
 	t := &storeTool{
-		catalog:   catalog,
-		installer: installer,
-		grants:    grants,
-		configure: configure,
-		connect:   connect,
+		catalog:    catalog,
+		installer:  installer,
+		registries: registries,
+		grants:     grants,
+		configure:  configure,
+		connect:    connect,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -295,7 +308,7 @@ func (t *storeTool) install(
 		return t.reasonRequired(ctx, rc, baseURL, args.Code, registryID, principal)
 	}
 	if errors.Is(err, appstore.ErrServerDisabled) {
-		return serverDisabled(args.Code, t.displayNameFor(args.Code))
+		return serverDisabled(args.Code, t.displayNameFor(ctx, rc, args.Code))
 	}
 	// These are facts about the request, not faults in the gateway. A tool
 	// error is a successful JSON-RPC response the caller can read; leaving
@@ -595,7 +608,7 @@ func (t *storeTool) reasonRequired(
 	if err != nil {
 		return nil, err
 	}
-	name := t.displayNameFor(code)
+	name := t.displayNameFor(ctx, rc, code)
 	text := fmt.Sprintf(
 		"%s is outside your access, so getting it files a request an administrator has to decide on.",
 		name,
@@ -636,12 +649,26 @@ func serverDisabled(code, name string) (json.RawMessage, error) {
 	)
 }
 
-// displayNameFor is the catalog's name for a code, for text a person reads.
-// Falls back to the code, which is all there is for an entry the catalog on this
-// plane does not carry.
-func (t *storeTool) displayNameFor(code string) string {
+// displayNameFor is the catalog's name for a code, or a custom server's
+// registry name, for text a person reads. Falls back to the code, which is all
+// there is for an entry this plane does not carry.
+func (t *storeTool) displayNameFor(ctx context.Context, rc *appconsumer.RoutableConsumer, code string) string {
 	if t == nil || t.catalog == nil {
 		return code
+	}
+	if _, custom := registrydomain.ParseCustomStoreCode(code); custom {
+		if rc == nil || rc.Consumer == nil {
+			return code
+		}
+		entry, ok, err := appstore.CustomServer(ctx, t.registries, rc.Consumer.GatewayID, code)
+		if err != nil {
+			t.warn(ctx, "store: custom server name unavailable", rc.Consumer.GatewayID, err)
+			return code
+		}
+		if !ok || strings.TrimSpace(entry.DisplayName) == "" {
+			return code
+		}
+		return strings.TrimSpace(entry.DisplayName)
 	}
 	for _, entry := range t.catalog.ListMCPServers() {
 		if entry.Code == code {
@@ -781,7 +808,7 @@ type storeSearchResult struct {
 	Vendor       string `json:"vendor,omitempty"`
 	Category     string `json:"category,omitempty"`
 	Description  string `json:"description,omitempty"`
-	ToolCount    int    `json:"tool_count"`
+	ToolCount    *int   `json:"tool_count,omitempty"`
 	RequiresAuth bool   `json:"requires_auth"`
 	// StoreState is how the caller can obtain this server: "installed" (this
 	// principal already has it), "available" (installs immediately), "approval"
@@ -823,12 +850,15 @@ func (t *storeTool) search(
 
 	mode := t.effectiveStoreMode(ctx, rc)
 	var access *storeAccessIndex
-	if mode == gatewaydomain.StoreModeCurated {
+	switch mode {
+	case gatewaydomain.StoreModeCurated:
 		var err error
 		access, err = t.loadStoreAccess(ctx, rc)
 		if err != nil {
 			return nil, err
 		}
+	case gatewaydomain.StoreModeOpen:
+		access = t.openModeAccess(ctx, rc)
 	}
 	principal := identity.PrincipalFromContext(ctx)
 	// Availability is decided for the principal's Store identity; what is
@@ -874,36 +904,36 @@ func (t *storeTool) search(
 		installed = t.installedCodes(ctx, rc, subject)
 	}
 
-	// The catalog is served in relevance order; a query narrows it, an empty
-	// query browses the top of the whole catalog.
-	all := t.catalog.ListMCPServers()
+	custom := t.customServers(ctx, rc, access, mode, groups, grantee)
 	matched := make([]storeSearchResult, 0, limit)
 	total := 0
-	for i := range all {
-		entry := all[i]
-		if category != "" && strings.ToLower(strings.TrimSpace(entry.Category)) != category {
-			continue
-		}
-		if !matchesQuery(entry, query) {
-			continue
-		}
-		// The whole catalog is browsable in All and Selected; the state tells the
-		// caller whether install is instant for them or files a request.
-		// A code this principal already installed is reported as installed,
-		// ahead of whether they could install it again. Under Selected that
-		// label also requires the grant the scoper uses, so a removed grant
-		// reads as a request rather than as installed.
-		state := storeAvailability(access, entry.Code, mode, groups, grantee)
-		if mode == gatewaydomain.StoreModeCurated {
-			if installedShelfAllowed(access, entry.Code, shelves[entry.Code], groups, grantee) {
+	for _, servers := range [][]catalogdomain.MCPServer{custom, t.catalog.ListMCPServers()} {
+		for i := range servers {
+			entry := servers[i]
+			if category != "" && strings.ToLower(strings.TrimSpace(entry.Category)) != category {
+				continue
+			}
+			if !matchesQuery(entry, query) {
+				continue
+			}
+			// The whole catalog is browsable in All and Selected; the state tells the
+			// caller whether install is instant for them or files a request.
+			// A code this principal already installed is reported as installed,
+			// ahead of whether they could install it again. Under Selected that
+			// label also requires the grant the scoper uses, so a removed grant
+			// reads as a request rather than as installed.
+			state := storeAvailability(access, entry.Code, mode, groups, grantee)
+			if mode == gatewaydomain.StoreModeCurated {
+				if installedShelfAllowed(access, entry.Code, shelves[entry.Code], groups, grantee) {
+					state = storeStateInstalled
+				}
+			} else if _, ok := installed[entry.Code]; ok {
 				state = storeStateInstalled
 			}
-		} else if _, ok := installed[entry.Code]; ok {
-			state = storeStateInstalled
-		}
-		total++
-		if len(matched) < limit {
-			matched = append(matched, toSearchResult(entry, state))
+			total++
+			if len(matched) < limit {
+				matched = append(matched, toSearchResult(entry, state))
+			}
 		}
 	}
 
@@ -966,14 +996,80 @@ func (t *storeTool) StoreOffer(ctx context.Context, rc *appconsumer.RoutableCons
 	}
 	principal := identity.PrincipalFromContext(ctx)
 	groups, subject := principal.StoreGroups(), principal.StoreSubject()
-	all := t.catalog.ListMCPServers()
-	offered := make([]catalogdomain.MCPServer, 0, len(all))
-	for i := range all {
-		if storeAvailability(access, all[i].Code, mode, groups, subject) == storeStateAvailable {
-			offered = append(offered, all[i])
+	custom := t.customServers(ctx, rc, access, mode, groups, subject)
+	catalog := t.catalog.ListMCPServers()
+	offered := make([]catalogdomain.MCPServer, 0, len(custom))
+	for _, servers := range [][]catalogdomain.MCPServer{custom, catalog} {
+		for i := range servers {
+			if storeAvailability(access, servers[i].Code, mode, groups, subject) == storeStateAvailable {
+				offered = append(offered, servers[i])
+			}
 		}
 	}
 	return StoreOffer{Mode: mode, Servers: offered, Bounded: true}, nil
+}
+
+// openModeAccess is the grant index Open needs for one thing only: custom
+// servers, which Open never admits without a grant. Nil when the Store lists
+// none for this caller, or the grants cannot be read; search then answers from
+// the catalog.
+func (t *storeTool) openModeAccess(ctx context.Context, rc *appconsumer.RoutableConsumer) *storeAccessIndex {
+	if !t.listsCustomServers(rc) {
+		return nil
+	}
+	access, err := t.loadStoreAccess(ctx, rc)
+	if err != nil {
+		t.warn(ctx, "store: custom servers left out: grants unavailable", rc.Consumer.GatewayID, err)
+		return nil
+	}
+	return access
+}
+
+func (t *storeTool) listsCustomServers(rc *appconsumer.RoutableConsumer) bool {
+	return t.registries != nil && rc != nil && consumerdomain.IsStoreConsumer(rc.Consumer)
+}
+
+// customServers is the gateway's custom servers this caller holds a grant
+// for, in any mode: an admin configured each one, often with its own
+// credential, so it is neither shown nor offered to anyone a grant does not
+// name. Off the Store consumer a custom server is reached by binding, not
+// listed. A failed read lists none, so search still answers.
+func (t *storeTool) customServers(
+	ctx context.Context,
+	rc *appconsumer.RoutableConsumer,
+	access *storeAccessIndex,
+	mode string,
+	groups []string,
+	grantee string,
+) []catalogdomain.MCPServer {
+	if !t.listsCustomServers(rc) || access == nil {
+		return nil
+	}
+	var covered []string
+	for _, code := range access.grants.GrantedCodes() {
+		if _, custom := registrydomain.ParseCustomStoreCode(code); !custom {
+			continue
+		}
+		if storeAvailability(access, code, mode, groups, grantee) == storeStateAvailable {
+			covered = append(covered, code)
+		}
+	}
+	if len(covered) == 0 {
+		return nil
+	}
+	custom, err := appstore.CustomEntries(ctx, t.registries, rc.Consumer.GatewayID, covered)
+	if err != nil {
+		t.warn(ctx, "store: custom servers left out: registries unavailable", rc.Consumer.GatewayID, err)
+		return nil
+	}
+	return custom
+}
+
+func (t *storeTool) warn(ctx context.Context, msg string, gatewayID ids.GatewayID, err error) {
+	if t.logger == nil {
+		return
+	}
+	t.logger.WarnContext(ctx, msg, slog.String("gateway_id", gatewayID.String()), slog.Any("error", err))
 }
 
 // installedCodes is the principal's active installs, or nil when they cannot
@@ -1048,7 +1144,7 @@ func (t *storeTool) effectiveStoreMode(ctx context.Context, rc *appconsumer.Rout
 }
 
 func storeAvailability(access *storeAccessIndex, code, mode string, groups []string, subject string) string {
-	if mode == gatewaydomain.StoreModeOpen {
+	if appstore.OpenAdmits(mode, code) {
 		return storeStateAvailable
 	}
 	if access == nil {
@@ -1064,14 +1160,27 @@ func matchesQuery(entry catalogdomain.MCPServer, query string) bool {
 	if query == "" {
 		return true
 	}
+	if codeMatches(entry.Code, query) {
+		return true
+	}
 	for _, field := range []string{
-		entry.Code, entry.DisplayName, entry.Vendor, entry.Category, entry.Description,
+		entry.DisplayName, entry.Vendor, entry.Category, entry.Description,
 	} {
 		if strings.Contains(strings.ToLower(field), query) {
 			return true
 		}
 	}
 	return false
+}
+
+// codeMatches reports whether a lower-cased query names a Store code. A custom
+// code is an opaque registry id, so only the whole code names its server; a
+// fragment of it would match servers at random.
+func codeMatches(code, query string) bool {
+	if _, custom := registrydomain.ParseCustomStoreCode(code); custom {
+		return strings.EqualFold(code, query)
+	}
+	return strings.Contains(strings.ToLower(code), query)
 }
 
 func toSearchResult(entry catalogdomain.MCPServer, state string) storeSearchResult {
@@ -1081,17 +1190,27 @@ func toSearchResult(entry catalogdomain.MCPServer, state string) storeSearchResu
 		Vendor:       entry.Vendor,
 		Category:     entry.Category,
 		Description:  entry.Description,
-		ToolCount:    len(entry.Tools),
+		ToolCount:    toolCount(entry),
 		RequiresAuth: entry.RequiresAuth,
 		StoreState:   state,
 	}
+}
+
+// toolCount is how many tools the catalog lists for a server. A custom server
+// has no catalog snapshot, so its count is unknown rather than zero.
+func toolCount(entry catalogdomain.MCPServer) *int {
+	if _, custom := registrydomain.ParseCustomStoreCode(entry.Code); custom {
+		return nil
+	}
+	n := len(entry.Tools)
+	return &n
 }
 
 func searchSummary(query, category string, total int, matched []storeSearchResult) string {
 	var b strings.Builder
 	returned := len(matched)
 	if returned == 0 {
-		b.WriteString("No MCP servers in the catalog match")
+		b.WriteString("No MCP servers in the Store match")
 	} else if returned < total {
 		fmt.Fprintf(&b, "Showing %d of %d matching MCP servers", returned, total)
 	} else {

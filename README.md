@@ -217,6 +217,18 @@ configuration from the control plane over config sync and keeping a last-known-g
 copy. That is how the hybrid and self-hosted deployments of the NeuralTrust
 platform keep payloads in your cluster.
 
+### Config Sync listeners and regional rollout
+
+The admin plane serves private Config Sync on port 8083. In-cluster data planes use this route for full sync on first boot and reconnect. Setting `CONFIG_SYNC_GRPC_PUBLIC_LISTEN_ADDR` enables a second TLS socket. With the default public mode, `enforce`, each RPC requires a verified instance token with `product=trustgate` and an `instance_id` identifying one gateway. Instance revocation follows the control plane’s configured revocation mode. This applies to snapshots, fragments, Store installations and personal keys. The private socket retains support for shared credentials and legacy tenant scopes.
+
+The DEV overlay prepares the second socket on port 8085 in `observe` mode. Prepare, route and enforce are separate Kustomize components. Use them cumulatively in one region at a time.
+
+1. Add `config-sync-public-listener` and wait for every admin pod to serve TLS on 8085. Keep the external Service on its original target during this rollout. Confirm that an internal client with an empty local cache obtains its global snapshot on 8083.
+2. Add `config-sync-public-route` to send new connections on external port 443 to `grpc-public`. Existing streams can outlive a route change. Reconnect known hybrid clients, verify their current gateway configuration, then publish a controlled configuration change and confirm receipt.
+3. Inspect `trustgate.configsync.listener.admissions` for `listener=public`. Group by `credential_class` and `decision`; `rpc_group=sync` counts newly admitted sync streams. In observe mode, authenticated shared and legacy scope-only credentials, and instance tokens with a missing or different product, are counted as `would_deny`. Reconcile the counters with the region's client inventory, including disconnected installations, and verify a scoped reconnect for each expected hybrid before enforcement. Keep credentials and configuration contents out of the evidence.
+4. Add `config-sync-public-enforce`. Verify scoped reads and writes for the intended gateway and the internal client's full sync after a restart. Complete the EU checks before moving to US.
+5. For rollback, remove the enforce component and wait for the admin rollout to complete. To restore the original route, return external port 443 to target 8083, verify a fresh connection, then drain the old streams before removing the second socket or rolling back the image. Observe mode and the original route restore the earlier public access policy.
+
 ---
 
 ## Providers

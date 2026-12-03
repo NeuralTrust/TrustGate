@@ -471,7 +471,7 @@ func personalKeyIdentity(ctx context.Context, a *authdomain.Auth, store bool, no
 	if len(claims) > 0 {
 		principal.Claims = claims
 	}
-	return Identity{GatewayID: a.GatewayID, AuthID: a.ID, Principal: principal}, nil
+	return Identity{GatewayID: a.GatewayID, AuthID: a.ID, Principal: principal, KeyGroupID: a.GroupID}, nil
 }
 
 // personalKeyGroups are the groups a personal key's principal carries: every

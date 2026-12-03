@@ -195,8 +195,9 @@ func (p *Pipeline) PublishTrafficLabels(ctx context.Context, evt *events.Traffic
 }
 
 // viewForClass projects the event to the class the exporter is fixed to, so a
-// sensible sink only ever sees request/response bodies and every other exporter
-// only sees sanitized metadata (ENG-1021).
+// sensible sink only ever sees request/response bodies, their correlation keys
+// and the request metadata a Data Plane store needs on its rows, and every
+// other exporter only sees sanitized metadata.
 func viewForClass(evt *events.Event, class metricsschema.DataClass) *events.Event {
 	if evt == nil {
 		return nil

@@ -37,6 +37,7 @@ type MCPMetricsMiddleware struct {
 	enableRequestTraces bool
 	enablePluginTraces  bool
 	kind                string
+	mcpBaseDomain       string
 }
 
 func NewMCPMetricsMiddleware(worker appmetrics.Worker, usage appusage.RequestRecorder, cfg *config.Config) *MCPMetricsMiddleware {
@@ -48,6 +49,7 @@ func NewMCPMetricsMiddleware(worker appmetrics.Worker, usage appusage.RequestRec
 		enableRequestTraces: cfg.Telemetry.EnableRequestTraces,
 		enablePluginTraces:  cfg.Telemetry.EnablePluginTraces,
 		kind:                events.KindMCP,
+		mcpBaseDomain:       cfg.Server.MCPBaseDomain,
 	}
 }
 
@@ -104,11 +106,12 @@ func (m *MCPMetricsMiddleware) Middleware() fiber.Handler {
 
 func (m *MCPMetricsMiddleware) buildTraceMetadata(c *fiber.Ctx, gatewayID string, gw *gatewaydomain.Gateway) trace.Metadata {
 	meta := trace.Metadata{
-		GatewayID: gatewayID,
-		Path:      strings.Clone(c.Path()),
-		Method:    strings.Clone(c.Method()),
-		IP:        strings.Clone(metricsClientIP(c, m.resolveClientIP)),
-		Kind:      m.kind,
+		GatewayID:      gatewayID,
+		GatewayMCPHost: gw.MCPHost(m.mcpBaseDomain),
+		Path:           strings.Clone(c.Path()),
+		Method:         strings.Clone(c.Method()),
+		IP:             strings.Clone(metricsClientIP(c, m.resolveClientIP)),
+		Kind:           m.kind,
 	}
 	meta.ClientTraceID = requestmeta.ClientTraceID(requestHeaderValues(c, requestmeta.HeaderTraceparent))
 	if m.kind == events.KindMCP {

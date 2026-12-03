@@ -171,6 +171,8 @@ type FlowStore interface {
 	GetCode(ctx context.Context, code string) (*CodeGrant, error)
 	TakeCode(ctx context.Context, code string) (*CodeGrant, error)
 	SaveGatewayClient(ctx context.Context, c RegisteredGatewayClient) error
+	UpdateGatewayClient(ctx context.Context, c RegisteredGatewayClient) error
+	PeekGatewayClient(ctx context.Context, clientID string) (*RegisteredGatewayClient, error)
 	GetGatewayClient(ctx context.Context, clientID string) (*RegisteredGatewayClient, error)
 	DeleteGatewayClient(ctx context.Context, clientID string) error
 	// SaveSession persists the record until rec.ExpiresAt, and only until then:

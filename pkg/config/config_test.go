@@ -1883,3 +1883,24 @@ func TestGetServerConfig_AdminListener(t *testing.T) {
 		t.Fatalf("admin listener settings not read: %+v", got)
 	}
 }
+
+func TestLoadConfig_RegistrationQuota(t *testing.T) {
+	minimumEnv(t)
+	t.Setenv("MCP_OAUTH_REGISTRATION_MAX_CLIENTS", "")
+	t.Setenv("MCP_OAUTH_REGISTRATION_QUOTA_ENFORCED", "")
+	cfg, err := LoadConfig()
+	if err != nil || cfg.RegistrationQuota != (MCPOAuthRegistrationQuotaConfig{MaxClients: DefaultOAuthRegistrationMaxClients}) {
+		t.Fatalf("default registration quota: cfg=%v err=%v", cfg != nil, err)
+	}
+	t.Setenv("MCP_OAUTH_REGISTRATION_MAX_CLIENTS", "64")
+	t.Setenv("MCP_OAUTH_REGISTRATION_QUOTA_ENFORCED", "true")
+	cfg, err = LoadConfig()
+	if err != nil || cfg.RegistrationQuota != (MCPOAuthRegistrationQuotaConfig{MaxClients: 64, Enforced: true}) {
+		t.Fatalf("configured registration quota: cfg=%v err=%v", cfg != nil, err)
+	}
+	t.Setenv("MCP_OAUTH_REGISTRATION_MAX_CLIENTS", "0")
+	_, err = LoadConfig()
+	if !stderrors.Is(err, errors.ErrInvalidConfig) {
+		t.Fatalf("invalid registration quota limit: %v", err)
+	}
+}

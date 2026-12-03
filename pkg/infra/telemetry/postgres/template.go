@@ -18,7 +18,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	appmetrics "github.com/NeuralTrust/TrustGate/pkg/app/metrics"
@@ -102,7 +101,14 @@ func (t *Template) withSettings(settings map[string]interface{}, tenant bool) (a
 		pool.Close()
 		return nil, err
 	}
-	return newExporter(pool, s.Table, t.logger), nil
+	retention, err := s.retention(s.tenantChosen(tenant))
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	e := newExporter(pool, s.Table, t.logger)
+	e.startBackground(retention)
+	return e, nil
 }
 
 func (t *Template) openPool(ctx context.Context, s Settings, tenant bool) (*pgxpool.Pool, error) {
@@ -111,7 +117,7 @@ func (t *Template) openPool(ctx context.Context, s Settings, tenant bool) (*pgxp
 		// Only a DSN the tenant wrote is a tenant-chosen destination. A tenant
 		// exporter with no dsn of its own resolves to the operator's
 		// SENSIBLE_PG_DSN (existing behaviour) and stays on the operator path.
-		if tenant && strings.TrimSpace(s.DSN) != "" {
+		if s.tenantChosen(tenant) {
 			return openGuardedPool(ctx, dsn)
 		}
 		pool, err := pgxpool.New(ctx, dsn)

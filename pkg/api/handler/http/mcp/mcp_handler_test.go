@@ -25,6 +25,7 @@ import (
 	"time"
 
 	mcphttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/mcp"
+	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
 	appauth "github.com/NeuralTrust/TrustGate/pkg/app/auth"
 	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	appmcp "github.com/NeuralTrust/TrustGate/pkg/app/mcp"
@@ -856,6 +857,9 @@ func TestHandler_StampsJWTEmailOnTrace(t *testing.T) {
 	if meta.PrincipalEmail != "ada@example.com" {
 		t.Fatalf("email = %q, want ada@example.com", meta.PrincipalEmail)
 	}
+	if meta.AuthKind != "" {
+		t.Fatalf("auth kind = %q, want none for a token", meta.AuthKind)
+	}
 }
 
 func TestHandler_StampsVaultEmailOnAPIKeyTrace(t *testing.T) {
@@ -911,5 +915,55 @@ func TestHandler_StampsVaultEmailOnAPIKeyTrace(t *testing.T) {
 	}
 	if meta.PrincipalEmail != "ada@gmail.com" {
 		t.Fatalf("email = %q, want ada@gmail.com", meta.PrincipalEmail)
+	}
+	if meta.AuthKind != trace.AuthKindApplication {
+		t.Fatalf("auth kind = %q, want application", meta.AuthKind)
+	}
+}
+
+// A group key on the Store is attributed as the proxy plane attributes it: a
+// personal key, with its spend on the group it is held for.
+func TestHandler_StampsTheGroupKeyOnTheStoreTrace(t *testing.T) {
+	t.Parallel()
+	const storePath = "/store/mcp"
+	gwID := ids.New[ids.GatewayKind]()
+	data := appconsumer.NewData(gwID, nil)
+	rt := trace.New("trace-id", trace.Metadata{})
+	principal := &identity.Principal{Subject: "alice", Method: identity.MethodPersonalKey}
+
+	app := fiber.New()
+	app.Use(func(c *fiber.Ctx) error {
+		c.Locals(middleware.KeyGroupIDLocal, "g-data")
+		ctx := appconsumer.WithAuthID(c.UserContext(), ids.New[ids.AuthKind]())
+		ctx = appconsumer.WithGatewayID(ctx, gwID)
+		ctx = appconsumer.WithData(ctx, data)
+		ctx = identity.WithPrincipal(ctx, principal)
+		ctx = trace.NewContext(ctx, rt)
+		c.SetUserContext(ctx)
+		return c.Next()
+	})
+	handler := mcphttp.NewHandler(
+		mcphttp.NewRPCGateway(mocks.NewComposer(t), noopRunner(), nil),
+		nil,
+	)
+	app.Post(storePath, handler.Handle)
+
+	req := httptest.NewRequest(fiber.MethodPost, storePath,
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`))
+	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+	res, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != fiber.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	meta := rt.Metadata()
+	if meta.AuthKind != trace.AuthKindPersonal {
+		t.Fatalf("auth kind = %q, want personal", meta.AuthKind)
+	}
+	if meta.AuthGroupID != "g-data" {
+		t.Fatalf("auth group = %q, want g-data", meta.AuthGroupID)
 	}
 }

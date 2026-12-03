@@ -226,6 +226,7 @@ type Config struct {
 	ConfigSync          ConfigSyncConfig
 	RateLimit           RateLimitConfig
 	MCPConnectRateLimit MCPConnectRateLimitConfig
+	RegistrationQuota   MCPOAuthRegistrationQuotaConfig
 	AdminM2M            AdminM2MConfig
 	Usage               UsageConfig
 	ManagedRegistries   ManagedRegistriesConfig
@@ -379,6 +380,9 @@ const (
 	ConfigSyncAuthModeShared    = "shared"
 	ConfigSyncAuthModeSigned    = "signed"
 	ConfigSyncAuthModeComposite = "composite"
+
+	ConfigSyncPublicObserve = "observe"
+	ConfigSyncPublicEnforce = "enforce"
 )
 
 // Config-sync token revocation modes. Shadow only reports the tokens enforce
@@ -418,6 +422,8 @@ type ConfigSyncConfig struct {
 	InstanceID           string
 	GRPCEndpoint         string
 	GRPCListenAddr       string
+	GRPCPublicListenAddr string
+	GRPCPublicMode       string
 	TLSCAPath            string
 	TLSServerName        string
 	TLSInsecure          bool
@@ -888,6 +894,15 @@ type RateLimitConfig struct {
 	FailedRetention time.Duration
 }
 
+// DefaultOAuthRegistrationMaxClients is the initial observation threshold for one Redis deployment.
+const DefaultOAuthRegistrationMaxClients = 4096
+
+// MCPOAuthRegistrationQuotaConfig controls the regional dynamic registration capacity.
+type MCPOAuthRegistrationQuotaConfig struct {
+	MaxClients int
+	Enforced   bool
+}
+
 type MCPConnectRateLimitConfig struct {
 	Enabled           bool
 	SourceLimit       int
@@ -902,6 +917,14 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 	mcpConnectRateLimit, err := getMCPConnectRateLimitConfig()
+	if err != nil {
+		return nil, err
+	}
+	registrationMax, err := parsePositiveIntEnv("MCP_OAUTH_REGISTRATION_MAX_CLIENTS", DefaultOAuthRegistrationMaxClients)
+	if err != nil {
+		return nil, err
+	}
+	registrationEnforced, err := parseStrictBoolEnv("MCP_OAUTH_REGISTRATION_QUOTA_ENFORCED", false)
 	if err != nil {
 		return nil, err
 	}
@@ -942,6 +965,7 @@ func LoadConfig() (*Config, error) {
 		ConfigSync:          getConfigSyncConfig(),
 		RateLimit:           rateLimit,
 		MCPConnectRateLimit: mcpConnectRateLimit,
+		RegistrationQuota:   MCPOAuthRegistrationQuotaConfig{MaxClients: registrationMax, Enforced: registrationEnforced},
 		AdminM2M:            getAdminM2MConfig(),
 		Usage:               getUsageConfig(),
 		ManagedRegistries:   ManagedRegistriesConfig{OpenAIAPIKey: getEnv("MANAGED_OPENAI_API_KEY", "")},
@@ -1437,6 +1461,8 @@ func getConfigSyncConfig() ConfigSyncConfig {
 		InstanceID:              resolveConfigSyncInstanceID(),
 		GRPCEndpoint:            getEnv("CONFIG_SYNC_GRPC_ENDPOINT", ""),
 		GRPCListenAddr:          getEnv("CONFIG_SYNC_GRPC_LISTEN_ADDR", defaultConfigSyncGRPCListenAddr),
+		GRPCPublicListenAddr:    getEnv("CONFIG_SYNC_GRPC_PUBLIC_LISTEN_ADDR", ""),
+		GRPCPublicMode:          getEnv("CONFIG_SYNC_GRPC_PUBLIC_MODE", ConfigSyncPublicEnforce),
 		TLSCAPath:               getEnv("CONFIG_SYNC_TLS_CA", ""),
 		TLSServerName:           getEnv("CONFIG_SYNC_TLS_SERVER_NAME", ""),
 		TLSInsecure:             getEnvBool("CONFIG_SYNC_TLS_INSECURE", false),

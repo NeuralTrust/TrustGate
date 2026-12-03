@@ -36,13 +36,14 @@ import (
 )
 
 type fakeUsage struct {
-	mu        sync.Mutex
-	states    map[string]usagedomain.TenantState
-	changedAt map[string]uint64
-	seq       uint64
-	asOf      int64
-	subs      []chan struct{}
-	notReady  bool
+	mu          sync.Mutex
+	globalReads int
+	states      map[string]usagedomain.TenantState
+	changedAt   map[string]uint64
+	seq         uint64
+	asOf        int64
+	subs        []chan struct{}
+	notReady    bool
 	// incomplete makes the lists carry no as_of version, like a control
 	// plane that has only read its cache.
 	incomplete bool
@@ -79,6 +80,7 @@ func (f *fakeUsage) writeLocked(s usagedomain.TenantState) {
 func (f *fakeUsage) SnapshotAll() usagedomain.Snapshot {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.globalReads++
 	out := usagedomain.Snapshot{AsOfVersion: f.listAsOfLocked()}
 	for _, s := range f.states {
 		if s.Exhausted() {
@@ -292,13 +294,15 @@ func TestUsageSnapshotForScopes(t *testing.T) {
 		name     string
 		gateways GatewayResolver
 		scope    string
+		instance bool
 		compiled bool
 		wantSent bool
 		want     []string
 	}{
 		{name: "in-cluster data plane gets every tenant", gateways: gateways, scope: "", wantSent: true, want: []string{"tenant-a", "tenant-b"}},
-		{name: "hybrid gateway scope gets only its tenant", gateways: gateways, scope: gwA.ID.String(), wantSent: true, want: []string{"tenant-a"}},
+		{name: "hybrid gateway scope gets only its tenant", gateways: gateways, scope: gwA.ID.String(), instance: true, wantSent: true, want: []string{"tenant-a"}},
 		{name: "tenant-wide scope gets that tenant", gateways: gateways, scope: "tenant-b", wantSent: true, want: []string{"tenant-b"}},
+		{name: "an instance id cannot become a tenant scope", gateways: gateways, scope: "tenant-b", instance: true, wantSent: false},
 		{name: "unknown gateway sends nothing", gateways: gateways, scope: unknownGateway.String(), wantSent: false},
 		{name: "deleted gateway whose snapshot is still compiled sends nothing", gateways: gateways, scope: unknownGateway.String(), compiled: true, wantSent: false},
 		{name: "gateway scope without a resolver sends nothing", gateways: nil, scope: gwA.ID.String(), wantSent: false},
@@ -311,7 +315,15 @@ func TestUsageSnapshotForScopes(t *testing.T) {
 				src.set([]byte("scoped"), "v1")
 			}
 			svc := NewService(NewHub(discardLogger(), nil), src, discardLogger(), nil, WithUsage(usage, tt.gateways))
-			msgs := svc.testUsageStream(tt.scope, false).next(context.Background())
+			ctx := t.Context()
+			if tt.instance {
+				ctx = instanceScopeContext(ctx, tt.scope)
+			}
+			readsBefore := usage.globalReads
+			msgs := svc.testUsageStream(tt.scope, false).next(ctx)
+			if tt.scope != "" && usage.globalReads != readsBefore {
+				t.Fatal("scoped stream read global usage")
+			}
 			if sent := len(msgs) > 0; sent != tt.wantSent {
 				t.Fatalf("sent = %v, want %v", sent, tt.wantSent)
 			}

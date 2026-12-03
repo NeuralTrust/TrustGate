@@ -24,6 +24,7 @@ import (
 	"time"
 
 	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
+	"github.com/NeuralTrust/TrustGate/pkg/config"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -43,7 +44,8 @@ var _ appoauth.FlowStore = (*Store)(nil)
 type Store struct {
 	rdb redis.UniversalClient
 	// sessionMaxAge is MCP_DEFAULT_IDP_SESSION_MAX_AGE. Zero means unset.
-	sessionMaxAge time.Duration
+	sessionMaxAge     time.Duration
+	registrationQuota config.MCPOAuthRegistrationQuotaConfig
 }
 
 // SetDefaultIDPSessionMaxAge records MCP_DEFAULT_IDP_SESSION_MAX_AGE. A
@@ -58,7 +60,7 @@ func (s *Store) SetDefaultIDPSessionMaxAge(d time.Duration) {
 }
 
 func NewStore(rdb redis.UniversalClient) *Store {
-	return &Store{rdb: rdb}
+	return &Store{rdb: rdb, registrationQuota: config.MCPOAuthRegistrationQuotaConfig{MaxClients: config.DefaultOAuthRegistrationMaxClients}}
 }
 
 func (s *Store) SavePending(ctx context.Context, state string, p appoauth.PendingAuthorization) error {
@@ -101,33 +103,6 @@ func (s *Store) TakeCode(ctx context.Context, code string) (*appoauth.CodeGrant,
 		return nil, err
 	}
 	return &g, nil
-}
-
-func (s *Store) SaveGatewayClient(ctx context.Context, c appoauth.RegisteredGatewayClient) error {
-	return s.save(ctx, gatewayClientPrefix+c.ClientID, c, gatewayClientTTL)
-}
-
-func (s *Store) GetGatewayClient(ctx context.Context, clientID string) (*appoauth.RegisteredGatewayClient, error) {
-	raw, err := s.rdb.Get(ctx, gatewayClientPrefix+clientID).Bytes()
-	if errors.Is(err, redis.Nil) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("oauth flow store: get client: %w", err)
-	}
-	var c appoauth.RegisteredGatewayClient
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return nil, fmt.Errorf("oauth flow store: decode client: %w", err)
-	}
-	_ = s.rdb.Expire(ctx, gatewayClientPrefix+clientID, gatewayClientTTL).Err()
-	return &c, nil
-}
-
-func (s *Store) DeleteGatewayClient(ctx context.Context, clientID string) error {
-	if err := s.rdb.Del(ctx, gatewayClientPrefix+clientID).Err(); err != nil {
-		return fmt.Errorf("oauth flow store: delete client: %w", err)
-	}
-	return nil
 }
 
 // SaveSession stores the record until rec.ExpiresAt, the deadline the proxy
