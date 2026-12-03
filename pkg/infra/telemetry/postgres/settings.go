@@ -55,7 +55,8 @@ type Settings struct {
 	// Retention is how long records are kept, as a Go duration ("2160h"), and
 	// "0" keeps them forever. Empty is 90 days on the operator's database and
 	// forever on a database the tenant chose with its own dsn: TrustGate does
-	// not delete a tenant's data unless the tenant asks.
+	// not delete a tenant's data unless the tenant asks. A tenant exporter with
+	// no dsn writes to the operator's table, where its retention does not apply.
 	Retention string `mapstructure:"retention"`
 }
 
@@ -101,6 +102,22 @@ func (s Settings) retention(tenantChosen bool) (time.Duration, error) {
 		return 0, fmt.Errorf("postgres: retention %q is negative", raw)
 	}
 	return d, nil
+}
+
+// validateSharedRetention rejects a retention a tenant exporter may not set
+// while it writes to the shared table, that is, with no dsn of its own.
+func (s Settings) validateSharedRetention() error {
+	if s.tenantChosen(true) {
+		return nil
+	}
+	d, err := s.retention(false)
+	if err != nil {
+		return err
+	}
+	if d > 0 && d < minSharedRetention {
+		return fmt.Errorf("postgres: retention %q is below the minimum of %s when no dsn is set", strings.TrimSpace(s.Retention), minSharedRetention)
+	}
+	return nil
 }
 
 // tenantChosen reports whether a tenant exporter writes to a database the

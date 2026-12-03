@@ -52,6 +52,9 @@ type Exporter struct {
 	// background until both are done before it closes the pool.
 	stop       context.CancelFunc
 	background sync.WaitGroup
+
+	// pruner is the background prune, nil when retention keeps everything.
+	pruner *pruner
 }
 
 func newExporter(pool *pgxpool.Pool, table string, logger *slog.Logger) *Exporter {
@@ -97,8 +100,9 @@ func (e *Exporter) Publish(ctx context.Context, evt *events.Event) error {
 
 // startBackground builds the pending concurrent indexes and, when retention
 // is set, prunes the expired records, until Close. Neither is on the path that
-// builds the exporter.
-func (e *Exporter) startBackground(retention time.Duration) {
+// builds the exporter. A non-nil scope limits the prune to the records of
+// that tenant and gateway, as a tenant exporter must.
+func (e *Exporter) startBackground(retention time.Duration, scope *pruneScope) {
 	ctx, stop := context.WithCancel(context.Background())
 	e.stop = stop
 	e.background.Add(1)
@@ -112,6 +116,10 @@ func (e *Exporter) startBackground(retention time.Duration) {
 		return
 	}
 	p := newPruner(e.pool, e.logger, retention)
+	if scope != nil {
+		p.scopes = func() []pruneScope { return scopeOf(*scope) }
+	}
+	e.pruner = p
 	e.background.Add(1)
 	go func() {
 		defer e.background.Done()

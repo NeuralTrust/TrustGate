@@ -22,6 +22,10 @@ import (
 	"testing"
 	"time"
 
+	appmetrics "github.com/NeuralTrust/TrustGate/pkg/app/metrics"
+	telemetrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/telemetry"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/netguard/netguardtest"
+	infratelemetry "github.com/NeuralTrust/TrustGate/pkg/infra/telemetry"
 	"github.com/NeuralTrust/TrustGate/pkg/metrics"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -164,6 +168,176 @@ func TestPrunerDeletesOnlyExpiredRecordsInBatches(t *testing.T) {
 	require.Equal(t, 3, countPrefix(t, pool, "new"))
 }
 
+// seedOwned inserts n records created age ago for tenant and gateway, under prefix.
+func seedOwned(t *testing.T, pool *pgxpool.Pool, prefix, tenant, gateway string, n int, age time.Duration) {
+	t.Helper()
+	for i := range n {
+		_, err := pool.Exec(context.Background(), "INSERT INTO "+metrics.TableName+
+			" (trace_id, gateway_id, tenant_id, occurred_on, schema_version, created_at) VALUES ($1, $2, $3, 1, 1, $4)",
+			fmt.Sprintf("%s-%d", prefix, i), gateway, tenant, time.Now().Add(-age))
+		require.NoError(t, err)
+	}
+}
+
+func TestScopedPrunerLeavesOtherTenantsAndGatewaysUntouched(t *testing.T) {
+	pool := freshStore(t)
+	require.NoError(t, buildIndexes(context.Background(), pool, discardLogger()))
+	old := 72 * time.Hour
+	seedOwned(t, pool, "a-g1", "tenant-a", "gw-1", 3, old)
+	seedOwned(t, pool, "a-g2", "tenant-a", "gw-2", 2, old)
+	seedOwned(t, pool, "b-g1", "tenant-b", "gw-1", 4, old)
+	seed(t, pool, "operator", 5, old)
+	seedOwned(t, pool, "a-new", "tenant-a", "gw-1", 2, time.Hour)
+
+	p := newPruner(pool, discardLogger(), 24*time.Hour)
+	p.batch, p.pause = 2, 0
+	p.scopes = func() []pruneScope { return []pruneScope{{tenantID: "tenant-a", gatewayID: "gw-1"}} }
+	n, err := p.prune(context.Background())
+	require.NoError(t, err)
+
+	require.EqualValues(t, 3, n)
+	require.Zero(t, countPrefix(t, pool, "a-g1"))
+	require.Equal(t, 2, countPrefix(t, pool, "a-g2"), "another gateway of the same tenant")
+	require.Equal(t, 4, countPrefix(t, pool, "b-g1"), "another tenant")
+	require.Equal(t, 5, countPrefix(t, pool, "operator"), "records with no tenant")
+	require.Equal(t, 2, countPrefix(t, pool, "a-new"), "records inside the retention")
+}
+
+func TestScopedPrunerWithoutOwnersDeletesNothing(t *testing.T) {
+	pool := freshStore(t)
+	require.NoError(t, buildIndexes(context.Background(), pool, discardLogger()))
+	seedOwned(t, pool, "b", "tenant-b", "gw-1", 3, 72*time.Hour)
+
+	p := newPruner(pool, discardLogger(), 24*time.Hour)
+	p.scopes = func() []pruneScope { return nil }
+	n, err := p.prune(context.Background())
+	require.NoError(t, err)
+
+	require.Zero(t, n)
+	require.Equal(t, 3, countPrefix(t, pool, "b"))
+}
+
+// builtExporter builds an exporter through the template, on the integration
+// database, and waits for the background index build the prune needs.
+func builtExporter(t *testing.T, build func(*Template) (appmetrics.Exporter, error)) *Exporter {
+	t.Helper()
+	t.Setenv(defaultDSNEnv, integrationDSN(t))
+	exp, err := build(NewTemplate(discardLogger(), nil))
+	require.NoError(t, err)
+	e, ok := exp.(*Exporter)
+	require.True(t, ok)
+	t.Cleanup(e.Close)
+	require.Eventually(t, func() bool {
+		_, valid := indexState(t, e.pool, pruneIndex)
+		return valid
+	}, 30*time.Second, 50*time.Millisecond, "the prune index was not built")
+	return e
+}
+
+func tenantExporter(t *testing.T, owner telemetrydomain.ExporterOwner, settings map[string]interface{}) *Exporter {
+	t.Helper()
+	locator := infratelemetry.NewExporterLocator(infratelemetry.WithExporter(ExporterName, NewTemplate(discardLogger(), nil)))
+	return builtExporter(t, func(*Template) (appmetrics.Exporter, error) {
+		return locator.BuildTenant(telemetrydomain.ExporterConfig{Name: ExporterName, Settings: settings, Owner: owner})
+	})
+}
+
+var ownerA = telemetrydomain.ExporterOwner{TenantID: "tenant-a", GatewayID: "gw-1"}
+
+func TestTenantExporterOnTheSharedTableNeverDeletesTheOperatorsRecords(t *testing.T) {
+	freshStore(t)
+	e := tenantExporter(t, ownerA, map[string]interface{}{"retention": "24h"})
+	old := 72 * time.Hour
+	seedOwned(t, e.pool, "a", "tenant-a", "gw-1", 3, old)
+	seedOwned(t, e.pool, "b", "tenant-b", "gw-1", 4, old)
+	seed(t, e.pool, "operator", 5, old)
+
+	if e.pruner != nil {
+		_, err := e.pruner.prune(context.Background())
+		require.NoError(t, err)
+	}
+
+	require.Equal(t, 3, countPrefix(t, e.pool, "a"), "older than the tenant's retention, inside the operator's")
+	require.Equal(t, 4, countPrefix(t, e.pool, "b"), "another tenant")
+	require.Equal(t, 5, countPrefix(t, e.pool, "operator"), "records with no tenant")
+	require.Nil(t, e.pruner, "a tenant exporter does not prune the shared table")
+}
+
+func TestTenantExporterOnItsOwnDatabasePrunesOnlyItsOwnRecords(t *testing.T) {
+	netguardtest.Allow(t)
+	freshStore(t)
+	e := tenantExporter(t, ownerA, map[string]interface{}{"dsn": integrationDSN(t), "retention": "1h"})
+	old := 72 * time.Hour
+	seedOwned(t, e.pool, "a", "tenant-a", "gw-1", 3, old)
+	seedOwned(t, e.pool, "a2", "tenant-a", "gw-2", 2, old)
+	seedOwned(t, e.pool, "b", "tenant-b", "gw-1", 4, old)
+	seed(t, e.pool, "operator", 5, old)
+	seedOwned(t, e.pool, "live-a", "tenant-a", "gw-1", 1, 10*time.Minute)
+
+	require.NotNil(t, e.pruner)
+	n, err := e.pruner.prune(context.Background())
+	require.NoError(t, err)
+
+	require.EqualValues(t, 3, n)
+	require.Zero(t, countPrefix(t, e.pool, "a"))
+	require.Equal(t, 2, countPrefix(t, e.pool, "a2"), "another gateway of the same tenant")
+	require.Equal(t, 4, countPrefix(t, e.pool, "b"), "another tenant")
+	require.Equal(t, 5, countPrefix(t, e.pool, "operator"), "records with no tenant")
+	require.Equal(t, 1, countPrefix(t, e.pool, "live-a"), "records inside the retention")
+}
+
+func TestTenantExporterWithoutAnOwnerPrunesNothing(t *testing.T) {
+	netguardtest.Allow(t)
+	freshStore(t)
+	e := tenantExporter(t, telemetrydomain.ExporterOwner{}, map[string]interface{}{"dsn": integrationDSN(t), "retention": "1h"})
+	seedOwned(t, e.pool, "b", "tenant-b", "gw-1", 4, 72*time.Hour)
+	seed(t, e.pool, "operator", 5, 72*time.Hour)
+
+	require.NotNil(t, e.pruner)
+	n, err := e.pruner.prune(context.Background())
+	require.NoError(t, err)
+
+	require.Zero(t, n)
+	require.Equal(t, 4, countPrefix(t, e.pool, "b"))
+	require.Equal(t, 5, countPrefix(t, e.pool, "operator"))
+}
+
+func TestOperatorExporterPrunesRecordsBeyondItsOwnRetention(t *testing.T) {
+	freshStore(t)
+	e := builtExporter(t, func(tpl *Template) (appmetrics.Exporter, error) {
+		return tpl.WithSettings(nil)
+	})
+	require.NotNil(t, e.pruner)
+	seedOwned(t, e.pool, "expired-a", "tenant-a", "gw-1", 3, 100*24*time.Hour)
+	seed(t, e.pool, "expired-operator", 2, 100*24*time.Hour)
+	seedOwned(t, e.pool, "kept-a", "tenant-a", "gw-1", 4, 72*time.Hour)
+
+	n, err := e.pruner.prune(context.Background())
+	require.NoError(t, err)
+
+	require.EqualValues(t, 5, n, "the default retention is 90 days")
+	require.Equal(t, 4, countPrefix(t, e.pool, "kept-a"), "inside the operator's retention")
+}
+
+func TestOperatorExporterPrunesTheWholeTable(t *testing.T) {
+	freshStore(t)
+	e := builtExporter(t, func(tpl *Template) (appmetrics.Exporter, error) {
+		return tpl.WithSettings(map[string]interface{}{"retention": "24h"})
+	})
+	require.NotNil(t, e.pruner)
+	old := 72 * time.Hour
+	seedOwned(t, e.pool, "a", "tenant-a", "gw-1", 3, old)
+	seedOwned(t, e.pool, "b", "tenant-b", "gw-2", 4, old)
+	seed(t, e.pool, "operator", 5, old)
+	seedOwned(t, e.pool, "fresh", "tenant-a", "gw-1", 2, time.Hour)
+
+	n, err := e.pruner.prune(context.Background())
+	require.NoError(t, err)
+
+	require.EqualValues(t, 12, n)
+	require.Equal(t, 2, countPrefix(t, e.pool, "fresh"))
+}
+
 func TestPrunerStopsAtItsCapPerRun(t *testing.T) {
 	pool := freshStore(t)
 	require.NoError(t, buildIndexes(context.Background(), pool, discardLogger()))
@@ -212,7 +386,7 @@ func TestCloseStopsTheBackgroundWork(t *testing.T) {
 	require.NoError(t, runMigrations(context.Background(), pool, discardLogger()))
 
 	e := newExporter(pool, metrics.TableName, discardLogger())
-	e.startBackground(time.Hour)
+	e.startBackground(time.Hour, nil)
 
 	done := make(chan struct{})
 	go func() {

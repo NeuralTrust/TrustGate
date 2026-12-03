@@ -25,13 +25,17 @@ import (
 	"sync"
 
 	appmetrics "github.com/NeuralTrust/TrustGate/pkg/app/metrics"
+	telemetrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/telemetry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/netguard"
 	infratelemetry "github.com/NeuralTrust/TrustGate/pkg/infra/telemetry"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var _ infratelemetry.TenantExporterTemplate = (*Template)(nil)
+var (
+	_ infratelemetry.TenantExporterTemplate      = (*Template)(nil)
+	_ infratelemetry.OwnedTenantExporterTemplate = (*Template)(nil)
+)
 
 // ValidateTenantConfig validates settings a tenant wrote into a gateway.
 func (t *Template) ValidateTenantConfig(settings map[string]interface{}) error {
@@ -42,13 +46,23 @@ func (t *Template) ValidateTenantConfig(settings map[string]interface{}) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
+	if err := s.validateSharedRetention(); err != nil {
+		return err
+	}
 	return s.validateTenant()
 }
 
 // WithTenantSettings builds an exporter from settings a tenant wrote. A literal
 // dsn is dialled through the netguard dialer.
 func (t *Template) WithTenantSettings(settings map[string]interface{}) (appmetrics.Exporter, error) {
-	return t.withSettings(settings, true)
+	return t.withSettings(settings, true, telemetrydomain.ExporterOwner{})
+}
+
+// WithTenantOwner is WithTenantSettings for the tenant and gateway the
+// settings were written for, the only records its prune may delete. Without
+// an owner a tenant exporter does not prune.
+func (t *Template) WithTenantOwner(settings map[string]interface{}, owner telemetrydomain.ExporterOwner) (appmetrics.Exporter, error) {
+	return t.withSettings(settings, true, owner)
 }
 
 // tenantDSNKeys is everything a tenant's literal DSN may say. It is an

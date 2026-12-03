@@ -17,6 +17,7 @@ package metrics
 import (
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -73,36 +74,50 @@ func (c *ExporterCache) Resolve(cfgs []telemetrydomain.ExporterConfig) []Exporte
 }
 
 // ResolveOwned is ResolveSourced for the exporters of one gateway: an
-// exporter of owner whose config changed since the last call is closed once
-// its replacement is resolved, instead of staying open for the process's
-// life. An empty owner is ResolveSourced.
+// exporter of owner whose config changed since the last call, or that the
+// gateway no longer has, is closed once its replacement is resolved, instead
+// of staying open for the process's life. An empty owner is ResolveSourced.
 func (c *ExporterCache) ResolveOwned(owner string, items []SourcedExporter) []Exporter {
 	out := c.ResolveSourced(items)
 	if owner == "" {
 		return out
 	}
+	present := make(map[string]struct{}, len(items))
+	var retired []string
+	c.mu.Lock()
 	for _, item := range items {
 		if !item.Tenant {
 			continue
 		}
-		key := "tenant\x00" + exporterCacheKey(item.Config)
 		identity := owner + "\x00" + item.Config.Name
-		c.mu.Lock()
+		present[identity] = struct{}{}
+		key := cacheKey(item)
 		previous, had := c.current[identity]
 		c.current[identity] = key
-		var stale *cacheEntry
-		if had && previous != key && !c.usedLocked(previous) {
-			stale = c.entries[previous]
-			delete(c.entries, previous)
+		if had && previous != key {
+			retired = append(retired, previous)
 		}
-		c.mu.Unlock()
-		if stale != nil {
-			stale.mu.Lock()
-			if stale.exporter != nil {
-				stale.exporter.Close()
-			}
-			stale.mu.Unlock()
+	}
+	for identity, previous := range c.current {
+		if _, ok := present[identity]; !ok && strings.HasPrefix(identity, owner+"\x00") {
+			delete(c.current, identity)
+			retired = append(retired, previous)
 		}
+	}
+	var stale []*cacheEntry
+	for _, key := range retired {
+		if entry, ok := c.entries[key]; ok && !c.usedLocked(key) {
+			stale = append(stale, entry)
+			delete(c.entries, key)
+		}
+	}
+	c.mu.Unlock()
+	for _, entry := range stale {
+		entry.mu.Lock()
+		if entry.exporter != nil {
+			entry.exporter.Close()
+		}
+		entry.mu.Unlock()
 	}
 	return out
 }
@@ -123,10 +138,7 @@ func (c *ExporterCache) ResolveSourced(items []SourcedExporter) []Exporter {
 	out := make([]Exporter, 0, len(items))
 	seen := make(map[string]struct{}, len(items))
 	for _, item := range items {
-		key := exporterCacheKey(item.Config)
-		if item.Tenant {
-			key = "tenant\x00" + key
-		}
+		key := cacheKey(item)
 		if _, dup := seen[key]; dup {
 			continue
 		}
@@ -185,6 +197,21 @@ func (c *ExporterCache) CloseAll() {
 		entry.mu.Unlock()
 		delete(c.entries, key)
 	}
+}
+
+// cacheKey is the identity of an exporter in the cache. A postgres exporter
+// acts on the records of the tenant and gateway it was resolved for, so those
+// are part of its key: identical configs of two gateways must not share one.
+func cacheKey(item SourcedExporter) string {
+	key := exporterCacheKey(item.Config)
+	if !item.Tenant {
+		return key
+	}
+	key = "tenant\x00" + key
+	if item.Config.EffectiveType() == telemetrydomain.ExporterTypePostgres {
+		key += "\x00" + item.Config.Owner.TenantID + "\x00" + item.Config.Owner.GatewayID
+	}
+	return key
 }
 
 func exporterCacheKey(cfg telemetrydomain.ExporterConfig) string {
