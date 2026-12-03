@@ -28,6 +28,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -361,6 +362,9 @@ func (s *Set) GrantedCodes() []string {
 		return nil
 	}
 	seen := make(map[string]struct{})
+	if len(s.byCode) <= math.MaxInt-len(s.instancesByCode) {
+		seen = make(map[string]struct{}, len(s.byCode)+len(s.instancesByCode))
+	}
 	for code := range s.byCode {
 		seen[code] = struct{}{}
 	}
