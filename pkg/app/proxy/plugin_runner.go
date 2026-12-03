@@ -15,6 +15,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,6 +85,9 @@ func (f *forwarder) Precheck(ctx context.Context, gatewayID ids.GatewayID, req *
 	if ambiguousRequestBody(req) {
 		return nil, ErrAmbiguousRequestBody
 	}
+	if vertexAnthropicBodyNotObject(req) {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidRequestPayload, invalidJSONObjectMessage)
+	}
 	if malformedChatMessages(req) {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidRequestPayload, invalidMessagesMessage)
 	}
@@ -101,6 +105,17 @@ func (f *forwarder) Precheck(ctx context.Context, gatewayID ids.GatewayID, req *
 		return nil, fmt.Errorf("%w: content referenced from S3 cannot be inspected", ErrInvalidRequestPayload)
 	}
 	return f.checkRateLimit(ctx, gatewayID, req)
+}
+
+func vertexAnthropicBodyNotObject(req *infracontext.RequestContext) bool {
+	if req == nil || adapter.Format(req.SourceFormat) != adapter.FormatAnthropic {
+		return false
+	}
+	if _, _, ok := adapter.ParseVertexAnthropicPath(req.Path); !ok {
+		return false
+	}
+	body := bytes.TrimLeft(req.Body, " \t\r\n")
+	return len(body) == 0 || body[0] != '{'
 }
 
 // rateLimitExceededCode is the OpenAI error code of a plan limit. SDKs retry

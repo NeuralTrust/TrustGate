@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +30,36 @@ var (
 	errRawJSON      = errors.New("malformed json")
 	errDuplicateKey = errors.New("duplicate json key")
 )
+
+// PatchExactTopLevelFields edits a JSON object's exact keys and adds defaults for absent keys.
+func PatchExactTopLevelFields(body []byte, set, defaults map[string]json.RawMessage, remove []string) ([]byte, error) {
+	if !json.Valid(body) {
+		return nil, errRawJSON
+	}
+	root, err := rawRoot(body)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := rawFields(body, root)
+	if err != nil {
+		return nil, err
+	}
+	edits := make(map[string]topEdit, len(defaults))
+	for key, value := range defaults {
+		edits[key] = topEdit{value: value, onlyIfMissing: true}
+	}
+	for key, value := range set {
+		edits[key] = topEdit{value: value}
+	}
+	for _, key := range remove {
+		edits[key] = topEdit{remove: true}
+	}
+	patches := rawFieldEdits(body, root, fields, edits, func(key string) string { return key })
+	if len(patches) == 0 {
+		return body, nil
+	}
+	return applyRawPatches(body, patches)
+}
 
 type rawSpan struct{ start, end int }
 
@@ -443,12 +474,22 @@ func applyRawPatches(b []byte, patches []rawPatch) ([]byte, error) {
 		}
 		return sorted[i].at.end == sorted[i].at.start && sorted[j].at.end != sorted[j].at.start
 	})
-	out := make([]byte, 0, len(b))
+	size := len(b)
 	pos := 0
 	for _, p := range sorted {
 		if p.at.start < pos || p.at.end < p.at.start || p.at.end > len(b) {
 			return nil, errRawJSON
 		}
+		size -= p.at.end - p.at.start
+		if len(p.with) > math.MaxInt-size {
+			return nil, errRawJSON
+		}
+		size += len(p.with)
+		pos = p.at.end
+	}
+	out := make([]byte, 0, size)
+	pos = 0
+	for _, p := range sorted {
 		out = append(out, b[pos:p.at.start]...)
 		out = append(out, p.with...)
 		pos = p.at.end

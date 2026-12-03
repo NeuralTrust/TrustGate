@@ -138,7 +138,7 @@ func OverrideModel(body []byte, model string) []byte {
 		return body
 	}
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil {
+	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
 		return body
 	}
 	encoded, err := json.Marshal(model)
