@@ -41,6 +41,9 @@ const (
 	// principal is the key's owner, with the groups the platform recorded on
 	// the key, and nothing renames it to an application subject.
 	MethodPersonalKey Method = "personal_key"
+	// MethodPlayground labels, in telemetry only, a request authenticated by a
+	// console playground token. No principal is built with it.
+	MethodPlayground Method = "playground"
 )
 
 // IsBearerToken reports whether the method identifies a principal established
