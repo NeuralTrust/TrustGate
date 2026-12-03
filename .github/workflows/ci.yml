@@ -330,7 +330,8 @@ jobs:
       # Every tests/functional package but the sharded top-level one, so a new subpackage runs here unasked.
       - name: List repository test packages
         run: |
-          pkgs=$(go list -tags functional ./tests/functional/... | grep -vx 'github.com/NeuralTrust/TrustGate/tests/functional' | tr '\n' ' ')
+          all=$(go list -tags functional ./tests/functional/...)
+          pkgs=$(printf '%s\n' "$all" | grep -vx 'github.com/NeuralTrust/TrustGate/tests/functional' | tr '\n' ' ')
           echo "REPOSITORY_PACKAGES=${pkgs}./pkg/infra/database/migrations" >> "$GITHUB_ENV"
 
       - name: Compile repository tests
