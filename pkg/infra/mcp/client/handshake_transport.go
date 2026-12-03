@@ -81,8 +81,9 @@ func (t *handshakeRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 	}
 
 	resp, err := t.transport.RoundTrip(req)
+	invalidToken := err == nil && invalidTokenRefusal(resp)
 	if err == nil && req.Method == http.MethodPost && resp.StatusCode >= http.StatusBadRequest &&
-		resp.StatusCode != http.StatusUnauthorized {
+		resp.StatusCode != http.StatusUnauthorized && !invalidToken {
 		// The SDK's error carries the status text alone, not the status.
 		if tracker, ok := req.Context().Value(refusalTrackerKey{}).(*refusalTracker); ok {
 			tracker.record(resp.StatusCode)
@@ -91,17 +92,19 @@ func (t *handshakeRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 	if err == nil {
 		boundResponse(resp, req)
 	}
-	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+	if err == nil && (resp.StatusCode == http.StatusUnauthorized || invalidToken) {
 		// A 401 is the refresh retry's signal whatever the body size is.
 		// Reading the body through the response limit would turn a large
 		// 401 into ErrResponseTooLarge and skip that retry. The body is
-		// closed unread, so it cannot ride out in the error text.
+		// closed unread, so it cannot ride out in the error text. A 400
+		// whose challenge says invalid_token is the same refusal: the
+		// server read the token and turned it down.
 		dropResponseBody(resp)
 		t.unauthorizedResponses.Add(1)
 		if tracker, ok := req.Context().Value(unauthorizedTrackerKey{}).(*atomic.Bool); ok {
 			tracker.Store(true)
 		}
-		failure := &appmcp.UpstreamFailure{Kind: appmcp.UpstreamFailureCredential, Status: resp.StatusCode}
+		failure := &appmcp.UpstreamFailure{Kind: appmcp.UpstreamFailureCredential, Status: resp.StatusCode, InvalidToken: invalidToken}
 		t.notedFailure.Store(failure)
 		return nil, failure
 	}
