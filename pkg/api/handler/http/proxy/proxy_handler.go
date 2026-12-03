@@ -303,8 +303,7 @@ func (h *ForwardedHandler) handleStore(c *fiber.Ctx, route apiresolver.ProxyRout
 	}
 	if limited != nil {
 		preparePlanRateLimitBody(reqCtx, limited)
-		stampErrorCode(limited)
-		relayHeaders(c, limited.Headers)
+		relayHeaders(c, limited.Headers, stampErrorCode(limited))
 		return c.Status(limited.StatusCode).Send(limited.Body)
 	}
 	consumer := sel.Link.Consumer
@@ -346,8 +345,7 @@ func (h *ForwardedHandler) forward(c *fiber.Ctx, in appproxy.ForwardInput) error
 	if in.Request.IsBedrockNative() {
 		envelopeNativeError(result)
 	}
-	stampErrorCode(result)
-	relayHeaders(c, result.Headers)
+	relayHeaders(c, result.Headers, stampErrorCode(result))
 
 	if result.Stream != nil {
 		streaming = true
@@ -468,40 +466,24 @@ func preparePlanRateLimitBody(req *infracontext.RequestContext, result *appproxy
 	appproxy.RewritePlanRateLimit(req, result)
 }
 
-// stampErrorCode sets the errcode.Header header and, via errcode.Inject, the
-// body code of an error the gateway answered itself, on the final client body.
-// Any other result keeps its body, and an errcode.Header from an upstream is
-// removed: the header marks a gateway error and nothing else.
-func stampErrorCode(result *appproxy.ForwardResult) {
-	if result == nil {
-		return
+// stampErrorCode adds the code of an error the gateway answered itself to its
+// final client body (errcode.Inject) and returns it for relayHeaders to send
+// as the errcode.Header header. Any other result keeps its body and gets "".
+func stampErrorCode(result *appproxy.ForwardResult) errcode.Code {
+	if result == nil || result.ErrorCode == "" || result.Stream != nil || result.StatusCode < fiber.StatusBadRequest {
+		return ""
 	}
-	stamp := result.ErrorCode != "" && result.Stream == nil && result.StatusCode >= fiber.StatusBadRequest
-	present := false
-	for name := range result.Headers {
-		if strings.EqualFold(name, errcode.Header) {
-			present = true
-			break
-		}
-	}
-	if !stamp && !present {
-		return
-	}
-	// The headers may be a plugin's shared map: they are copied, not changed.
-	headers := make(map[string][]string, len(result.Headers)+1)
-	for name, values := range result.Headers {
-		if !strings.EqualFold(name, errcode.Header) {
-			headers[name] = values
-		}
-	}
-	if stamp {
-		result.Body = errcode.Inject(result.Body, result.ErrorCode)
-		headers[errcode.Header] = []string{string(result.ErrorCode)}
-	}
-	result.Headers = headers
+	result.Body = errcode.Inject(result.Body, result.ErrorCode)
+	return result.ErrorCode
 }
 
-func relayHeaders(c *fiber.Ctx, headers map[string][]string) {
+// canonicalErrorCodeHeader is errcode.Header as textproto spells it.
+var canonicalErrorCodeHeader = textproto.CanonicalMIMEHeaderKey(errcode.Header)
+
+// relayHeaders writes the result headers the client may see, and the
+// errcode.Header of code when it is set. An errcode.Header from the upstream
+// is never relayed: the header marks a gateway error and nothing else.
+func relayHeaders(c *fiber.Ctx, headers map[string][]string, code errcode.Code) {
 	for name, values := range headers {
 		canonical := textproto.CanonicalMIMEHeaderKey(name)
 		if _, skip := hopByHopHeaders[canonical]; skip {
@@ -510,9 +492,15 @@ func relayHeaders(c *fiber.Ctx, headers map[string][]string) {
 		if _, skip := middleware.StrippedProxyResponseHeaders[canonical]; skip {
 			continue
 		}
+		if canonical == canonicalErrorCodeHeader {
+			continue
+		}
 		for _, v := range values {
 			c.Response().Header.Add(name, v)
 		}
+	}
+	if code != "" {
+		c.Set(errcode.Header, string(code))
 	}
 }
 
@@ -942,7 +930,6 @@ func writeProxyError(c *fiber.Ctx, err error) error {
 			slog.String("error", err.Error()),
 		)
 	}
-	code := errcode.Code(body.Code)
 	c.Set(errcode.Header, body.Code)
 	format := adapter.FormatOpenAI
 	native := false
@@ -960,13 +947,13 @@ func writeProxyError(c *fiber.Ctx, err error) error {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return c.Status(status).Type("json").Send(errcode.Inject(adapter.EncodeErrorBody(format, status, msg), code))
+		return c.Status(status).Type("json").Send(adapter.EncodeErrorBodyWithCode(format, status, msg, body.Code))
 	}
 	if adapter.OpenAIErrorDialect(format) {
 		// error.code is the legacy OpenAI-envelope code (model_not_allowed,
-		// upstream_timeout) integrations match on; Inject adds the trustgate_*
-		// code at the top level.
-		return c.Status(status).Type("json").Send(errcode.Inject(adapter.EncodeOpenAIGatewayError(status, body.Error, body.Message), code))
+		// upstream_timeout) integrations match on; the trustgate_* code is the
+		// top-level one.
+		return c.Status(status).Type("json").Send(adapter.EncodeOpenAIGatewayErrorWithCode(status, body.Error, body.Message, body.Code))
 	}
 	return c.Status(status).JSON(body)
 }

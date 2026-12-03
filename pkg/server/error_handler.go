@@ -46,14 +46,25 @@ func proxyErrorHandler(c *fiber.Ctx, err error) error {
 	return c.Status(status).JSON(httpio.ErrorBody{Error: legacy, Message: message, Code: string(code)})
 }
 
-// legacyErrorName is the snake_case error name of status, as the listener's
-// other error bodies spell theirs.
+// legacyErrorNames are the snake_case error names of the statuses that reach
+// proxyErrorHandler, as the listener's other error bodies spell theirs.
+var legacyErrorNames = map[int]string{
+	fiber.StatusBadRequest:                  "bad_request",
+	fiber.StatusNotFound:                    "not_found",
+	fiber.StatusMethodNotAllowed:            "method_not_allowed",
+	fiber.StatusRequestTimeout:              "request_timeout",
+	fiber.StatusRequestEntityTooLarge:       errTooLargeName,
+	fiber.StatusUnsupportedMediaType:        "unsupported_media_type",
+	fiber.StatusRequestHeaderFieldsTooLarge: "request_header_fields_too_large",
+	fiber.StatusInternalServerError:         "internal_error",
+	fiber.StatusServiceUnavailable:          "service_unavailable",
+}
+
+// legacyErrorName is the snake_case error name of status: the table's, else
+// one derived from the status text.
 func legacyErrorName(status int) string {
-	switch status {
-	case fiber.StatusRequestEntityTooLarge:
-		return errTooLargeName
-	case fiber.StatusInternalServerError:
-		return "internal_error"
+	if name, ok := legacyErrorNames[status]; ok {
+		return name
 	}
 	text := http.StatusText(status)
 	if text == "" {

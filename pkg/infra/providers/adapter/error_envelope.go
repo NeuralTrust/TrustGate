@@ -22,9 +22,14 @@ import (
 	"strings"
 )
 
+// The gateway envelopes end with an optional top-level code: the stable
+// trustgate_* code of an error the gateway answers itself, set only by the
+// *WithCode encoders.
+
 type anthropicErrorEnvelope struct {
 	Type  string             `json:"type"`
 	Error anthropicErrorBody `json:"error"`
+	Code  string             `json:"code,omitempty"`
 }
 
 type anthropicErrorBody struct {
@@ -34,6 +39,7 @@ type anthropicErrorBody struct {
 
 type geminiErrorEnvelope struct {
 	Error geminiErrorBody `json:"error"`
+	Code  string          `json:"code,omitempty"`
 }
 
 type geminiErrorBody struct {
@@ -63,15 +69,23 @@ const (
 
 type cohereErrorEnvelope struct {
 	Message string `json:"message"`
+	Code    string `json:"code,omitempty"`
 }
 
 type bedrockErrorEnvelope struct {
 	Type    string `json:"__type"`
 	Message string `json:"message"`
+	Code    string `json:"code,omitempty"`
 }
 
 type openaiGatewayErrorEnvelope struct {
 	Error openaiGatewayErrorBody `json:"error"`
+	Code  string                 `json:"code,omitempty"`
+}
+
+type defaultGatewayErrorEnvelope struct {
+	Error map[string]string `json:"error"`
+	Code  string            `json:"code,omitempty"`
 }
 
 type openaiGatewayErrorBody struct {
@@ -293,6 +307,12 @@ func gatewayErrorDialect(source Format) Format {
 
 // EncodeErrorBody encodes a gateway-originated error in the client's dialect.
 func EncodeErrorBody(source Format, status int, message string) []byte {
+	return EncodeErrorBodyWithCode(source, status, message, "")
+}
+
+// EncodeErrorBodyWithCode is EncodeErrorBody with stable, when set, as the
+// envelope's top-level code member.
+func EncodeErrorBodyWithCode(source Format, status int, message, stable string) []byte {
 	if message == "" {
 		message = http.StatusText(status)
 	}
@@ -304,6 +324,7 @@ func EncodeErrorBody(source Format, status int, message string) []byte {
 				Type:    anthropicErrorType(status),
 				Message: message,
 			},
+			Code: stable,
 		})
 		return out
 	case FormatGemini:
@@ -313,20 +334,22 @@ func EncodeErrorBody(source Format, status int, message string) []byte {
 				Message: message,
 				Status:  geminiRPCStatus(status),
 			},
+			Code: stable,
 		})
 		return out
 	case FormatCohere:
-		out, _ := json.Marshal(cohereErrorEnvelope{Message: message})
+		out, _ := json.Marshal(cohereErrorEnvelope{Message: message, Code: stable})
 		return out
 	case FormatBedrock:
-		out, _ := json.Marshal(bedrockErrorEnvelope{Type: BedrockErrorType(status), Message: message})
+		out, _ := json.Marshal(bedrockErrorEnvelope{Type: BedrockErrorType(status), Message: message, Code: stable})
 		return out
 	default:
-		out, _ := json.Marshal(map[string]any{
-			"error": map[string]string{
+		out, _ := json.Marshal(defaultGatewayErrorEnvelope{
+			Error: map[string]string{
 				"type":    "invalid_request_error",
 				"message": message,
 			},
+			Code: stable,
 		})
 		return out
 	}
@@ -337,6 +360,12 @@ func EncodeErrorBody(source Format, status int, message string) []byte {
 // and type follows status. An empty message becomes the status text so an
 // internal error string is not substituted for a message the gateway withheld.
 func EncodeOpenAIGatewayError(status int, code, message string) []byte {
+	return EncodeOpenAIGatewayErrorWithCode(status, code, message, "")
+}
+
+// EncodeOpenAIGatewayErrorWithCode is EncodeOpenAIGatewayError with stable,
+// when set, as the envelope's top-level code member; error.code stays code.
+func EncodeOpenAIGatewayErrorWithCode(status int, code, message, stable string) []byte {
 	if message == "" {
 		message = http.StatusText(status)
 	}
@@ -349,6 +378,7 @@ func EncodeOpenAIGatewayError(status int, code, message string) []byte {
 			Type:    openaiErrorType(status),
 			Code:    code,
 		},
+		Code: stable,
 	})
 	return out
 }

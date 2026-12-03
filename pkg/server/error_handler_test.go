@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/config"
@@ -110,8 +111,21 @@ func TestLegacyErrorName(t *testing.T) {
 		http.StatusRequestTimeout:              "request_timeout",
 		http.StatusBadRequest:                  "bad_request",
 		http.StatusInternalServerError:         "internal_error",
+		http.StatusGatewayTimeout:              "gateway_timeout",
 		599:                                    "error",
 	} {
 		require.Equal(t, want, legacyErrorName(status), status)
+	}
+}
+
+// The table spells each name as the status text would, apart from the two the
+// listener's other bodies name differently.
+func TestLegacyErrorNamesMatchStatusText(t *testing.T) {
+	t.Parallel()
+	for status, name := range legacyErrorNames {
+		if status == http.StatusRequestEntityTooLarge || status == http.StatusInternalServerError {
+			continue
+		}
+		require.Equal(t, strings.ReplaceAll(strings.ToLower(http.StatusText(status)), " ", "_"), name, status)
 	}
 }

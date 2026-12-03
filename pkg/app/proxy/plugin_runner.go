@@ -161,6 +161,12 @@ func RewritePlanRateLimit(req *infracontext.RequestContext, result *ForwardResul
 	if result == nil || result.StatusCode != http.StatusTooManyRequests {
 		return
 	}
+	native := req != nil && req.IsBedrockNative()
+	if native && result.ErrorCode == "" {
+		return
+	}
+	// On native Bedrock the body is parsed only for the code: it names whose
+	// plan was reached, TrustGuard's or this gateway's.
 	exceeded, ok := flatPlanExceeded(result.Headers, result.Body)
 	if !ok {
 		return
@@ -168,7 +174,7 @@ func RewritePlanRateLimit(req *infracontext.RequestContext, result *ForwardResul
 	if result.ErrorCode != "" {
 		result.ErrorCode = planRateLimitCode(exceeded)
 	}
-	if req != nil && req.IsBedrockNative() {
+	if native {
 		return
 	}
 	result.Body = planRateLimitBody(req, exceeded)

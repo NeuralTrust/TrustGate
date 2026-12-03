@@ -55,3 +55,27 @@ func TestRewritePlanRateLimitCodesOnlyGatewayResults(t *testing.T) {
 		})
 	}
 }
+
+// Native Bedrock keeps the flat body for the AWS envelope: only the code of a
+// gateway result is named, and a provider 429 is left as it is.
+func TestRewritePlanRateLimitNativeBedrock(t *testing.T) {
+	t.Parallel()
+
+	body := []byte(`{"error":"rate limit exceeded","reason":"burst","limit":10,"source":"trustguard"}`)
+	req := &infracontext.RequestContext{BedrockNative: &infracontext.BedrockNativeTarget{}}
+
+	gateway := &ForwardResult{StatusCode: http.StatusTooManyRequests, Body: body, ErrorCode: errcode.RateLimited}
+	RewritePlanRateLimit(req, gateway)
+	if gateway.ErrorCode != errcode.GuardRateLimited {
+		t.Errorf("gateway ErrorCode = %q, want %q", gateway.ErrorCode, errcode.GuardRateLimited)
+	}
+	if string(gateway.Body) != string(body) {
+		t.Errorf("gateway body rewritten: %s", gateway.Body)
+	}
+
+	provider := &ForwardResult{StatusCode: http.StatusTooManyRequests, Body: body}
+	RewritePlanRateLimit(req, provider)
+	if provider.ErrorCode != "" || string(provider.Body) != string(body) {
+		t.Errorf("provider result changed: code %q, body %s", provider.ErrorCode, provider.Body)
+	}
+}
