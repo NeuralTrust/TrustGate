@@ -778,11 +778,11 @@ func stampCallerTrace(c *fiber.Ctx, authCtx *appauth.AuthContext) {
 		rt.SetPrincipalIdentity(p.Subject, string(p.Method), p.Email())
 		return
 	}
-	// Credentials that resolve no identity principal (personal keys,
-	// playground, oauth2 clients) still authenticated the caller: record how,
-	// so the event does not read as an unauthenticated request.
-	if authCtx != nil && authCtx.Method != "" {
-		rt.SetPrincipalIdentity("", string(authCtx.Method), "")
+	// A playground token is the only credential that resolves no identity
+	// principal. Record the console user it was minted for, so the event does
+	// not read as an unauthenticated request.
+	if authCtx != nil && authCtx.Method == appauth.MethodPlayground {
+		rt.SetPrincipalIdentity(authCtx.Subject, string(identity.MethodPlayground), "")
 	}
 }
 
