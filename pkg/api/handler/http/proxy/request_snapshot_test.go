@@ -143,19 +143,26 @@ func TestConsumerTraceStampsTheAuthIDOnlyWhenOneAuthenticated(t *testing.T) {
 		"personal key": {
 			authCtx:    &appauth.AuthContext{Method: appauth.MethodAPIKey, AuthID: authID, OwnerID: "alice"},
 			wantAuthID: authID.String(),
+			wantMethod: string(appauth.MethodAPIKey),
 			wantKind:   trace.AuthKindPersonal,
 		},
 		"group key": {
 			authCtx:     &appauth.AuthContext{Method: appauth.MethodAPIKey, AuthID: authID, OwnerID: "alice", KeyGroupID: "g-eng"},
 			wantAuthID:  authID.String(),
+			wantMethod:  string(appauth.MethodAPIKey),
 			wantKind:    trace.AuthKindPersonal,
 			wantGroupID: "g-eng",
 		},
 		"oauth2 credential": {
 			authCtx:    &appauth.AuthContext{Method: appauth.MethodOAuth2, AuthID: authID},
 			wantAuthID: authID.String(),
+			wantMethod: string(appauth.MethodOAuth2),
 		},
-		"no auth id":      {authCtx: &appauth.AuthContext{Method: appauth.MethodPlayground}},
+		"playground token": {
+			authCtx:    &appauth.AuthContext{Method: appauth.MethodPlayground},
+			wantMethod: string(appauth.MethodPlayground),
+		},
+		"no method":       {authCtx: &appauth.AuthContext{}},
 		"no auth context": {},
 	}
 	for name, tc := range cases {
