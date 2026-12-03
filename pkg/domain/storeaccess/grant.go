@@ -360,7 +360,7 @@ func (s *Set) GrantedCodes() []string {
 	if s == nil {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(s.byCode)+len(s.instancesByCode))
+	seen := make(map[string]struct{})
 	for code := range s.byCode {
 		seen[code] = struct{}{}
 	}
