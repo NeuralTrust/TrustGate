@@ -107,7 +107,7 @@ const (
 	InternalError           Code = "trustgate_internal_error"
 	GuardFailed             Code = "trustgate_guard_failed"
 	BackendError            Code = "trustgate_backend_error"
-	ProviderCredentialError Code = "trustgate_provider_credential_error"
+	ProviderCredentialError Code = "trustgate_provider_credential_error" // #nosec G101 -- error code name, not a credential
 	NoBackendAvailable      Code = "trustgate_no_backend_available"
 	ServiceUnavailable      Code = "trustgate_service_unavailable"
 	RateLimitUnavailable    Code = "trustgate_rate_limit_unavailable"
