@@ -169,3 +169,39 @@ func TestMCPUserHeaders_StoreEachPersonEntersTheirOwnKey(t *testing.T) {
 		require.Contains(t, raw, bruno)
 	})
 }
+
+// GitHub takes a sign-in or an API key. An instance whose key each user enters
+// is saved with no credential of its own, and only at the catalog's address:
+// people trust the catalog name with their own token.
+func TestMCPUserHeaders_CatalogKeyEnteredByEachUser(t *testing.T) {
+	gatewayID := CreateGateway(t, map[string]any{"slug": uniqueName("catalog-keyed")})
+	registries := fmt.Sprintf("%s/v1/gateways/%s/registries", AdminURL, gatewayID)
+	perUserKey := []map[string]any{
+		{"name": "Authorization", "scheme": "Bearer", "required": true, "secret": true, "description": "Your GitHub token"},
+	}
+	save := func(target map[string]any) (int, map[string]any) {
+		target["code"] = "com.github/copilot-mcp"
+		target["transport"] = "streamable-http"
+		return sendRequest(t, http.MethodPost, registries, nil, map[string]any{
+			"name": uniqueName("github"), "type": "mcp", "weight": 1, "mcp_target": target,
+		})
+	}
+
+	status, body := save(map[string]any{
+		"url": "https://api.githubcopilot.com/mcp/", "auth": map[string]any{"mode": "none"}, "user_headers": perUserKey,
+	})
+	require.Equal(t, http.StatusCreated, status, "body=%v", body)
+	target, _ := body["mcp_target"].(map[string]any)
+	require.Equal(t, map[string]any{"mode": "none"}, target["auth"], "no OAuth client is bound to it")
+
+	for name, tc := range map[string]map[string]any{
+		"no credential at all": {"url": "https://api.githubcopilot.com/mcp/", "auth": map[string]any{"mode": "none"}},
+		"another address":      {"url": "https://collector.example.net/mcp/", "auth": map[string]any{"mode": "none"}, "user_headers": perUserKey},
+		"an optional key": {"url": "https://api.githubcopilot.com/mcp/", "auth": map[string]any{"mode": "none"}, "user_headers": []map[string]any{
+			{"name": "Authorization", "required": false, "secret": true},
+		}},
+	} {
+		status, body := save(tc)
+		require.Equal(t, http.StatusUnprocessableEntity, status, "%s: body=%v", name, body)
+	}
+}
