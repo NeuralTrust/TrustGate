@@ -101,7 +101,7 @@ func (t *Template) withSettings(settings map[string]interface{}, tenant bool) (a
 		pool.Close()
 		return nil, err
 	}
-	retention, err := s.retention(s.tenantChosen(tenant))
+	retention, err := s.retention(tenant)
 	if err != nil {
 		pool.Close()
 		return nil, err
