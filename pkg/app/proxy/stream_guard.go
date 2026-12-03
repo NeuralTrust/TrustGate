@@ -28,6 +28,7 @@ import (
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
 )
@@ -663,6 +664,7 @@ func blockedHeadError(source adapter.Format, outcome *appplugins.SegmentOutcome)
 	if outcome.Headers != nil {
 		pe.Headers = outcome.Headers
 	}
+	pe.ErrorCode = outcome.ErrorCode
 	// The plugin's own body is what the buffered leg returns. It replaces the
 	// generic envelope, and an adapted one, so both legs answer with one schema.
 	if len(outcome.Body) > 0 {
@@ -690,10 +692,14 @@ func streamError(source adapter.Format, errType, message string) *appplugins.Plu
 	if adapter.NeedsAdaptedError(source) {
 		pe.Body = adapter.EncodeErrorBody(source, pe.StatusCode, message)
 	}
-	if errType == streamUnverifiableType {
+	switch errType {
+	case streamUnverifiableType:
 		// The guard could not be consulted: a failure of the guard, not a
 		// verdict on the response.
 		pe.NotAVerdict = true
+		pe.ErrorCode = errcode.ContentUninspectable
+	case streamMaskedType:
+		pe.ErrorCode = errcode.MaskUnsupported
 	}
 	// The head gate refuses before any byte of the response is sent, so this is
 	// a plain 403 and the header is still a channel. It always inspects the
@@ -2042,7 +2048,9 @@ func (g *streamGuard) maskBlocked(ctx context.Context, cause adapter.MaskCause) 
 
 func (g *streamGuard) maskedHeadError() *appplugins.PluginError {
 	if g.native {
-		return streamError(g.source, appplugins.BedrockNativePassthrough, streamMaskedMessage)
+		pe := streamError(g.source, appplugins.BedrockNativePassthrough, streamMaskedMessage)
+		pe.ErrorCode = errcode.MaskUnsupported
+		return pe
 	}
 	return streamError(g.source, streamMaskedType, streamMaskedMessage)
 }

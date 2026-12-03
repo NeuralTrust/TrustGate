@@ -20,7 +20,14 @@ import (
 	"strings"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 )
+
+// blockErrorCode is the client-facing code of an Alinia block. Alinia's
+// flagged categories follow the guardrails a configuration enables, not a
+// closed list, so they are not mapped to a specific code; the categories stay
+// in the body.
+const blockErrorCode = errcode.PolicyBlocked
 
 const typeContentFlagged = "content_flagged"
 
@@ -42,6 +49,7 @@ func blockError(message, policyName string, categories []string) *appplugins.Plu
 		Message:    message,
 		Headers:    map[string][]string{"Content-Type": {"application/json"}},
 		Body:       blockBody(message, policyName, categories),
+		ErrorCode:  blockErrorCode,
 	}
 }
 

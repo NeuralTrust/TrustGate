@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 )
 
 const typeContentFlagged = "content_flagged"
@@ -40,6 +41,9 @@ func blockError(message string, breaches []breachedCategory) *appplugins.PluginE
 		Message:    message,
 		Headers:    map[string][]string{"Content-Type": {"application/json"}},
 		Body:       blockBody(message, breaches),
+		// Every category Content Safety analyses (hate, self-harm, sexual,
+		// violence) is harmful content.
+		ErrorCode: errcode.ToxicContent,
 	}
 }
 

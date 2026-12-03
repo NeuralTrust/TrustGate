@@ -95,7 +95,7 @@ func ServerProxy(c *container.Container) error {
 	return c.Provide(
 		func(p proxyServerParams) server.Server {
 			addr := fmt.Sprintf(":%d", p.Cfg.Server.ProxyPort)
-			return server.NewHTTPServer("proxy", addr, p.Cfg.Server, p.Logger, []router.ServerRouter{p.Router})
+			return server.NewHTTPServer(server.ProxyServerName, addr, p.Cfg.Server, p.Logger, []router.ServerRouter{p.Router})
 		},
 		dig.Name("proxy"),
 	)

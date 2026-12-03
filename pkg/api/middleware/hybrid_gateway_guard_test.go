@@ -39,7 +39,7 @@ func newHybridGuardApp(t *testing.T, serveHybrid bool, gw *gatewaydomain.Gateway
 	guard := middleware.NewHybridGatewayGuardMiddleware(cfg)
 
 	app := fiber.New()
-	app.Get("/route",
+	app.Get("/*",
 		func(c *fiber.Ctx) error {
 			if gw != nil {
 				c.SetUserContext(appgateway.WithGateway(c.UserContext(), gw))
@@ -56,7 +56,12 @@ func newHybridGuardApp(t *testing.T, serveHybrid bool, gw *gatewaydomain.Gateway
 
 func hybridGuardGet(t *testing.T, app *fiber.App) *http.Response {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/route", nil)
+	return hybridGuardGetPath(t, app, "/cons1234/v1/chat/completions")
+}
+
+func hybridGuardGetPath(t *testing.T, app *fiber.App, path string) *http.Response {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	return resp
@@ -81,6 +86,13 @@ func TestHybridGatewayGuard_RejectsHybridGatewayOnHostedProxy(t *testing.T) {
 	var body httpio.ErrorBody
 	require.NoError(t, json.Unmarshal(raw, &body))
 	assert.Equal(t, middleware.ErrCodeHybridGateway, body.Error)
+	assert.Equal(t, "trustgate_wrong_data_plane", body.Code)
+	assert.Equal(t, "trustgate_wrong_data_plane", resp.Header.Get("X-NeuralTrust-Error-Code"))
+
+	mcp := hybridGuardGetPath(t, app, "/cons1234/mcp")
+	defer func() { _ = mcp.Body.Close() }()
+	assert.Equal(t, fiber.StatusMisdirectedRequest, mcp.StatusCode)
+	assert.Empty(t, mcp.Header.Get("X-NeuralTrust-Error-Code"), "the MCP plane keeps its body without the proxy code")
 }
 
 func TestHybridGatewayGuard_RejectsDedicatedGatewayOnSharedProxy(t *testing.T) {

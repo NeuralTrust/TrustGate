@@ -25,6 +25,7 @@ import (
 
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
 	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/gofiber/fiber/v2"
 	"github.com/valyala/fasthttp"
 )
@@ -34,6 +35,18 @@ import (
 const maxConcurrentDecodes = 32
 
 const decodeChunk = 32 << 10
+
+// ProxyServerName is the name the LLM proxy listener is built with. The
+// listener's own errors carry a stable code (pkg/domain/errcode) only under
+// this name, so the module that builds it must use this constant.
+const ProxyServerName = "proxy"
+
+// An oversized request body is refused with one body, whether fasthttp refuses
+// it before any middleware or the decoder refuses what it decoded.
+const (
+	errTooLargeName    = "request_too_large"
+	errTooLargeMessage = "request body too large"
+)
 
 var (
 	errChainedEncoding     = errors.New("chained content encodings are not supported")
@@ -69,13 +82,22 @@ func mcpRequestBodyLimit(h *fasthttp.RequestHeader) int {
 	return bodyLimit
 }
 
-func decodeRequestBody(limit, concurrency int, logger *slog.Logger, mcp bool) fiber.Handler {
+// decodeRequestBody decodes a compressed request body before any handler reads
+// it. withCodes marks the LLM proxy listener, whose own errors carry a stable
+// code (pkg/domain/errcode).
+func decodeRequestBody(limit, concurrency int, logger *slog.Logger, mcp, withCodes bool) fiber.Handler {
 	slots := make(chan struct{}, concurrency)
+	reject := func(c *fiber.Ctx, status int, legacy string, code errcode.Code, message, coding string) error {
+		if !withCodes {
+			code = ""
+		}
+		return rejectBody(c, logger, status, legacy, code, message, coding)
+	}
 	return func(c *fiber.Ctx) error {
 		req := c.Request()
 		coding, err := requestContentCoding(&req.Header)
 		if err != nil {
-			return reject(c, logger, fiber.StatusUnsupportedMediaType, "unsupported_content_encoding", err.Error(), coding)
+			return reject(c, fiber.StatusUnsupportedMediaType, "unsupported_content_encoding", errcode.UnsupportedEncoding, err.Error(), coding)
 		}
 		if coding == "" || len(req.Body()) == 0 {
 			req.Header.Del(fiber.HeaderContentEncoding)
@@ -86,7 +108,7 @@ func decodeRequestBody(limit, concurrency int, logger *slog.Logger, mcp bool) fi
 		case slots <- struct{}{}:
 		default:
 			c.Set(fiber.HeaderRetryAfter, "1")
-			return reject(c, logger, fiber.StatusServiceUnavailable, "decoder_busy", "too many compressed requests in flight", coding)
+			return reject(c, fiber.StatusServiceUnavailable, "decoder_busy", errcode.ServiceUnavailable, "too many compressed requests in flight", coding)
 		}
 		requestLimit := limit
 		if mcp {
@@ -96,9 +118,9 @@ func decodeRequestBody(limit, concurrency int, logger *slog.Logger, mcp bool) fi
 		<-slots
 		switch {
 		case errors.Is(err, errDecodedTooLarge):
-			return reject(c, logger, fiber.StatusRequestEntityTooLarge, "request_too_large", "request body too large", coding)
+			return reject(c, fiber.StatusRequestEntityTooLarge, errTooLargeName, errcode.RequestTooLarge, errTooLargeMessage, coding)
 		case err != nil:
-			return reject(c, logger, fiber.StatusBadRequest, "invalid_compressed_body", "invalid compressed request body", coding)
+			return reject(c, fiber.StatusBadRequest, "invalid_compressed_body", errcode.InvalidRequestBody, "invalid compressed request body", coding)
 		}
 
 		req.SetBodyRaw(body)
@@ -166,16 +188,22 @@ func decodeBody(raw []byte, open func(io.Reader) (io.ReadCloser, error), limit i
 	}
 }
 
-func reject(c *fiber.Ctx, logger *slog.Logger, status int, code, message, coding string) error {
+// rejectBody answers a refused request body. A non-empty code is the stable
+// code the body and the errcode.Header header carry.
+func rejectBody(c *fiber.Ctx, logger *slog.Logger, status int, legacy string, code errcode.Code, message, coding string) error {
 	if logger != nil {
 		logger.Warn("request body decoding rejected",
 			slog.Int("status", status),
-			slog.String("reason", code),
+			slog.String("reason", legacy),
 			slog.String("content_encoding", coding),
 			slog.String("method", c.Method()),
 			slog.String("path", c.Path()),
 			slog.String("remote_ip", c.IP()),
 		)
 	}
-	return c.Status(status).JSON(httpio.ErrorBody{Error: code, Message: message})
+	body := httpio.ErrorBody{Error: legacy, Message: message, Code: string(code)}
+	if code != "" {
+		c.Set(errcode.Header, body.Code)
+	}
+	return c.Status(status).JSON(body)
 }

@@ -30,6 +30,7 @@ import (
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	ratelimitapp "github.com/NeuralTrust/TrustGate/pkg/app/ratelimit"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
@@ -69,6 +70,7 @@ func (f *forwarder) runPreRequest(
 			StatusCode: outcome.StatusCode,
 			Headers:    outcome.Headers,
 			Body:       outcome.Body,
+			ErrorCode:  outcome.ShortCircuitErrorCode(),
 		}), nil
 	}
 	return nil, nil
@@ -125,6 +127,7 @@ func (f *forwarder) checkRateLimit(ctx context.Context, gatewayID ids.GatewayID,
 			StatusCode: http.StatusTooManyRequests,
 			Headers:    headers,
 			Body:       planRateLimitBody(req, exceeded),
+			ErrorCode:  errcode.PlanRateLimited,
 		}, nil
 	}
 	return nil, err
@@ -148,32 +151,46 @@ func planRateLimitBody(req *infracontext.RequestContext, exceeded *ratelimitapp.
 	return adapter.EncodeErrorBody(format, http.StatusTooManyRequests, message)
 }
 
-// RewritePlanRateLimitBody is the body a client reads for a plan burst or quota
-// 429. checkRateLimit already renders that body in the ingress dialect. A
-// policy can answer a plan limit first: TrustGuard evaluate returns the flat
-// body of TrustGuard's own plan, marked with its source, and pluginErrorResult
-// copies it onto the response the handler sends. This turns that flat body
-// into the dialect envelope, naming the plan that was reached. A body that is
-// not the flat plan shape, including one already enveloped and a policy limit
-// whose reason is a dimension such as consumer, is returned unchanged. Native
-// Bedrock stays flat so the handler can wrap the AWS envelope. Retry-After and
-// the other rate-limit headers stay with the caller.
-func RewritePlanRateLimitBody(req *infracontext.RequestContext, status int, headers map[string][]string, body []byte) []byte {
-	if status != http.StatusTooManyRequests || (req != nil && req.IsBedrockNative()) {
-		return body
+// RewritePlanRateLimit fixes the body and code a client reads for a plan burst
+// or quota 429. checkRateLimit already renders that body in the ingress
+// dialect. A policy can answer a plan limit first: TrustGuard evaluate returns
+// the flat body of TrustGuard's own plan, marked with its source, and
+// pluginErrorResult copies it onto the response the handler sends. This turns
+// that flat body into the dialect envelope, naming the plan that was reached,
+// and names that plan in the error code of a result the gateway answered. A
+// result the provider answered keeps no code, whatever its body looks like. A
+// body that is not the flat plan shape, including one already enveloped and a
+// policy limit whose reason is a dimension such as consumer, is left
+// unchanged. Native Bedrock keeps the flat body so the handler can wrap the AWS
+// envelope. Retry-After and the other rate-limit headers stay with the caller.
+func RewritePlanRateLimit(req *infracontext.RequestContext, result *ForwardResult) {
+	if result == nil || result.StatusCode != http.StatusTooManyRequests {
+		return
 	}
-	exceeded, ok := flatPlanExceeded(headers, body)
+	exceeded, ok := flatPlanExceeded(result.Headers, result.Body)
 	if !ok {
-		return body
+		return
 	}
-	return planRateLimitBody(req, exceeded)
+	if result.ErrorCode != "" {
+		result.ErrorCode = planRateLimitCode(exceeded)
+	}
+	if req != nil && req.IsBedrockNative() {
+		return
+	}
+	result.Body = planRateLimitBody(req, exceeded)
+}
+
+// planRateLimitCode names whose plan a plan limit exhausted: TrustGuard's or
+// this gateway's.
+func planRateLimitCode(exceeded *ratelimitapp.Exceeded) errcode.Code {
+	if exceeded.Source == ratelimitapp.SourceTrustGuard {
+		return errcode.GuardRateLimited
+	}
+	return errcode.PlanRateLimited
 }
 
 func applyPlanRateLimitDialect(req *infracontext.RequestContext, result *ForwardResult) *ForwardResult {
-	if result == nil {
-		return nil
-	}
-	result.Body = RewritePlanRateLimitBody(req, result.StatusCode, result.Headers, result.Body)
+	RewritePlanRateLimit(req, result)
 	return result
 }
 
@@ -291,6 +308,7 @@ func (f *forwarder) runPreResponseGated(
 			return nil, &appplugins.PluginError{
 				StatusCode: http.StatusBadGateway,
 				Message:    "pre_response plugin stage failed",
+				ErrorCode:  errcode.GuardFailed,
 			}
 		}
 	}
@@ -502,6 +520,7 @@ func pluginErrorResult(pe *appplugins.PluginError) *ForwardResult {
 		StatusCode: pe.StatusCode,
 		Headers:    headers,
 		Body:       body,
+		ErrorCode:  appplugins.ErrorCodeOf(pe),
 	}
 }
 

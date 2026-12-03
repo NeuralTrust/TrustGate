@@ -21,6 +21,7 @@ import (
 	appa2a "github.com/NeuralTrust/TrustGate/pkg/app/a2a"
 	appgateway "github.com/NeuralTrust/TrustGate/pkg/app/gateway"
 	appusage "github.com/NeuralTrust/TrustGate/pkg/app/usage"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	usagedomain "github.com/NeuralTrust/TrustGate/pkg/domain/usage"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/o11y"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
@@ -117,17 +118,17 @@ func (m *UsageGuardMiddleware) Middleware() fiber.Handler {
 		if !exhausted || reason == usagedomain.ReasonManagedLimitReached {
 			return c.Next()
 		}
-		code := usageErrorCode(reason)
+		code, stable := usageErrorCodes(reason)
 		if rt := trace.FromContext(c.UserContext()); rt != nil {
 			rt.SetStatusReason(code)
 		}
 		SetOpsOutcome(c, o11y.OutcomeDeniedThrottled)
 		c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
-		return c.Status(fiber.StatusPaymentRequired).Send(m.body(c, code))
+		return c.Status(fiber.StatusPaymentRequired).Send(m.body(c, code, stable))
 	}
 }
 
-func (m *UsageGuardMiddleware) body(c *fiber.Ctx, code string) []byte {
+func (m *UsageGuardMiddleware) body(c *fiber.Ctx, code string, stable errcode.Code) []byte {
 	if m.agent {
 		out, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",
@@ -153,20 +154,36 @@ func (m *UsageGuardMiddleware) body(c *fiber.Ctx, code string) []byte {
 		return out
 	}
 	route, ok := proxyRouteFor(c)
-	if !ok || route.IsBedrockNative() {
+	if !ok {
 		out, _ := json.Marshal(httpio.ErrorBody{Error: code, Message: usageBlockedMessage})
+		return out
+	}
+	c.Set(errcode.Header, string(stable))
+	if route.IsBedrockNative() {
+		// The AWS envelope, as every other native gateway error has: an AWS SDK
+		// names the exception from x-amzn-ErrorType, not from the body's code.
+		// A struct of strings always marshals.
+		raw, _ := json.Marshal(httpio.ErrorBody{Error: code, Message: usageBlockedMessage, Code: string(stable)})
+		headers, out := adapter.BedrockErrorEnvelope(fiber.StatusPaymentRequired, raw)
+		for name, values := range headers {
+			for _, v := range values {
+				c.Set(name, v)
+			}
+		}
 		return out
 	}
 	format := route.RequestFormat()
 	if format == "" || adapter.OpenAIErrorDialect(format) {
-		return adapter.EncodeOpenAIGatewayError(fiber.StatusPaymentRequired, code, usageBlockedMessage)
+		return errcode.Inject(adapter.EncodeOpenAIGatewayError(fiber.StatusPaymentRequired, code, usageBlockedMessage), stable)
 	}
-	return adapter.EncodeErrorBody(format, fiber.StatusPaymentRequired, usageBlockedMessage)
+	return errcode.Inject(adapter.EncodeErrorBody(format, fiber.StatusPaymentRequired, usageBlockedMessage), stable)
 }
 
-func usageErrorCode(reason usagedomain.Reason) string {
+// usageErrorCodes names a usage block by its legacy error string and by its
+// trustgate_* code, chosen together so the two cannot disagree.
+func usageErrorCodes(reason usagedomain.Reason) (string, errcode.Code) {
 	if reason == usagedomain.ReasonFreeLimitReached {
-		return ErrCodePlanLimit
+		return ErrCodePlanLimit, errcode.PlanLimitReached
 	}
-	return ErrCodeInsufficientFunds
+	return ErrCodeInsufficientFunds, errcode.InsufficientFunds
 }

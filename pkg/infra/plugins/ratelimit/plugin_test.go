@@ -23,6 +23,7 @@ import (
 	"time"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
@@ -209,6 +210,7 @@ func TestPlugin_Execute_RejectsOverLimit(t *testing.T) {
 	pe, ok := appplugins.AsPluginError(err)
 	require.True(t, ok)
 	assert.Equal(t, 429, pe.StatusCode)
+	assert.Equal(t, errcode.RateLimited, pe.ErrorCode)
 	assert.Equal(t, []string{"30"}, pe.Headers["Retry-After"])
 	assert.Equal(t, []string{"0"}, pe.Headers["X-RateLimit-consumer-Remaining"])
 	require.NotEmpty(t, pe.Body)

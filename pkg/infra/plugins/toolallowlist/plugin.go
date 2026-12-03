@@ -26,6 +26,7 @@ import (
 	"unicode"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
@@ -466,11 +467,16 @@ func undecodable(in appplugins.ExecInput) (*appplugins.Result, error) {
 }
 
 func newRejectResult(status int, kind string, requested []string) (*appplugins.Result, error) {
+	code := errcode.ToolNotAllowed
+	if kind == errInvalidToolsField {
+		code = errcode.InvalidRequestBody
+	}
 	body, err := json.Marshal(newErrorBody(kind, requested))
 	if err != nil {
 		return nil, &appplugins.PluginError{
 			StatusCode: status,
 			Message:    kind,
+			ErrorCode:  code,
 		}
 	}
 	return &appplugins.Result{
@@ -478,6 +484,7 @@ func newRejectResult(status int, kind string, requested []string) (*appplugins.R
 		StatusCode:   status,
 		Headers:      map[string][]string{"Content-Type": {"application/json"}},
 		Body:         body,
+		ErrorCode:    code,
 	}, nil
 }
 

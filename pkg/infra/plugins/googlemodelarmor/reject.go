@@ -20,9 +20,28 @@ import (
 	"strings"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 )
 
 const typeModelArmorBlocked = "model_armor_blocked"
+
+// errorCode is the client-facing code of the Model Armor filter that matched.
+// Sensitive Data Protection finds personal and other sensitive data; RAI and
+// CSAM find harmful content.
+func (f finding) errorCode() errcode.Code {
+	switch f.filter {
+	case filterPIAndJailbreak:
+		return errcode.PromptInjection
+	case filterSDP:
+		return errcode.PIIDetected
+	case filterRAI, filterCSAM:
+		return errcode.ToxicContent
+	case filterMaliciousURIs:
+		return errcode.MaliciousURL
+	default:
+		return errcode.PolicyBlocked
+	}
+}
 
 func blockError(message string, f finding) *appplugins.PluginError {
 	msg := strings.TrimSpace(message)
@@ -35,6 +54,7 @@ func blockError(message string, f finding) *appplugins.PluginError {
 		Message:    msg,
 		Headers:    map[string][]string{"Content-Type": {"application/json"}},
 		Body:       blockBody(msg, f),
+		ErrorCode:  f.errorCode(),
 	}
 }
 

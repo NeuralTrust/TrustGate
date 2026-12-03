@@ -40,7 +40,13 @@ type BaseServer struct {
 const bodyLimit = 8 * 1024 * 1024
 
 func NewBaseServer(name, addr string, cfg config.ServerConfig, logger *slog.Logger) *BaseServer {
+	proxy := name == ProxyServerName
+	var errorHandler fiber.ErrorHandler
+	if proxy {
+		errorHandler = proxyErrorHandler
+	}
 	r := fiber.New(fiber.Config{
+		ErrorHandler:          errorHandler,
 		DisableStartupMessage: true,
 		ReduceMemoryUsage:     true,
 		Network:               fiber.NetworkTCP,
@@ -73,7 +79,7 @@ func NewBaseServer(name, addr string, cfg config.ServerConfig, logger *slog.Logg
 			return fasthttp.RequestConfig{MaxRequestBodySize: mcpRequestBodyLimit(h)}
 		}
 	}
-	r.Use(decodeRequestBody(bodyLimit, maxConcurrentDecodes, logger, mcp))
+	r.Use(decodeRequestBody(bodyLimit, maxConcurrentDecodes, logger, mcp, proxy))
 
 	return &BaseServer{Name: name, Addr: addr, Router: r, logger: logger}
 }

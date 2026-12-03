@@ -20,6 +20,7 @@ import (
 	"net/http"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/pluginutil"
@@ -313,11 +314,18 @@ func recordSpanOutcome(event *metrics.EventContext, decision string) {
 }
 
 func reject(status int, errType, message string) error {
+	// A template the caller got wrong is template_error; a template the gateway
+	// could not render is the gateway's fault and keeps the 5xx fallback code.
+	code := errcode.TemplateError
+	if status >= http.StatusInternalServerError {
+		code = errcode.ForStatus(status)
+	}
 	return &appplugins.PluginError{
 		StatusCode: status,
 		Type:       errType,
 		Message:    message,
 		Headers:    map[string][]string{"Content-Type": {"application/json"}},
+		ErrorCode:  code,
 	}
 }
 

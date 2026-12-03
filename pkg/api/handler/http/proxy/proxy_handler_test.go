@@ -1342,6 +1342,26 @@ func TestHandle_OpenAIGatewayErrorsUseEnvelope(t *testing.T) {
 			forward: true,
 		},
 	}
+	// The stable code each error carries beside the envelope the case pins.
+	wantCodes := map[string]string{
+		"chat completions":         "trustgate_model_not_allowed",
+		"embeddings":               "trustgate_invalid_request",
+		"unreadable body":          "trustgate_invalid_request",
+		"messages is not an array": "trustgate_invalid_request",
+		"messages is not an array on the messages route": "trustgate_invalid_request",
+		"unreadable body on messages":                    "trustgate_invalid_request",
+		"managed limit on chat completions":              "trustgate_managed_limit",
+		"managed limit on messages":                      "trustgate_managed_limit",
+		"responses":                                      "trustgate_no_backend_available",
+		"slow upstream on chat completions":              "trustgate_upstream_timeout",
+		"slow upstream on messages":                      "trustgate_upstream_timeout",
+		"dial timeout":                                   "trustgate_upstream_timeout",
+		"client cancel stays a backend error":            "trustgate_backend_error",
+		"withheld message stays the status text":         "trustgate_backend_error",
+		"unknown consumer":                               "trustgate_not_found",
+		"anthropic keeps its envelope":                   "trustgate_model_not_allowed",
+		"cohere rerank stays on its own writer":          "trustgate_model_not_allowed",
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			app, fwd := newTestApp(t)
@@ -1355,12 +1375,29 @@ func TestHandle_OpenAIGatewayErrorsUseEnvelope(t *testing.T) {
 			require.Equal(t, tc.status, resp.StatusCode)
 			raw, err := io.ReadAll(resp.Body)
 			require.NoError(t, err)
-			assert.JSONEq(t, tc.want, string(raw))
+			code, ok := wantCodes[tc.name]
+			require.True(t, ok, "case %q names no code", tc.name)
+			assert.Equal(t, code, resp.Header.Get("X-NeuralTrust-Error-Code"))
+			assert.JSONEq(t, tc.want, withoutStableCode(t, raw, code))
 			if tc.absent != "" {
 				assert.NotContains(t, string(raw), tc.absent)
 			}
 		})
 	}
+}
+
+// withoutStableCode checks that body carries code as its top-level code member
+// and returns the body without it: the envelope each case pins, which must be
+// otherwise unchanged (nothing is added inside an error object).
+func withoutStableCode(t *testing.T, raw []byte, code string) string {
+	t.Helper()
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(raw, &body))
+	require.Equal(t, code, body["code"], "top-level code in %s", raw)
+	delete(body, "code")
+	out, err := json.Marshal(body)
+	require.NoError(t, err)
+	return string(out)
 }
 
 func TestHandle_CredentialAcquisitionReturnsSanitized502(t *testing.T) {
