@@ -315,6 +315,12 @@ func (p *Plugin) executePreResponse(ctx context.Context, in appplugins.ExecInput
 	}
 	cresp, err := p.registry.DecodeResponseFor(in.Response.Body, format)
 	if err != nil {
+		if adapter.IsChatRequest(in.Request.ProxyCapability, format) {
+			return p.externalFailure(ctx, in, cfg, failure{
+				reason: appplugins.FailureVerdictIncomplete,
+				detail: appplugins.DetailUndecodableResponse,
+			})
+		}
 		pluginutil.RecordSkipped(in.Event, string(in.Stage), pluginutil.SkipReasonUndecodableResponse)
 		return passThrough(), nil
 	}

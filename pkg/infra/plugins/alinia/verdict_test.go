@@ -36,6 +36,28 @@ const unscoredResponse = `{"id":"mod-unscored","result":{"flagged":false,"flagge
 	`"category_details":{"custom_guardrails":[{"metric_id":"g1","metric_name":"Investment advice","flagged":false,"score":0.0,` +
 	`"error":"the scope needed a turn the request did not carry"}]}},"recommendation":{"action":"pass","output":"x"},"warnings":[]}`
 
+func TestModerationRequiresAnExplicitFlag(t *testing.T) {
+	t.Parallel()
+	for name, response := range map[string]string{
+		"absent": `{"result":{}}`,
+		"null":   `{"result":{"flagged":null}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := newServer(t, &fakeAlinia{response: response})
+			r := newRun(policy.StagePreRequest, policy.ModeEnforce,
+				settings(server.URL, "failure_mode", "closed"), requestContext(chatRequest), nil)
+
+			res, err := newPlugin().Execute(context.Background(), r.in)
+			require.Error(t, err)
+			require.Nil(t, res)
+			d := r.data(t)
+			assert.Equal(t, string(appplugins.FailureVerdictIncomplete), d.FailureReason)
+			assert.Equal(t, appplugins.DecisionFailedClosed, d.Decision)
+		})
+	}
+}
+
 // A custom guardrail Alinia could not score is not a pass. As with any filter
 // that did not run, the evaluation is incomplete on the content's account: a
 // mode that blocks refuses it whatever failure_mode says, and observe records
