@@ -13,12 +13,17 @@ there; the code is added beside them.
 
 ## Where the code is
 
-The code is in two places, with the same value:
+The code is in two places:
 
 | Place | Who reads it |
 |---|---|
 | The `X-NeuralTrust-Error-Code` response header | Every client and every SDK, whatever the body looks like. **Read this one first.** |
 | The top-level `code` member of the JSON body | A client reading raw HTTP, the Anthropic SDKs (`e.body["code"]`), and the OpenAI SDKs when the body has no `error` member (`e.code`). Nothing inside an `error` object is changed. |
+
+The body carries the same value as the header, except when the error body
+already has a top-level `code` of its own (for example a field a guardrail
+service returned): that member is kept as it is, and the header is the code to
+read.
 
 A response the provider answered never carries the header, and an
 `X-NeuralTrust-Error-Code` header sent by an upstream is removed. The header is

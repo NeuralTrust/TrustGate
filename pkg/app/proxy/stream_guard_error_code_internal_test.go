@@ -47,6 +47,29 @@ func TestStreamHeadRefusalCodes(t *testing.T) {
 	}
 }
 
+// A blocked head keeps the code its type names when the verdict carries none,
+// and takes the verdict's own code when it has one.
+func TestBlockedHeadErrorCode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		outcome appplugins.SegmentOutcome
+		want    errcode.Code
+	}{
+		{"uncoded unverifiable", appplugins.SegmentOutcome{Type: streamUnverifiableType}, errcode.ContentUninspectable},
+		{"uncoded masked", appplugins.SegmentOutcome{Type: streamMaskedType}, errcode.MaskUnsupported},
+		{"coded verdict", appplugins.SegmentOutcome{Type: "trustguard_blocked", ErrorCode: errcode.PIIDetected}, errcode.PIIDetected},
+		{"uncoded verdict", appplugins.SegmentOutcome{Type: "trustguard_blocked"}, errcode.PolicyBlocked},
+	}
+	for _, tt := range tests {
+		pe := blockedHeadError(adapter.FormatOpenAI, &tt.outcome)
+		if got := appplugins.ErrorCodeOf(pe); got != tt.want {
+			t.Errorf("%s: code = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 // A mask that native Bedrock bytes cannot carry is the same cause on every
 // protocol; a native refusal that is not about a mask stays a policy block.
 func TestNativeMaskRefusalCodes(t *testing.T) {

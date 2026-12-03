@@ -664,7 +664,9 @@ func blockedHeadError(source adapter.Format, outcome *appplugins.SegmentOutcome)
 	if outcome.Headers != nil {
 		pe.Headers = outcome.Headers
 	}
-	pe.ErrorCode = outcome.ErrorCode
+	if outcome.ErrorCode != "" {
+		pe.ErrorCode = outcome.ErrorCode
+	}
 	// The plugin's own body is what the buffered leg returns. It replaces the
 	// generic envelope, and an adapted one, so both legs answer with one schema.
 	if len(outcome.Body) > 0 {

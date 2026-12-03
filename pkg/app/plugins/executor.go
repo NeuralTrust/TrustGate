@@ -64,7 +64,8 @@ type StageOutcome struct {
 }
 
 // ShortCircuitErrorCode is the code a client receives for a short circuit that
-// answers an error status, and "" for any other outcome.
+// answers an error status, and "" for any other outcome. A short circuit has no
+// Type, so unlike ErrorCodeOf an uncoded one falls back to its status alone.
 func (o *StageOutcome) ShortCircuitErrorCode() errcode.Code {
 	if o == nil || !o.ShortCircuit || o.StatusCode < http.StatusBadRequest {
 		return ""

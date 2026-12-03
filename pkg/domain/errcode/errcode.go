@@ -265,8 +265,9 @@ func (c Code) Or(fallback Code) Code {
 // "code" included or absent, because integrations read error.code and fall
 // back to error.type, and a new value there would change what they match on.
 // A top-level "code" that is already present is left as it is. The member is
-// appended, so the existing bytes keep their order. A body that is not a JSON
-// object is returned unchanged, as is every body when code is empty.
+// appended, so the existing bytes keep their order. A code outside the
+// dictionary is JSON-escaped. A body that is not a JSON object is returned
+// unchanged, as is every body when code is empty.
 func Inject(body []byte, code Code) []byte {
 	if code == "" || !json.Valid(body) {
 		return body
@@ -277,8 +278,6 @@ func Inject(body []byte, code Code) []byte {
 	}
 	var escaped []byte
 	if !Known(code) {
-		// A dictionary code is plain ASCII and is quoted as it is; anything
-		// else goes through encoding/json.
 		var err error
 		if escaped, err = json.Marshal(string(code)); err != nil {
 			return body
@@ -316,7 +315,6 @@ func topObject(body []byte) (closing, members int, hasCode, ok bool) {
 		if keyIs(body[i+1:keyEnd-1], "code") {
 			hasCode = true
 		}
-		// Past the colon to the value, then past the value.
 		i = skipSpace(body, skipSpace(body, keyEnd)+1)
 		i = skipSpace(body, skipValue(body, i))
 		members++

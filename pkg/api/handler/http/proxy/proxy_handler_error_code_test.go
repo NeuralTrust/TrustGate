@@ -47,6 +47,14 @@ func TestHandle_GatewayErrorCarriesStableCode(t *testing.T) {
 			// read error.code and fall back to error.type.
 			want: `{"error":{"type":"content_flagged","message":"m"},"code":"trustgate_toxic_content"}`,
 		},
+		{
+			// A guardrail service's own top-level code is kept; the header,
+			// which the docs make authoritative, still names the gateway's.
+			name: "body with its own top-level code",
+			body: `{"error":"rate limit exceeded","code":"service_specific","source":"trustguard"}`,
+			code: errcode.GuardRateLimited,
+			want: `{"error":"rate limit exceeded","code":"service_specific","source":"trustguard"}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -71,6 +79,25 @@ func TestHandle_GatewayErrorCarriesStableCode(t *testing.T) {
 			assert.NotContains(t, shared, errcode.Header)
 		})
 	}
+}
+
+// A body that is not a JSON object cannot carry the code, so the header is the
+// only place it is.
+func TestHandle_NonJSONGatewayErrorCarriesHeaderOnly(t *testing.T) {
+	app, fwd := newTestApp(t)
+	fwd.EXPECT().Forward(mock.Anything, mock.Anything).Return(&appproxy.ForwardResult{
+		StatusCode: http.StatusForbidden,
+		Headers:    map[string][]string{"Content-Type": {"text/plain"}},
+		Body:       []byte("blocked"),
+		ErrorCode:  errcode.PolicyBlocked,
+	}, nil).Once()
+
+	resp, err := app.Test(newProxyRequest())
+	require.NoError(t, err)
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "blocked", string(raw))
+	assert.Equal(t, string(errcode.PolicyBlocked), resp.Header.Get(errcode.Header))
 }
 
 func TestHandle_ProviderErrorCarriesNoCode(t *testing.T) {

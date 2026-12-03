@@ -151,18 +151,12 @@ func planRateLimitBody(req *infracontext.RequestContext, exceeded *ratelimitapp.
 	return adapter.EncodeErrorBody(format, http.StatusTooManyRequests, message)
 }
 
-// RewritePlanRateLimit fixes the body and code a client reads for a plan burst
-// or quota 429. checkRateLimit already renders that body in the ingress
-// dialect. A policy can answer a plan limit first: TrustGuard evaluate returns
-// the flat body of TrustGuard's own plan, marked with its source, and
-// pluginErrorResult copies it onto the response the handler sends. This turns
-// that flat body into the dialect envelope, naming the plan that was reached,
-// and names that plan in the error code of a result the gateway answered. A
-// result the provider answered keeps no code, whatever its body looks like. A
-// body that is not the flat plan shape, including one already enveloped and a
-// policy limit whose reason is a dimension such as consumer, is left
-// unchanged. Native Bedrock keeps the flat body so the handler can wrap the AWS
-// envelope. Retry-After and the other rate-limit headers stay with the caller.
+// RewritePlanRateLimit renders a flat plan burst or quota 429 body (such as
+// TrustGuard's own plan limit) in the ingress dialect's envelope and, for a
+// result the gateway answered, sets the code naming whose plan was reached. A
+// result the provider answered gets no code. A body that is not the flat plan
+// shape is left unchanged, and native Bedrock keeps the flat body for the AWS
+// envelope. Headers are not touched.
 func RewritePlanRateLimit(req *infracontext.RequestContext, result *ForwardResult) {
 	if result == nil || result.StatusCode != http.StatusTooManyRequests {
 		return

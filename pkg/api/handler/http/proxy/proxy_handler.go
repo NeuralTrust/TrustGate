@@ -468,12 +468,10 @@ func preparePlanRateLimitBody(req *infracontext.RequestContext, result *appproxy
 	appproxy.RewritePlanRateLimit(req, result)
 }
 
-// stampErrorCode writes the code of an error the gateway answered itself into
-// its body (errcode.Inject) and into the errcode.Header header. It runs last,
-// once the body is in the dialect and envelope the client reads, so no rewrite
-// drops the code. Every other result, which includes everything the provider
-// answered, keeps its body, and loses an errcode.Header an upstream sent: the
-// header marks a gateway error and nothing else.
+// stampErrorCode sets the errcode.Header header and, via errcode.Inject, the
+// body code of an error the gateway answered itself, on the final client body.
+// Any other result keeps its body, and an errcode.Header from an upstream is
+// removed: the header marks a gateway error and nothing else.
 func stampErrorCode(result *appproxy.ForwardResult) {
 	if result == nil {
 		return
