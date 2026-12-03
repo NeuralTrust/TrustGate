@@ -540,6 +540,22 @@ func TestEventToRecord_EmitsTheGatewayMCPHostOnlyWhenPresent(t *testing.T) {
 	}
 }
 
+// The hybrid raw table reads the key kind and group of the same event, so an MCP
+// record must carry them for both stores to agree.
+func TestEventToRecord_EmitsTheKeyKindOfAnMCPRequest(t *testing.T) {
+	t.Parallel()
+	evt := fullEvent()
+	evt.Kind = events.KindMCP
+	evt.AuthKind = "personal"
+	evt.AuthGroupID = "g-data"
+
+	attrs := attrsOf(eventToRecord(evt))
+
+	assert.Equal(t, "personal", attrs["trustgate.auth.kind"].AsString())
+	assert.Equal(t, "g-data", attrs["trustgate.auth.group_id"].AsString())
+	assert.Equal(t, evt.AuthKind, evt.SensibleView().AuthKind, "the hybrid row reads the same value")
+}
+
 // The sensible view carries the request metadata for the hybrid raw table; the
 // raw OTLP record must still carry none of it, so trustgate_raw is unchanged.
 func TestRawEventToRecord_EmitsNoRequestMetadata(t *testing.T) {

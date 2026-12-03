@@ -14,19 +14,26 @@
 
 package migrations
 
+// requestMetadataLockTimeout bounds how long each ALTER waits for its lock.
+// Every exporter insert takes a lock on the table, so an ALTER queued behind a
+// long transaction would queue every later insert behind it; failing fast lets
+// the exporter build retry.
+const requestMetadataLockTimeout = `SET LOCAL lock_timeout = '5s';
+`
+
 // A constant default keeps each ALTER metadata-only on a large table.
 func init() {
 	register(Migration{
 		ID:   "0005",
 		Name: "trustgate_data_request_metadata",
-		UpSQL: `ALTER TABLE trustgate_data ADD COLUMN IF NOT EXISTS gateway_mcp_host TEXT NOT NULL DEFAULT '';
+		UpSQL: requestMetadataLockTimeout + `ALTER TABLE trustgate_data ADD COLUMN IF NOT EXISTS gateway_mcp_host TEXT NOT NULL DEFAULT '';
 ALTER TABLE trustgate_data ADD COLUMN IF NOT EXISTS url_path TEXT NOT NULL DEFAULT '';
 ALTER TABLE trustgate_data ADD COLUMN IF NOT EXISTS consumer_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE trustgate_data ADD COLUMN IF NOT EXISTS consumer_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE trustgate_data ADD COLUMN IF NOT EXISTS principal_method TEXT NOT NULL DEFAULT '';
 ALTER TABLE trustgate_data ADD COLUMN IF NOT EXISTS key_kind TEXT NOT NULL DEFAULT '';
 ALTER TABLE trustgate_data ADD COLUMN IF NOT EXISTS http_status INTEGER NOT NULL DEFAULT 0;`,
-		DownSQL: `ALTER TABLE trustgate_data DROP COLUMN IF EXISTS http_status;
+		DownSQL: requestMetadataLockTimeout + `ALTER TABLE trustgate_data DROP COLUMN IF EXISTS http_status;
 ALTER TABLE trustgate_data DROP COLUMN IF EXISTS key_kind;
 ALTER TABLE trustgate_data DROP COLUMN IF EXISTS principal_method;
 ALTER TABLE trustgate_data DROP COLUMN IF EXISTS consumer_name;

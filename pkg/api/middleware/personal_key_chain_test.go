@@ -139,11 +139,13 @@ func TestChain_GroupKeyNamesItsGroup(t *testing.T) {
 	require.Equal(t, []string{"data", "engineering", "sre"}, got.Principal.Groups(), "the key's group joins the owner's")
 	require.Empty(t, got.Principal.StoreSubject(), "Store access is not decided for the owner")
 	require.Equal(t, []string{"data"}, got.Principal.StoreGroups())
+	require.Equal(t, "g-data", got.KeyGroupID, "the request is attributed to the group, as on the proxy plane")
 
 	personal := personalKey(t, "alice", "engineering")
 	got, err = storeChain(t, personal, "/store/mcp", nil, map[string]string{apiresolver.HeaderAPIKey: personal.RawKey})
 	require.NoError(t, err)
 	require.Empty(t, got.Principal.KeyGroup(), "the personal key names no group")
+	require.Empty(t, got.KeyGroupID)
 	require.Equal(t, "alice", got.Principal.StoreSubject())
 	require.Equal(t, []string{"engineering"}, got.Principal.StoreGroups())
 }

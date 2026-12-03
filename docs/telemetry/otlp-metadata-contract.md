@@ -48,12 +48,13 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `trustgate.kind` | `kind` (`llm`, `mcp` or `a2a`) |
 | `trustgate.trace_id` | `trace_id` |
 | `trustgate.gateway_id` | `gateway_id` |
+| `trustgate.gateway.mcp_host` | `gateway_mcp_host`: the host the gateway's MCP plane is published on, `<gateway slug>.<MCP_BASE_DOMAIN>`, lowercase, with no scheme or port. It names the gateway that served the request (the `X-AG-Gateway-Slug` header wins over the Host), never the host the client sent. Emitted on LLM and MCP requests; omitted when the gateway is not resolved or `MCP_BASE_DOMAIN` is unset. Not to be confused with `trustgate.mcp.host`, the upstream server's host |
 | `trustgate.tenant_id` | `tenant_id` |
 | `trustgate.consumer.id` | `consumer.id` |
 | `trustgate.consumer.name` | `consumer.name` |
 | `trustgate.auth.id` | `auth_id`: the id of the auth that authenticated an LLM proxy request (`/<slug>/v1/*` and `/store/v1/*`, where it is the personal key). Omitted when no auth id was resolved; MCP records do not carry it yet |
-| `trustgate.auth.kind` | `auth_kind`: what kind of api key `trustgate.auth.id` is. `personal` for a key a user owns (`/store/v1/*`: their personal key or a group key), `application` for any other api key. Omitted for a credential that is not an api key (OAuth2/OIDC, mTLS, the playground) and wherever `trustgate.auth.id` is |
-| `trustgate.auth.group_id` | `auth_group_id`: the directory group (the console's `DirectoryGroup` id) a group key is held for, which the request's spend is attributed to. Omitted for the owner's personal key, for application keys and for every other credential, so "no attribute" is the personal (no group) bucket of `personal` traffic |
+| `trustgate.auth.kind` | `auth_kind`: what kind of api key `trustgate.auth.id` is. `personal` for a key a user owns (`/store/v1/*`: their personal key or a group key), `application` for any other api key. MCP records carry it too, with the same values (`personal` for a personal or group key on the MCP Store, `application` for an application key), although they do not carry `trustgate.auth.id` yet. Omitted for a credential that is not an api key (OAuth2/OIDC, mTLS, the playground), and on LLM records wherever `trustgate.auth.id` is |
+| `trustgate.auth.group_id` | `auth_group_id`: the directory group (the console's `DirectoryGroup` id) a group key is held for, which the request's spend is attributed to. Set on LLM and MCP records alike. Omitted for the owner's personal key, for application keys and for every other credential, so "no attribute" is the personal (no group) bucket of `personal` traffic |
 | `trustgate.principal.subject` | `principal_subject` (inbound identity: OIDC `sub`, the API key name for an application key, or the key owner for a personal key) |
 | `trustgate.principal.method` | `principal_method` (`api_key`, `jwt`, `introspection`, `mtls`) |
 | `trustgate.principal.email` | `principal_email` (display identity: inbound JWT `email` / `upn` / email-shaped `preferred_username`, or the unique vault `account_ref` when that is an email) |
@@ -87,7 +88,7 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `trustgate.mcp.operation` | `mcp.operation` (`tool`, `discovery`, `prompt`, `resource`, `initialize`) |
 | `trustgate.mcp.server_name` | `mcp.server_name` (federated MCP registry name the call was routed to) |
 | `trustgate.mcp.registry_id` | `mcp.registry_id`. During the Store stand-in window — the registry a first install just created is not in the snapshot yet — this is the installation id, not the persisted registry id. `trustgate.mcp.catalog_code` still names the server, so the row joins to the real registry once the snapshot arrives |
-| `trustgate.mcp.host` | `mcp.host` |
+| `trustgate.mcp.host` | `mcp.host`: the upstream MCP server's host (not the gateway's; see `trustgate.gateway.mcp_host`) |
 | `trustgate.mcp.catalog_code` | `mcp.catalog_code` |
 | `trustgate.mcp.transport` | `mcp.transport` |
 | `trustgate.mcp.tool` | `mcp.tool` (exposed tool name as the client called it) |
