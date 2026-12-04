@@ -85,7 +85,7 @@ func TestCuratedCatalogFlagsAgreeWithTheEntry(t *testing.T) {
 	t.Parallel()
 	servers, err := loadCuratedMCPServers()
 	require.NoError(t, err)
-	require.Len(t, servers, 201, "the seed grew or shrank; re-audit the flags")
+	require.Len(t, servers, 202, "the seed grew or shrank; re-audit the flags")
 
 	self := 0
 	for _, s := range servers {
@@ -154,8 +154,7 @@ func requiredNonSecretURLVariable(s domain.MCPServer) bool {
 }
 
 // A non-secret URL variable is one admin row per value. These six were
-// self-service and are admin-only for that reason. The catalog has 33 such
-// entries after com.salesforce/mcp-sandbox joined com.salesforce/mcp.
+// self-service and are admin-only for that reason.
 func TestCuratedCatalog_NonSecretURLVariablesAreAdminRows(t *testing.T) {
 	t.Parallel()
 	servers, err := loadCuratedMCPServers()
@@ -177,7 +176,7 @@ func TestCuratedCatalog_NonSecretURLVariablesAreAdminRows(t *testing.T) {
 			n++
 		}
 	}
-	require.Equal(t, 33, n, "non-secret URL variable entries, including com.salesforce/mcp-sandbox")
+	require.Equal(t, 34, n, "non-secret URL variable entries, including com.salesforce/mcp-sandbox")
 	_, ok := byCode["com.salesforce/mcp-sandbox"]
 	require.True(t, ok, "com.salesforce/mcp-sandbox")
 	for _, code := range adminOnly {

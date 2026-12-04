@@ -707,6 +707,51 @@ func TestNewMCPServerCatalog_IncludesAircall(t *testing.T) {
 	require.Empty(t, server.OAuth.Scopes)
 }
 
+// CAST Highlight takes no OAuth: a user access token and the company's domain
+// ID travel in two headers. The token comes first, so it is the credential an
+// install sends as static auth or leaves to each user; the domain ID is shared.
+// The host is the customer's instance, held under casthighlight.com so a
+// token is never sent anywhere else.
+func TestNewMCPServerCatalog_IncludesCASTHighlight(t *testing.T) {
+	t.Parallel()
+
+	cat, err := NewMCPServerCatalog(nil)
+	require.NoError(t, err)
+
+	server, ok := cat.GetByCode("com.casthighlight/mcp")
+	require.True(t, ok)
+	require.Equal(t, "CAST Highlight", server.Vendor)
+	require.Equal(t, "https://{instance_host}/mcp", server.URL)
+	require.Equal(t, "streamable-http", server.Transport)
+	require.Equal(t, authHintStatic, server.AuthHint)
+	require.Nil(t, server.OAuth)
+	require.True(t, server.RequiresAuth)
+	require.False(t, server.SelfService)
+	require.True(t, server.RequiresConfig)
+
+	require.Len(t, server.URLVariables, 1)
+	host := server.URLVariables[0]
+	require.Equal(t, "instance_host", host.Name)
+	require.True(t, host.Required)
+	require.False(t, host.Secret)
+	require.Equal(t, []string{"*.casthighlight.com"}, host.HostSuffix)
+
+	require.Len(t, server.AuthHeaders, 2)
+	token, domainID := server.AuthHeaders[0], server.AuthHeaders[1]
+	require.Equal(t, "highlight_api_key", token.Name)
+	require.True(t, token.Required)
+	require.True(t, token.Secret)
+	require.Equal(t, "raw", token.Scheme)
+	require.Equal(t, "highlight_domain", domainID.Name)
+	require.True(t, domainID.Required)
+	require.False(t, domainID.Secret)
+	require.Equal(t, "raw", domainID.Scheme)
+
+	require.NotNil(t, server.ConfigGuide)
+	require.NotEmpty(t, server.ConfigGuide.Steps)
+	require.Equal(t, "https://doc.casthighlight.com/mcp", server.ConfigGuide.DocsURL)
+}
+
 // Replicate publishes only an SSE endpoint. The catalog keeps the row and
 // hides it the same way the probe marks transport the gateway cannot dial.
 func TestNewMCPServerCatalog_HidesSSEUnsupportedReplicate(t *testing.T) {

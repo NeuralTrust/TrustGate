@@ -58,7 +58,7 @@ func TestEnterpriseSeed_EveryServerDeclaresCapabilities(t *testing.T) {
 
 	var raw rawCatalog
 	require.NoError(t, json.Unmarshal(mcpcatalog.EnterpriseServersJSON, &raw))
-	require.Len(t, raw.Servers, 202)
+	require.Len(t, raw.Servers, 203)
 	for _, server := range raw.Servers {
 		require.Lenf(t, server.Capabilities, 3, server.Name)
 		for _, line := range server.Capabilities {
@@ -77,7 +77,7 @@ func TestParseCuratedMCPServers_ExposesCapabilities(t *testing.T) {
 		"transport":"streamable-http",
 		"server_url":"https://a.example.com/mcp",
 		"self_service":false,
-		
+
 		"tools":[{"name":"search_pages"}]
 	}]}`)
 
