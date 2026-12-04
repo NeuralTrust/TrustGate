@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
@@ -301,4 +302,87 @@ func TestRefresh_UserHeaderRejectionIsNarrow(t *testing.T) {
 			t.Fatalf("ana's key was marked refused for the admin's credential: %v", err)
 		}
 	})
+}
+
+// A principal holding two installs of one Store server reaches per-install
+// clones whose id is the install's. The value is read and marked under the
+// shelf registry, the one the connect page and the Portal write it under.
+func TestApplyUserHeaders_StoreInstanceCloneReadsTheShelfValue(t *testing.T) {
+	t.Parallel()
+	gw := ids.New[ids.GatewayKind]()
+	vault := userHeaderVault{&memVault{}}
+	shelf := regWithUserHeaders(gw, registrydomain.MCPUserHeader{Name: "X-API-Key", Required: true})
+	storeUserHeader(t, vault.memVault, gw, "ana", shelf, "X-API-Key", "ana-key")
+	clone := *shelf
+	clone.ID = ids.New[ids.RegistryKind]()
+	clone.InstanceOf = shelf.ID
+	r := NewCredentialResolver(nil, vault, &stubConnect{ticket: "tk"}, nil, discardLogger()).(*credentialResolver)
+	rc := mcpConsumer(gw)
+	ctx := principalCtx(&identity.Principal{Subject: "ana"})
+
+	target := targetFor(ctx, rc, &clone)
+	if err := r.Apply(ctx, rc, &clone, &target); err != nil {
+		t.Fatalf("Apply() on a clone = %v, want the shelf's value", err)
+	}
+	if got := target.Headers["X-API-Key"]; got != "ana-key" {
+		t.Fatalf("clone sent %q", got)
+	}
+	var consent *ConsentRequiredError
+	if err := r.Refresh(ctx, rc, &clone, &target); !errors.As(err, &consent) || consent.Cause != ConsentCauseUserHeaderRejected {
+		t.Fatalf("Refresh() on a clone = %v, want the shelf value marked refused", err)
+	}
+	next := targetFor(ctx, rc, shelf)
+	if err := r.Apply(ctx, rc, shelf, &next); !errors.As(err, &consent) || consent.Cause != ConsentCauseUserHeaderRejected {
+		t.Fatalf("Apply() on the shelf after the clone's 401 = %v, want refused", err)
+	}
+}
+
+// A value the vault can no longer decrypt has to be entered again. The upstream
+// never saw it, so it is not reported as refused.
+func TestApplyUserHeaders_UndecryptableValueMustBeEnteredAgain(t *testing.T) {
+	t.Parallel()
+	gw := ids.New[ids.GatewayKind]()
+	reg := regWithUserHeaders(gw, registrydomain.MCPUserHeader{Name: "X-API-Key", Required: true})
+	r := NewCredentialResolver(nil, undecryptableVault{}, &stubConnect{ticket: "tk"}, nil, discardLogger())
+	rc := mcpConsumer(gw)
+	ctx := principalCtx(&identity.Principal{Subject: "ana"})
+
+	target := targetFor(ctx, rc, reg)
+	var consent *ConsentRequiredError
+	if err := r.Apply(ctx, rc, reg, &target); !errors.As(err, &consent) || consent.Cause != ConsentCauseUserHeaderUnreadable {
+		t.Fatalf("Apply() = %v, want consent with unreadable cause", err)
+	}
+}
+
+// A custom Store server has no catalog code. Its -32003 ticket still names the
+// server by the code it is listed under and pins its shelf, so the connect page
+// attaches it and shows the header form.
+func TestApplyUserHeaders_CustomStoreServerTicketNamesTheServer(t *testing.T) {
+	t.Parallel()
+	gw := ids.New[ids.GatewayKind]()
+	shelf := regWithUserHeaders(gw, registrydomain.MCPUserHeader{Name: "X-API-Key", Required: true})
+	clone := *shelf
+	clone.ID = ids.New[ids.RegistryKind]()
+	clone.InstanceOf = shelf.ID
+	connect := &stubConnect{ticket: "tk"}
+	r := NewCredentialResolver(nil, &memVault{}, connect, nil, discardLogger())
+	store := &appconsumer.RoutableConsumer{Consumer: consumerdomain.BuildStoreConsumer(gw)}
+	ctx := principalCtx(&identity.Principal{Subject: "ana"})
+
+	for _, reg := range []*registrydomain.Registry{shelf, &clone} {
+		target := targetFor(ctx, store, reg)
+		var consent *ConsentRequiredError
+		if err := r.Apply(ctx, store, reg, &target); !errors.As(err, &consent) || consent.Cause != ConsentCauseUserHeaderMissing {
+			t.Fatalf("Apply() = %v, want consent with missing cause", err)
+		}
+	}
+	want := registrydomain.CustomStoreCode(shelf.ID)
+	for i, code := range connect.serverTicketCodes {
+		if code != want || connect.serverTicketInstances[i] != shelf.ID.String() {
+			t.Fatalf("ticket %d = (%q, %q), want (%q, %q)", i, code, connect.serverTicketInstances[i], want, shelf.ID)
+		}
+	}
+	if len(connect.serverTicketCodes) != 2 {
+		t.Fatalf("server tickets = %d, want 2", len(connect.serverTicketCodes))
+	}
 }

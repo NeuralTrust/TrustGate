@@ -70,3 +70,9 @@ type Decide struct {
 	InstanceID   string `json:"instance_id"`
 	GrantToGroup string `json:"grant_to_group"`
 }
+
+// SetUserHeaders carries the values a user enters for one server's per-user
+// headers, by header name. A header sent empty keeps the stored value.
+type SetUserHeaders struct {
+	Values map[string]string `json:"values"`
+}

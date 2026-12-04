@@ -733,11 +733,20 @@ func (r *credentialResolver) consentRequired(
 	return &ConsentRequiredError{Provider: provider, Ticket: ticket, Path: consumerPath, Cause: cause}
 }
 
+// storeServerCode is the Store code a connect ticket for reg names: the
+// catalog code, or for a custom server the code its shelf registry is listed
+// under, so the connect page attaches that server and shows its form.
 func storeServerCode(rc *appconsumer.RoutableConsumer, reg *registrydomain.Registry) string {
 	if rc == nil || !consumerdomain.IsStoreConsumer(rc.Consumer) || reg == nil || reg.MCPTarget == nil {
 		return ""
 	}
-	return strings.TrimSpace(reg.MCPTarget.Code)
+	if code := strings.TrimSpace(reg.MCPTarget.Code); code != "" {
+		return code
+	}
+	if reg.MCPTarget.Origin == registrydomain.MCPOriginPending {
+		return ""
+	}
+	return registrydomain.CustomStoreCode(reg.ScopeKey())
 }
 
 // storeConnectInstanceID is the registry id the connect page can resolve.

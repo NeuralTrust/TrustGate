@@ -285,6 +285,42 @@ func TestConnect_ClassifiesRejectedCredentialsAndRedirects(t *testing.T) {
 			t.Fatalf("upstream body leaked: %v", err)
 		}
 	})
+	t.Run("400 with an invalid_token challenge", func(t *testing.T) {
+		t.Parallel()
+		var initializeRequests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), `"method":"initialize"`) {
+				initializeRequests.Add(1)
+			}
+			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="Invalid token"`)
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("token supersecret123 is badly formatted"))
+		}))
+		t.Cleanup(srv.Close)
+		_, err := mcpclient.New().Connect(context.Background(), appmcp.Target{URL: srv.URL})
+		if !errors.Is(err, appmcp.ErrUnreachable) || !errors.Is(err, appmcp.ErrUpstreamUnauthorized) {
+			t.Fatalf("error = %v, want unreachable and unauthorized", err)
+		}
+		assertClassified(t, err, appmcp.UpstreamFailureCredential, http.StatusBadRequest,
+			"the server rejected the credential (HTTP 400)")
+		if strings.Contains(err.Error(), "supersecret123") {
+			t.Fatalf("upstream body leaked: %v", err)
+		}
+		if got := initializeRequests.Load(); got != 1 {
+			t.Fatalf("initialize requests = %d, want 1: a refused token is not retried as a legacy handshake", got)
+		}
+	})
+	t.Run("400 without a challenge stays a bad request", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+		}))
+		t.Cleanup(srv.Close)
+		_, err := mcpclient.New().Connect(context.Background(), appmcp.Target{URL: srv.URL})
+		if !errors.Is(err, appmcp.ErrUnreachable) || errors.Is(err, appmcp.ErrUpstreamUnauthorized) {
+			t.Fatalf("error = %v, want unreachable and not unauthorized", err)
+		}
+	})
 	t.Run("403", func(t *testing.T) {
 		t.Parallel()
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

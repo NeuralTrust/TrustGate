@@ -41,11 +41,16 @@ var errDiscoveryTimedOut = errors.New("discovery timed out")
 
 // UpstreamFailure is a dial or discovery failure whose cause the inventory
 // can name. Error is the phrase only. Unwrap yields ErrUpstreamUnauthorized
-// for an HTTP 401, and nothing for a 403: a 403 is a rejected credential, but
+// on an HTTP 401, or on another status whose Bearer challenge says
+// invalid_token, and nothing on a 403: a 403 is a rejected credential, but
 // it is not the signal the refresh retry keys on.
 type UpstreamFailure struct {
 	Kind   string
 	Status int
+	// InvalidToken marks a status other than 401 whose WWW-Authenticate
+	// challenge says error="invalid_token" (RFC 6750 §3.1). Some servers
+	// answer a malformed token with 400; it is refused all the same.
+	InvalidToken bool
 }
 
 func (f *UpstreamFailure) Error() string {
@@ -56,7 +61,7 @@ func (f *UpstreamFailure) Error() string {
 }
 
 func (f *UpstreamFailure) Unwrap() error {
-	if f != nil && f.Kind == UpstreamFailureCredential && f.Status == http.StatusUnauthorized {
+	if f != nil && f.Kind == UpstreamFailureCredential && (f.Status == http.StatusUnauthorized || f.InvalidToken) {
 		return ErrUpstreamUnauthorized
 	}
 	return nil

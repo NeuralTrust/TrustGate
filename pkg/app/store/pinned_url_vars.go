@@ -110,13 +110,3 @@ func sameConfigIgnoringPins(row *installationdomain.Installation, config map[str
 	view.Config = withoutPinnedKeys(row.Config, bound)
 	return view.SameConfig(withoutPinnedKeys(config, bound))
 }
-
-func servingRegistry(regs []*registrydomain.Registry, registryID ids.RegistryID) *registrydomain.Registry {
-	if !registryID.IsNil() {
-		return pickRegistry(regs, registryID)
-	}
-	if len(regs) == 0 {
-		return nil
-	}
-	return regs[0]
-}

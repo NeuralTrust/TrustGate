@@ -16,6 +16,7 @@ package registry
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/app/mcpoauth"
@@ -58,6 +59,12 @@ func RequireAdminBoundURLVariables(target *domain.MCPTarget, catalog MCPAuthCata
 	admin, matched := domain.AdminBoundValues(entry.URL, vars, target.URL)
 	if strings.Contains(entry.URL, "{") && strings.TrimSpace(target.URL) != "" && !matched {
 		return fmt.Errorf("%w: registry URL does not match the catalog template", commonerrors.ErrValidation)
+	}
+	// People trust a catalog name with their own key. An instance that asks
+	// each user for one sends it only to the address the catalog publishes.
+	if target.HasUserHeaders() && !catalogAddress(entry, target.URL) {
+		return fmt.Errorf("%w: a catalog server that asks each user for a value must use the catalog address %s",
+			commonerrors.ErrValidation, entry.URL)
 	}
 	var missing []string
 	values := make(map[string]string)
@@ -119,6 +126,9 @@ func CanonicalizeMCPAuthFromCatalog(target *domain.MCPTarget, catalog MCPAuthCat
 			return canonicalizeStatic(target, entry, code)
 		}
 	}
+	if catalogKeyPerUser(target, entry) {
+		return canonicalizePerUserKey(target, entry, code)
+	}
 	if entry.OAuth.GrantType == grantTypeClientCredentials {
 		return canonicalizeClientCredentials(target, entry, code)
 	}
@@ -153,6 +163,90 @@ func canonicalizeStatic(target *domain.MCPTarget, entry catalogdomain.MCPServer,
 	target.Auth.Resource = ""
 	target.Auth.TokenEndpointAuthMethod = ""
 	return nil
+}
+
+// catalogKeyHeader is the header the entry's API key travels in: its first
+// secret auth header, else its first auth header, as canonicalizeStatic names
+// it. Empty when the entry takes no API key.
+func catalogKeyHeader(entry catalogdomain.MCPServer) string {
+	if static, _ := entry.SupportedAuthMethods(); !static || len(entry.AuthHeaders) == 0 {
+		return ""
+	}
+	for _, header := range entry.AuthHeaders {
+		if header.Secret {
+			return strings.TrimSpace(header.Name)
+		}
+	}
+	return strings.TrimSpace(entry.AuthHeaders[0].Name)
+}
+
+// catalogKeyPerUser reports an install that leaves the entry's API key to each
+// user: auth mode none, with the key's header declared per user. The gateway
+// then sends no credential of its own, only the caller's key, and an upstream
+// 401 is put down to that key. Mode none with no such declaration is not this:
+// it stays refused for an entry that requires sign-in.
+func catalogKeyPerUser(target *domain.MCPTarget, entry catalogdomain.MCPServer) bool {
+	if target.Auth == nil || target.Auth.Mode != domain.MCPAuthModeNone {
+		return false
+	}
+	header := catalogKeyHeader(entry)
+	if header == "" {
+		return false
+	}
+	_, declared := target.UserHeader(header)
+	return declared
+}
+
+// canonicalizePerUserKey keeps auth mode none and nothing else. Every field the
+// OAuth or static paths would carry is dropped, so a row switched from either
+// keeps no client, secret, or endpoint it no longer uses, and the platform's
+// shared OAuth client is never bound to it. The per-user key must be required:
+// the entry needs a credential, and an optional one would let calls reach it
+// with none.
+func canonicalizePerUserKey(target *domain.MCPTarget, entry catalogdomain.MCPServer, code string) error {
+	header, _ := target.UserHeader(catalogKeyHeader(entry))
+	if !header.Required {
+		return fmt.Errorf("%w: catalog entry %q needs its key: header %q must be required when each user sets it",
+			commonerrors.ErrValidation, code, header.Name)
+	}
+	target.Auth = &domain.MCPAuth{Mode: domain.MCPAuthModeNone}
+	return nil
+}
+
+// catalogAddress reports whether rowURL is the address the entry publishes:
+// its URL template with the placeholders filled, followed only by query
+// parameters the entry itself names (its query variables, or a query its
+// template already carries).
+func catalogAddress(entry catalogdomain.MCPServer, rowURL string) bool {
+	templateBase, templateQuery, _ := strings.Cut(strings.TrimSpace(entry.URL), "?")
+	base, query, _ := strings.Cut(strings.TrimSpace(rowURL), "?")
+	if _, ok := domain.ConcreteTemplateValues(templateBase, base); !ok {
+		return false
+	}
+	if query == "" {
+		return true
+	}
+	allowed := make(map[string]struct{})
+	for _, variable := range entry.URLVariables {
+		if variable.In == "query" {
+			allowed[variable.Name] = struct{}{}
+		}
+	}
+	if fixed, err := url.ParseQuery(templateQuery); err == nil {
+		for name := range fixed {
+			allowed[name] = struct{}{}
+		}
+	}
+	params, err := url.ParseQuery(query)
+	if err != nil {
+		return false
+	}
+	for name := range params {
+		if _, ok := allowed[name]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // acceptedAuthModes names the modes an install may declare for the entry, in the

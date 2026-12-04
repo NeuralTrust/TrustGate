@@ -429,6 +429,55 @@ func resolveInstance(
 	return nil
 }
 
+// shelfIndex indexes registries the way the scoper resolves installs: by id,
+// and by Store code with each code's instances in registry order.
+type shelfIndex struct {
+	byID   map[ids.RegistryID]*registrydomain.Registry
+	byCode map[string][]*registrydomain.Registry
+}
+
+func newShelfIndex(regs []*registrydomain.Registry) shelfIndex {
+	x := shelfIndex{
+		byID:   make(map[ids.RegistryID]*registrydomain.Registry, len(regs)),
+		byCode: make(map[string][]*registrydomain.Registry),
+	}
+	for _, reg := range regs {
+		if reg == nil || reg.MCPTarget == nil {
+			continue
+		}
+		x.byID[reg.ID] = reg
+		code := registrydomain.StoreCode(reg)
+		x.byCode[code] = append(x.byCode[code], reg)
+	}
+	for _, list := range x.byCode {
+		sortRegistries(list)
+	}
+	return x
+}
+
+// userHeaderRegistry is the registry serving a live install whose per-user
+// header values the person can enter: the one resolveInstance picks, as the
+// runtime does, provided it is an enabled MCP server declaring per-user
+// headers. Nil for a revoked install or any other registry.
+func (x shelfIndex) userHeaderRegistry(in *installationdomain.Installation) *registrydomain.Registry {
+	if in == nil {
+		return nil
+	}
+	return userHeaderServing(in, resolveInstance(in, x.byID, x.byCode))
+}
+
+// userHeaderServing narrows the registry resolveInstance picked for in to one
+// whose per-user header values the person can enter.
+func userHeaderServing(in *installationdomain.Installation, reg *registrydomain.Registry) *registrydomain.Registry {
+	if in == nil || in.Status == installationdomain.StatusRevoked {
+		return nil
+	}
+	if reg == nil || !reg.Enabled || !reg.IsMCP() || !reg.MCPTarget.HasUserHeaders() {
+		return nil
+	}
+	return reg
+}
+
 // fillPendingShelves adds a catalog-shaped registry for an active install whose
 // server is not in the snapshot yet. The data plane reads registries from the
 // config snapshot, which is compiled and pushed after the control plane

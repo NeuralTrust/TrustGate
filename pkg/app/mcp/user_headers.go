@@ -20,9 +20,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"sort"
-	"time"
 
 	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
+	appregistry "github.com/NeuralTrust/TrustGate/pkg/app/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/common/logref"
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
@@ -38,6 +38,10 @@ const (
 	// ConsentCauseUserHeaderRejected: the upstream answered 401 with the value
 	// this caller entered, so it has to be entered again.
 	ConsentCauseUserHeaderRejected = "user_header_rejected"
+	// ConsentCauseUserHeaderUnreadable: the stored value can no longer be
+	// decrypted (the vault key changed), so it has to be entered again. The
+	// upstream never saw it, so it is not reported as refused.
+	ConsentCauseUserHeaderUnreadable = "user_header_unreadable"
 )
 
 // applyUserHeaders sets the calling person's own value for every per-user
@@ -109,12 +113,12 @@ func (r *credentialResolver) userHeaderValue(
 	if r.vault == nil {
 		return "", ConsentCauseUserHeaderMissing, nil
 	}
-	cred, err := r.vault.Find(ctx, gatewayID, subject, registrydomain.UserHeaderVaultProvider(reg.ID, h.Name))
+	cred, err := r.vault.Find(ctx, gatewayID, subject, registrydomain.UserHeaderVaultProvider(reg.ScopeKey(), h.Name))
 	switch {
 	case errors.Is(err, vaultdomain.ErrNotFound):
 		return "", ConsentCauseUserHeaderMissing, nil
 	case errors.Is(err, vaultdomain.ErrUndecryptable):
-		return "", ConsentCauseUndecryptable, nil
+		return "", ConsentCauseUserHeaderUnreadable, nil
 	case err != nil:
 		return "", "", err
 	}
@@ -128,11 +132,9 @@ func (r *credentialResolver) userHeaderValue(
 }
 
 // UserHeaderRejected reports whether a stored per-user header value was
-// refused by the upstream. A value carries no expiry of its own; the vault's
-// reconnect mark (an expiry set to the moment of the refusal) is what records
-// that the upstream answered 401 with it.
+// refused by the upstream (see appregistry.UserHeaderValueRejected).
 func UserHeaderRejected(cred *vaultdomain.Credential) bool {
-	return cred != nil && !cred.ExpiresAt.IsZero() && !cred.ExpiresAt.After(time.Now())
+	return appregistry.UserHeaderValueRejected(cred)
 }
 
 // rejectUserHeaders marks the per-user header values the caller sent to this
@@ -160,7 +162,7 @@ func (r *credentialResolver) rejectUserHeaders(
 	gatewayID := rc.Consumer.GatewayID
 	marked := false
 	for _, h := range reg.MCPTarget.UserHeaders {
-		provider := registrydomain.UserHeaderVaultProvider(reg.ID, h.Name)
+		provider := registrydomain.UserHeaderVaultProvider(reg.ScopeKey(), h.Name)
 		cred, err := r.vault.Find(ctx, gatewayID, principal.Subject, provider)
 		if err != nil || cred == nil || UserHeaderRejected(cred) {
 			continue

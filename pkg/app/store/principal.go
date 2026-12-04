@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	appregistry "github.com/NeuralTrust/TrustGate/pkg/app/registry"
 	commonerrors "github.com/NeuralTrust/TrustGate/pkg/common/errors"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	installationdomain "github.com/NeuralTrust/TrustGate/pkg/domain/installation"
@@ -63,8 +64,15 @@ type PrincipalInstall struct {
 	// name yet. Without this the row read as installed and its first tool call
 	// failed on a missing placeholder with nothing to act on.
 	NeedsConfig []string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// UserHeaders is the state of the per-user headers the serving instance
+	// declares: set, refused or not entered yet. Never a value, secret or not:
+	// this view also answers an administrator previewing someone's Portal.
+	UserHeaders []appregistry.UserHeaderField
+	// NeedsUserHeaders names the required per-user headers with no usable
+	// value, so a call to the server is refused until the person enters them.
+	NeedsUserHeaders []string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // PrincipalConnection is the state of one company source that needs the
@@ -150,6 +158,8 @@ func (p *principalPreview) Preview(ctx context.Context, gatewayID ids.GatewayID,
 			byID[reg.ID] = reg
 		}
 	}
+	shelves := newShelfIndex(regs)
+	headerStatus := map[ids.RegistryID]userHeaderStatus{}
 
 	installs, err := p.installs.ListByPrincipal(ctx, gatewayID, principalSub)
 	if err != nil {
@@ -180,7 +190,18 @@ func (p *principalPreview) Preview(ctx context.Context, gatewayID ids.GatewayID,
 		if reg := byID[in.RegistryID]; reg != nil {
 			row.Registry = reg.Name
 		}
-		row.NeedsConfig = p.missingConfig(ctx, gatewayID, principalSub, in, boundTarget(servingRegistry(registriesOfCode(regs, in.CatalogCode), in.RegistryID)))
+		// One serving registry per row, resolved the way the Store scoper does,
+		// so the URL-variable and the per-user header state describe the same
+		// instance.
+		serving := resolveInstance(in, shelves.byID, shelves.byCode)
+		row.NeedsConfig = p.missingConfig(ctx, gatewayID, principalSub, in, boundTarget(serving))
+		if reg := userHeaderServing(in, serving); reg != nil {
+			status, err := p.readUserHeaderStatus(ctx, gatewayID, principalSub, reg, headerStatus)
+			if err != nil {
+				return nil, err
+			}
+			row.UserHeaders, row.NeedsUserHeaders = status.fields, status.missing
+		}
 		state.Installs = append(state.Installs, row)
 	}
 
@@ -209,6 +230,38 @@ func (p *principalPreview) Preview(ctx context.Context, gatewayID ids.GatewayID,
 		state.Connections = append(state.Connections, conn)
 	}
 	return state, nil
+}
+
+// userHeaderStatus is the per-user header state of one registry as any reader
+// may see it: an administrator previewing someone's Portal included, so it
+// never carries a value.
+type userHeaderStatus struct {
+	fields  []appregistry.UserHeaderField
+	missing []string
+}
+
+// readUserHeaderStatus reads reg's per-user header state once per Preview: several
+// installs served by the same registry share it.
+func (p *principalPreview) readUserHeaderStatus(
+	ctx context.Context,
+	gatewayID ids.GatewayID,
+	principalSub string,
+	reg *registrydomain.Registry,
+	seen map[ids.RegistryID]userHeaderStatus,
+) (userHeaderStatus, error) {
+	if p.vault == nil {
+		return userHeaderStatus{}, nil
+	}
+	if status, ok := seen[reg.ID]; ok {
+		return status, nil
+	}
+	fields, err := appregistry.ReadUserHeaderFields(ctx, p.vault, gatewayID, principalSub, reg)
+	if err != nil {
+		return userHeaderStatus{}, err
+	}
+	status := userHeaderStatus{fields: appregistry.WithoutValues(fields), missing: appregistry.MissingUserHeaders(fields)}
+	seen[reg.ID] = status
+	return status, nil
 }
 
 // credentialExpiryGrace mirrors the connect flow: a token about to expire with
@@ -256,18 +309,6 @@ func (p *principalPreview) fillConnection(
 		return fmt.Errorf("store: check linked credential %q: %w", conn.Provider, err)
 	}
 	return nil
-}
-
-// registriesOfCode is the gateway's instances of one catalog code, oldest first.
-func registriesOfCode(regs []*registrydomain.Registry, code string) []*registrydomain.Registry {
-	var out []*registrydomain.Registry
-	for _, reg := range regs {
-		if reg != nil && reg.MCPTarget != nil && reg.MCPTarget.Code == code {
-			out = append(out, reg)
-		}
-	}
-	sortRegistries(out)
-	return out
 }
 
 // forwardedAuthOf returns the registry's auth block when the upstream expects the

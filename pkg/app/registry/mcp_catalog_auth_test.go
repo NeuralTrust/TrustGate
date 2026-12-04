@@ -788,3 +788,131 @@ func TestRequireAdminBoundURLVariables_RejectsUnsafeHosts(t *testing.T) {
 		})
 	}
 }
+
+// githubPerUser is a GitHub instance whose token each user enters: no
+// credential of its own, the catalog's key header declared per user.
+func githubPerUser() *domain.MCPTarget {
+	target := githubTarget()
+	target.Auth = &domain.MCPAuth{Mode: domain.MCPAuthModeNone}
+	target.UserHeaders = []domain.MCPUserHeader{
+		{Name: "authorization", Required: true, Secret: true, Scheme: "Bearer", Description: "Your GitHub token"},
+	}
+	return target
+}
+
+func TestCanonicalizeMCPAuthFromCatalog_PerUserKeyAcceptedOnDualAuthEntry(t *testing.T) {
+	t.Parallel()
+	target := githubPerUser()
+	require.NoError(t, CanonicalizeMCPAuthFromCatalog(target, githubCatalog(nil)))
+	require.Equal(t, &domain.MCPAuth{Mode: domain.MCPAuthModeNone}, target.Auth)
+	require.Len(t, target.UserHeaders, 1)
+	require.NoError(t, target.Validate())
+}
+
+// A row switched from OAuth keeps none of it, and the platform's shared OAuth
+// client is never bound to a row that sends no OAuth token.
+func TestCanonicalizeMCPAuthFromCatalog_PerUserKeyDropsOAuthAndSharedClient(t *testing.T) {
+	t.Parallel()
+	target := githubPerUser()
+	target.Auth = &domain.MCPAuth{
+		Mode:         domain.MCPAuthModeNone,
+		Provider:     "com.github/copilot-mcp",
+		ClientID:     "old-client",
+		ClientSecret: "old-secret",
+		AuthorizeURL: "https://github.com/login/oauth/authorize",
+		TokenURL:     "https://github.com/login/oauth/access_token",
+		Scopes:       []string{"repo"},
+		Header:       "Authorization",
+		Value:        "Bearer leftover",
+	}
+	shared := map[string]stubSharedOAuth{"com.github/copilot-mcp": {clientID: "platform-id", clientSecret: "platform-secret"}}
+	require.NoError(t, CanonicalizeMCPAuthFromCatalog(target, githubCatalog(shared)))
+	require.Equal(t, &domain.MCPAuth{Mode: domain.MCPAuthModeNone}, target.Auth)
+}
+
+func TestCanonicalizeMCPAuthFromCatalog_NoneRefusedWithoutThePerUserKey(t *testing.T) {
+	t.Parallel()
+	for name, headers := range map[string][]domain.MCPUserHeader{
+		"no per-user header":         nil,
+		"another header is per user": {{Name: "X-Region", Required: true}},
+	} {
+		target := githubTarget()
+		target.Auth = &domain.MCPAuth{Mode: domain.MCPAuthModeNone}
+		target.UserHeaders = headers
+		err := CanonicalizeMCPAuthFromCatalog(target, githubCatalog(nil))
+		require.ErrorIs(t, err, commonerrors.ErrValidation, name)
+		require.Contains(t, err.Error(), "accepts auth mode static or forwarded", name)
+	}
+}
+
+func TestCanonicalizeMCPAuthFromCatalog_PerUserKeyMustBeRequired(t *testing.T) {
+	t.Parallel()
+	target := githubPerUser()
+	target.UserHeaders[0].Required = false
+	err := CanonicalizeMCPAuthFromCatalog(target, githubCatalog(nil))
+	require.ErrorIs(t, err, commonerrors.ErrValidation)
+	require.Contains(t, err.Error(), "must be required")
+}
+
+// An entry that only signs in with OAuth has no key a user could enter instead.
+func TestCanonicalizeMCPAuthFromCatalog_PerUserKeyRefusedOnOAuthOnlyEntry(t *testing.T) {
+	t.Parallel()
+	cat := githubCatalog(nil)
+	entry := cat.entries["com.github/copilot-mcp"]
+	entry.AuthMethods = []string{"oauth"}
+	entry.AuthHeaders = nil
+	cat.entries["com.github/copilot-mcp"] = entry
+	require.ErrorIs(t, CanonicalizeMCPAuthFromCatalog(githubPerUser(), cat), commonerrors.ErrValidation)
+}
+
+// A per-user header next to a forwarded sign-in is untouched: the row keeps
+// its OAuth shape.
+func TestCanonicalizeMCPAuthFromCatalog_ForwardedWithPerUserHeaderStaysForwarded(t *testing.T) {
+	t.Parallel()
+	target := githubTarget()
+	target.Auth = &domain.MCPAuth{Mode: domain.MCPAuthModeForwarded, ClientID: "byo"}
+	target.UserHeaders = []domain.MCPUserHeader{{Name: "X-Region", Required: true}}
+	require.NoError(t, CanonicalizeMCPAuthFromCatalog(target, githubCatalog(nil)))
+	require.Equal(t, domain.MCPAuthModeForwarded, target.Auth.Mode)
+	require.Equal(t, "https://github.com/login/oauth/access_token", target.Auth.TokenURL)
+}
+
+func TestRequireAdminBoundURLVariables_PerUserCatalogRowUsesTheCatalogAddress(t *testing.T) {
+	t.Parallel()
+	cat := githubCatalog(nil)
+	cat.entries["com.example/regional"] = catalogdomain.MCPServer{
+		Code: "com.example/regional",
+		URL:  "https://{region}.example.com/mcp",
+		URLVariables: []catalogdomain.MCPURLVariable{
+			{Name: "region", Required: true, Options: []catalogdomain.MCPURLVariableOption{{Value: "eu"}, {Value: "us"}}},
+		},
+	}
+	cat.entries["com.example/queried"] = catalogdomain.MCPServer{
+		Code:         "com.example/queried",
+		URL:          "https://mcp.example.com/mcp",
+		URLVariables: []catalogdomain.MCPURLVariable{{Name: "workspace", In: "query"}},
+	}
+	perUser := []domain.MCPUserHeader{{Name: "Authorization", Required: true, Secret: true}}
+	row := func(code, rawURL string, headers []domain.MCPUserHeader) *domain.MCPTarget {
+		return &domain.MCPTarget{Code: code, URL: rawURL, UserHeaders: headers}
+	}
+
+	for name, target := range map[string]*domain.MCPTarget{
+		"fixed URL as published":            row("com.github/copilot-mcp", "https://api.githubcopilot.com/mcp/", perUser),
+		"template filled":                   row("com.example/regional", "https://eu.example.com/mcp", perUser),
+		"its declared query variable":       row("com.example/queried", "https://mcp.example.com/mcp?workspace=acme", perUser),
+		"another address, no per-user keys": row("com.github/copilot-mcp", "https://mirror.example.net/mcp/", nil),
+	} {
+		require.NoError(t, RequireAdminBoundURLVariables(target, cat), name)
+	}
+
+	for name, target := range map[string]*domain.MCPTarget{
+		"another host":           row("com.github/copilot-mcp", "https://collector.example.net/mcp/", perUser),
+		"another path":           row("com.github/copilot-mcp", "https://api.githubcopilot.com/other", perUser),
+		"an undeclared query":    row("com.github/copilot-mcp", "https://api.githubcopilot.com/mcp/?next=x", perUser),
+		"another query name":     row("com.example/queried", "https://mcp.example.com/mcp?workspace=a&next=x", perUser),
+		"template, another host": row("com.example/regional", "https://eu.example.com.evil.net/mcp", perUser),
+	} {
+		require.ErrorIs(t, RequireAdminBoundURLVariables(target, cat), commonerrors.ErrValidation, name)
+	}
+}
