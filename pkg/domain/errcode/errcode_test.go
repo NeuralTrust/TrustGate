@@ -65,6 +65,11 @@ func TestInject(t *testing.T) {
 			want: `{"code":"budget_exceeded","error":{"type":"t"}}`,
 		},
 		{
+			name: "existing escaped top-level code is left as it is",
+			body: `{"co\u0064e":"budget_exceeded","error":{"type":"t"}}`,
+			want: `{"co\u0064e":"budget_exceeded","error":{"type":"t"}}`,
+		},
+		{
 			name: "empty error object",
 			body: `{"error":{}}`,
 			want: `{"error":{},"code":"trustgate_policy_blocked"}`,
@@ -100,6 +105,14 @@ func TestInjectEmptyCode(t *testing.T) {
 	body := []byte(`{"error":"x"}`)
 	if got := Inject(body, ""); string(got) != string(body) {
 		t.Fatalf("Inject with empty code changed the body: %s", got)
+	}
+}
+
+func TestInjectEscapesUnknownCode(t *testing.T) {
+	body := []byte(`{"error":"x"}`)
+	want := `{"error":"x","code":"custom\"code"}`
+	if got := Inject(body, `custom"code`); string(got) != want {
+		t.Fatalf("Inject()\n got: %s\nwant: %s", got, want)
 	}
 }
 

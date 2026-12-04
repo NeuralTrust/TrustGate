@@ -32,6 +32,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -276,25 +277,18 @@ func Inject(body []byte, code Code) []byte {
 	if !ok || hasCode {
 		return body
 	}
-	var escaped []byte
-	if !Known(code) {
-		var err error
-		if escaped, err = json.Marshal(string(code)); err != nil {
-			return body
-		}
-	}
-	out := make([]byte, 0, len(body)+len(code)+len(`,"code":""`)+len(escaped))
-	out = append(out, body[:closing]...)
+	field := `"code":`
 	if members > 0 {
-		out = append(out, ',')
+		field = `,"code":`
 	}
-	out = append(out, `"code":`...)
-	if escaped != nil {
-		out = append(out, escaped...)
-	} else {
-		out = append(append(append(out, '"'), code...), '"')
+	if Known(code) {
+		return slices.Concat(body[:closing], []byte(field), []byte{'"'}, []byte(code), []byte{'"'}, body[closing:])
 	}
-	return append(out, body[closing:]...)
+	escaped, err := json.Marshal(string(code))
+	if err != nil {
+		return body
+	}
+	return slices.Concat(body[:closing], []byte(field), escaped, body[closing:])
 }
 
 // topObject reads the top-level members of body, which json.Valid has already
@@ -335,8 +329,7 @@ func keyIs(raw []byte, name string) bool {
 		return string(raw) == name
 	}
 	var decoded string
-	quoted := make([]byte, 0, len(raw)+2)
-	quoted = append(append(append(quoted, '"'), raw...), '"')
+	quoted := slices.Concat([]byte{'"'}, raw, []byte{'"'})
 	return json.Unmarshal(quoted, &decoded) == nil && decoded == name
 }
 
