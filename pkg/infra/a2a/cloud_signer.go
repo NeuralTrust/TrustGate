@@ -32,7 +32,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	appa2a "github.com/NeuralTrust/TrustGate/pkg/app/a2a"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
-	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/bedrock"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/awsauth"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/gcpauth"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
@@ -41,6 +41,9 @@ import (
 
 const (
 	agentCoreService = "bedrock-agentcore"
+	// awsSessionName keeps the RoleSessionName A2A has always sent, which
+	// trust policies and CloudTrail queries may match on.
+	awsSessionName   = "BedrockClientSession"
 	entraScope       = "https://ai.azure.com/.default"
 	entraRefreshSkew = 5 * time.Minute
 	// credentialTimeout bounds a credential fetch that several calls share,
@@ -147,7 +150,15 @@ func (s *CloudSigner) awsCredentials(ctx context.Context, a *domain.A2AAWSAuth, 
 		if a.UseRole {
 			role = a.Role
 		}
-		cfg, err := bedrock.LoadAWSConfig(ctx, a.AccessKeyID, a.SecretAccessKey, a.SessionToken, region, role, a.ExternalID)
+		cfg, err := awsauth.LoadConfig(ctx, awsauth.Settings{
+			Region:          region,
+			AccessKeyID:     a.AccessKeyID,
+			SecretAccessKey: a.SecretAccessKey,
+			SessionToken:    a.SessionToken,
+			RoleARN:         role,
+			ExternalID:      a.ExternalID,
+			SessionName:     awsSessionName,
+		})
 		if err != nil {
 			return nil, err
 		}
