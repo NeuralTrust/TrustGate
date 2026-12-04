@@ -58,6 +58,9 @@ func (t *LLMTarget) validate(requireAuth bool) error {
 		if err := t.Auth.Validate(); err != nil {
 			return err
 		}
+		if err := validateSageMakerAuth(t); err != nil {
+			return err
+		}
 	}
 	if t.HealthChecks != nil {
 		if err := t.HealthChecks.Validate(); err != nil {
@@ -88,4 +91,20 @@ func (t *LLMTarget) ResolveSecretsFrom(prev *LLMTarget) {
 		return
 	}
 	t.Auth.ResolveSecretsFrom(prev.Auth)
+}
+
+// validateSageMakerAuth checks what a SageMaker registry needs from its auth:
+// AWS credentials, and a region shaped like an AWS region code, since the
+// region becomes part of the host every call goes to.
+func validateSageMakerAuth(t *LLMTarget) error {
+	if t.Provider != provider.SageMaker {
+		return nil
+	}
+	if t.Auth.AWS == nil {
+		return fmt.Errorf("%w: a sagemaker registry needs aws auth", ErrInvalidRegistry)
+	}
+	if !provider.ValidAWSRegion(t.Auth.AWS.Region) {
+		return fmt.Errorf("%w: auth.aws.region must be an AWS region code such as eu-west-1, got %q", ErrInvalidRegistry, t.Auth.AWS.Region)
+	}
+	return nil
 }

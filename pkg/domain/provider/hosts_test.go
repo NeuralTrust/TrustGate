@@ -14,7 +14,10 @@
 
 package provider
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestEveryProviderHasAHostRule fails when a new provider is added without
 // saying where its credentials go: a store with allowed destinations would
@@ -53,11 +56,14 @@ func TestSageMakerHosts(t *testing.T) {
 		if got := SageMakerRuntimeHost(region); got != want[0] {
 			t.Errorf("SageMakerRuntimeHost(%q) = %q, want %q", region, got, want[0])
 		}
+		if got, wantSTS := STSHost(region), "sts."+strings.TrimPrefix(want[0], "runtime.sagemaker."); got != wantSTS {
+			t.Errorf("STSHost(%q) = %q, want %q", region, got, wantSTS)
+		}
 		if got := SageMakerAPIHost(region); got != want[1] {
 			t.Errorf("SageMakerAPIHost(%q) = %q, want %q", region, got, want[1])
 		}
 	}
-	for _, region := range []string{"", "EU-WEST-1", "eu-west-1.attacker.example", "eu-west", "eu-west-1/x"} {
+	for _, region := range []string{"", "EU-WEST-1", "eu-west-1.attacker.example", "eu-west", "eu-west-1/x", "us-iso-east-1", "us-isob-east-1", "eu-isoe-west-1"} {
 		if got := SageMakerRuntimeHost(region); got != "" {
 			t.Errorf("SageMakerRuntimeHost(%q) = %q, want no host", region, got)
 		}

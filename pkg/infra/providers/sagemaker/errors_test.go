@@ -17,6 +17,7 @@ package sagemaker
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -97,6 +98,84 @@ func TestBackendError_ModelErrors(t *testing.T) {
 	})
 }
 
+func TestBackendError_ModelErrorStatusIsAlwaysAnError(t *testing.T) {
+	timeoutMessage := "Received server error (0) from primary with message \"Your invocation timed out while waiting for a response from container primary.\""
+	for _, tc := range []struct {
+		name     string
+		original *int32
+		message  string
+		want     int
+	}{
+		{name: "invocation timeout reported as 0", original: aws.Int32(0), message: timeoutMessage, want: http.StatusRequestTimeout},
+		{name: "status 0 without a message", original: aws.Int32(0), want: http.StatusRequestTimeout},
+		{name: "informational status", original: aws.Int32(100), want: http.StatusBadGateway},
+		{name: "success status", original: aws.Int32(200), want: http.StatusBadGateway},
+		{name: "redirect status", original: aws.Int32(302), want: http.StatusBadGateway},
+		{name: "out of range status", original: aws.Int32(600), want: http.StatusBadGateway},
+		{name: "missing status with a timeout message", message: timeoutMessage, want: http.StatusRequestTimeout},
+		{name: "server error kept", original: aws.Int32(503), want: http.StatusServiceUnavailable},
+		{name: "client error kept", original: aws.Int32(413), want: http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &types.ModelError{Message: aws.String(tc.message), OriginalStatusCode: tc.original}
+			be, ok := registry.IsBackendError(backendError(err))
+			require.True(t, ok)
+			assert.Equal(t, tc.want, be.StatusCode)
+			assert.True(t, registry.IsHTTPError(be.StatusCode))
+		})
+	}
+}
+
+func TestBackendError_STSFailuresDoNotEchoAWS(t *testing.T) {
+	stsErr := func(code string, status int) error {
+		inner := &smithy.OperationError{ServiceID: "STS", OperationName: "AssumeRole", Err: awsResponseError(status, &smithy.GenericAPIError{
+			Code:    code,
+			Message: "Value 'gateway-sm-invoker' at 'roleArn' failed to satisfy constraint; issuer https://oidc.example/id/ABC",
+		})}
+		return &smithy.OperationError{ServiceID: "SageMaker Runtime", OperationName: "InvokeEndpoint", Err: fmt.Errorf("get identity: %w", fmt.Errorf("failed to refresh cached credentials, %w", inner))}
+	}
+	for _, tc := range []struct {
+		code       string
+		httpStatus int
+		status     int
+		message    string
+	}{
+		{code: "ValidationError", httpStatus: 400, status: http.StatusBadRequest, message: credentialsFailedMessage},
+		{code: "InvalidIdentityToken", httpStatus: 400, status: http.StatusBadRequest, message: credentialsFailedMessage},
+		{code: "AccessDenied", httpStatus: 403, status: http.StatusForbidden, message: accessDeniedMessage},
+		{code: "ExpiredToken", httpStatus: 400, status: http.StatusUnauthorized, message: credentialsRefusedMessage},
+		{code: "Throttling", httpStatus: 400, status: http.StatusTooManyRequests, message: credentialsFailedMessage},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			be, ok := registry.IsBackendError(backendError(stsErr(tc.code, tc.httpStatus)))
+			require.True(t, ok)
+			assert.Equal(t, tc.status, be.StatusCode)
+			assert.Equal(t, tc.message, decodeOpenAIError(t, be.Body).Error.Message)
+			assert.NotContains(t, string(be.Body), "gateway-sm-invoker")
+			assert.NotContains(t, string(be.Body), "oidc.example")
+		})
+	}
+}
+
+func TestBackendError_CredentialErrorsDoNotEchoAWS(t *testing.T) {
+	awsText := "User: arn:aws:sts::000000000000:assumed-role/gateway-role/SageMakerClientSession is not authorized to perform: sagemaker:InvokeEndpoint"
+	for _, tc := range []struct {
+		code string
+		want string
+	}{
+		{code: "AccessDeniedException", want: accessDeniedMessage},
+		{code: "UnrecognizedClientException", want: credentialsRefusedMessage},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			be, ok := registry.IsBackendError(backendError(&smithy.GenericAPIError{Code: tc.code, Message: awsText}))
+			require.True(t, ok)
+			msg := decodeOpenAIError(t, be.Body).Error.Message
+			assert.Equal(t, tc.want, msg)
+			assert.NotContains(t, string(be.Body), "gateway-role")
+		})
+	}
+}
+
 func TestBackendError_ServiceErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -111,6 +190,8 @@ func TestBackendError_ServiceErrors(t *testing.T) {
 		{name: "bad request", err: &types.ValidationError{Message: aws.String("Body exceeds the maximum size")}, status: http.StatusBadRequest, code: "ValidationError"},
 		{name: "model not ready", err: &types.ModelNotReadyException{Message: aws.String("not ready")}, status: http.StatusTooManyRequests, code: "ModelNotReadyException"},
 		{name: "throttled", err: &smithy.GenericAPIError{Code: "ThrottlingException", Message: "slow down"}, status: http.StatusTooManyRequests, code: "ThrottlingException"},
+		{name: "query-protocol throttling", err: &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exceeded"}, status: http.StatusTooManyRequests, code: "Throttling"},
+		{name: "redirect status is not relayed", err: awsResponseError(http.StatusFound, &smithy.GenericAPIError{Code: "SomethingNew", Message: "moved"}), status: http.StatusBadGateway, code: "SomethingNew"},
 		{name: "service unavailable", err: &types.ServiceUnavailable{Message: aws.String("unavailable")}, status: http.StatusServiceUnavailable, code: "ServiceUnavailable"},
 		{name: "internal failure", err: &types.InternalFailure{Message: aws.String("internal")}, status: http.StatusBadGateway, code: "InternalFailure"},
 		{name: "internal dependency", err: &types.InternalDependencyException{Message: aws.String("dependency")}, status: http.StatusBadGateway, code: "InternalDependencyException"},

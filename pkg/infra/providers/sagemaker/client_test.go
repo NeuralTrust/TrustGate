@@ -16,8 +16,13 @@ package sagemaker
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -25,6 +30,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sagemakerruntime"
+	smithy "github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -148,6 +154,7 @@ func TestCompletions_UnsupportedPayloadFormat(t *testing.T) {
 		"null choices":  `{"choices":null}`,
 		"not json":      `hello`,
 		"choices value": `{"choices":"hi"}`,
+		"choices items": `{"choices":[1,2]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			rt := &fakeRuntime{out: &sagemakerruntime.InvokeEndpointOutput{Body: []byte(body)}}
@@ -278,4 +285,33 @@ func TestGetOrCreateClient_ReferencedCredentialsReplaceTheRegistrysOlderClient(t
 func TestGetOrCreateClient_RejectsMissingCredentials(t *testing.T) {
 	_, err := NewSageMakerClient().(*client).getOrCreateClient(context.Background(), providers.Credentials{})
 	require.ErrorIs(t, err, errCredentialsRequired)
+}
+
+func TestGetOrCreateClient_RetriesOnlyRequestsNeverSent(t *testing.T) {
+	isolateAWSEnv(t)
+	cl, err := NewSageMakerClient().(*client).getOrCreateClient(context.Background(), testConfig(nil).Credentials)
+	require.NoError(t, err)
+	retryer := cl.Options().Retryer
+	assert.Equal(t, 2, retryer.MaxAttempts())
+
+	notSentErrs := map[string]error{
+		"dial":                    &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("i/o timeout")},
+		"temporary dns":           &net.DNSError{Err: "server misbehaving", Name: "runtime.sagemaker.eu-west-1.amazonaws.com", IsTemporary: true},
+		"refused":                 &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNREFUSED},
+		"server closed idle conn": errors.New("Post \"https://runtime.sagemaker.eu-west-1.amazonaws.com\": http: server closed idle connection"),
+	}
+	for name, err := range notSentErrs {
+		assert.True(t, retryer.IsErrorRetryable(fmt.Errorf("send: %w", err)), name)
+	}
+	sentErrs := map[string]error{
+		"reset after send": &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET},
+		"dns not found":    &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true},
+		"service 500":      awsResponseError(http.StatusInternalServerError, &smithy.GenericAPIError{Code: "InternalFailure"}),
+		"throttled":        &smithy.GenericAPIError{Code: "ThrottlingException"},
+		"container error":  modelError(500, "boom"),
+		"response timeout": &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded},
+	}
+	for name, err := range sentErrs {
+		assert.False(t, retryer.IsErrorRetryable(err), name)
+	}
 }

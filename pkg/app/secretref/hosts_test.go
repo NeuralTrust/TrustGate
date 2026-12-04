@@ -116,6 +116,23 @@ func TestCredentialHostsFollowTheFieldThatSendsThem(t *testing.T) {
 	}
 }
 
+func TestBedrockAssumeRoleCredentialHosts(t *testing.T) {
+	t.Parallel()
+	path := []string{"llm_target", "auth", "aws", "secret_access_key"}
+	role := func(region string) *registry.LLMTarget {
+		return &registry.LLMTarget{
+			Provider: "bedrock",
+			Auth:     &registry.TargetAuth{AWS: &registry.AWSAuth{Region: region, UseRole: true, Role: "test-role"}},
+		}
+	}
+	if got := llmHosts(role("eu-west-1"), path); !slices.Equal(got, []string{"bedrock-runtime.eu-west-1.amazonaws.com", "sts.eu-west-1.amazonaws.com", "bedrock.eu-west-1.amazonaws.com"}) {
+		t.Errorf("bedrock assume-role hosts = %v", got)
+	}
+	if got := llmHosts(role("eu-west-1.attacker.example"), path); got != nil {
+		t.Errorf("a malformed region must leave no host: %v", got)
+	}
+}
+
 func TestSageMakerCredentialHosts(t *testing.T) {
 	t.Parallel()
 	path := []string{"llm_target", "auth", "aws", "secret_access_key"}
@@ -133,6 +150,13 @@ func TestSageMakerCredentialHosts(t *testing.T) {
 	}
 	if got := llmHosts(role, path); !slices.Equal(got, []string{"runtime.sagemaker.eu-west-1.amazonaws.com", "sts.eu-west-1.amazonaws.com", "api.sagemaker.eu-west-1.amazonaws.com"}) {
 		t.Errorf("sagemaker assume-role hosts = %v, want STS too", got)
+	}
+	china := &registry.LLMTarget{
+		Provider: "sagemaker",
+		Auth:     &registry.TargetAuth{AWS: &registry.AWSAuth{Region: "cn-north-1", UseRole: true, Role: "test-role"}},
+	}
+	if got := llmHosts(china, path); !slices.Equal(got, []string{"runtime.sagemaker.cn-north-1.amazonaws.com.cn", "sts.cn-north-1.amazonaws.com.cn", "api.sagemaker.cn-north-1.amazonaws.com.cn"}) {
+		t.Errorf("sagemaker china hosts = %v, want every host in .amazonaws.com.cn", got)
 	}
 	bad := &registry.LLMTarget{
 		Provider: "sagemaker",

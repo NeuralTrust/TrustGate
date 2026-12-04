@@ -104,15 +104,32 @@ func VertexHost(location string) string {
 	return location + "-aiplatform.googleapis.com"
 }
 
+// isolatedPartitionPrefixes are the region prefixes of the AWS isolated
+// partitions, whose endpoints are not under amazonaws.com. These regions get
+// no derived host, so a credential is never declared as going to a host the
+// SDK does not call.
+var isolatedPartitionPrefixes = []string{"us-iso-", "us-isob-", "us-isof-", "eu-isoe-"}
+
 func awsHost(service, region string) string {
 	if !ValidAWSRegion(region) {
 		return ""
+	}
+	for _, prefix := range isolatedPartitionPrefixes {
+		if strings.HasPrefix(region, prefix) {
+			return ""
+		}
 	}
 	suffix := ".amazonaws.com"
 	if strings.HasPrefix(region, "cn-") {
 		suffix = ".amazonaws.com.cn"
 	}
 	return service + "." + region + suffix
+}
+
+// STSHost is the regional AWS STS host an assumed role's credentials are
+// requested from, or "" for a malformed region.
+func STSHost(region string) string {
+	return awsHost("sts", region)
 }
 
 // SageMakerRuntimeHost is the SageMaker Runtime host of an AWS region, the

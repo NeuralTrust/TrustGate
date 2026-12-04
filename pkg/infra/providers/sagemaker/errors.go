@@ -33,7 +33,13 @@ import (
 // registry owner's, not the caller's, so it never reaches the client.
 var accountIDPattern = regexp.MustCompile(`\b[0-9]{12}\b`)
 
-const redactedAccount = "[account]"
+const (
+	redactedAccount           = "[account]"
+	credentialsRefusedMessage = "sagemaker: AWS rejected the registry's credentials"
+	accessDeniedMessage       = "sagemaker: the registry's AWS identity is not allowed to invoke this endpoint"
+	credentialsFailedMessage  = "sagemaker: could not obtain the registry's AWS credentials"
+	stsServiceID              = "STS"
+)
 
 // backendError maps an InvokeEndpoint error to the BackendError the proxy
 // relays, with an OpenAI error envelope. Errors that never reached SageMaker
@@ -49,27 +55,61 @@ func backendError(err error) error {
 		return fmt.Errorf("sagemaker: invoke endpoint: %w", err)
 	}
 	status := apiErrorStatus(apiErr, err)
-	message := redact(apiErr.ErrorMessage())
-	return registry.NewBackendError(status, adapter.EncodeOpenAIGatewayError(status, apiErr.ErrorCode(), message))
+	if fromSTS(err) {
+		return registry.NewBackendError(status, adapter.EncodeOpenAIGatewayError(status, apiErr.ErrorCode(), stsErrorMessage(status)))
+	}
+	return registry.NewBackendError(status, adapter.EncodeOpenAIGatewayError(status, apiErr.ErrorCode(), apiErrorMessage(status, apiErr)))
+}
+
+// fromSTS reports whether err came from fetching the registry's credentials
+// (an STS AssumeRole or web-identity call) rather than from SageMaker itself.
+// STS messages name the configured role and the cluster's identity provider.
+func fromSTS(err error) bool {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if op, ok := e.(*smithy.OperationError); ok && op.Service() == stsServiceID {
+			return true
+		}
+	}
+	return false
+}
+
+func stsErrorMessage(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return credentialsRefusedMessage
+	case http.StatusForbidden:
+		return accessDeniedMessage
+	}
+	return credentialsFailedMessage
+}
+
+// apiErrorMessage is the message a caller sees for an AWS error. When AWS
+// refuses a credential or denies a call, its text names IAM roles and
+// resources of the registry's account, so those get a fixed message instead.
+func apiErrorMessage(status int, apiErr smithy.APIError) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return credentialsRefusedMessage
+	case http.StatusForbidden:
+		return accessDeniedMessage
+	}
+	return redact(apiErr.ErrorMessage())
 }
 
 // modelBackendError relays an error the container itself returned, which
-// SageMaker wraps as a 424 ModelError. A 401 or 403 from the container is about
-// the container, not the registry's AWS credentials, so it becomes a 502 and
-// does not make the proxy re-read the credentials.
+// SageMaker wraps as a 424 ModelError. Only a 4xx or 5xx from the container is
+// kept. SageMaker reports an invocation that timed out as status 0, which
+// becomes a 408: the status the proxy's timeout fallback reads, and the one
+// Bedrock's ModelTimeoutException maps to. Any other non-error status becomes
+// a 502. A 401 or 403 from the container is about the container, not the
+// registry's AWS credentials, so it becomes a 502 and does not make the proxy
+// re-read the credentials.
 func modelBackendError(e *types.ModelError) error {
-	status := http.StatusBadGateway
-	if e.OriginalStatusCode != nil && registry.IsHTTPError(int(*e.OriginalStatusCode)) {
-		status = int(*e.OriginalStatusCode)
-	}
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		status = http.StatusBadGateway
-	}
-
 	original := ""
 	if e.OriginalMessage != nil {
 		original = strings.TrimSpace(*e.OriginalMessage)
 	}
+	status := modelErrorStatus(e, original)
 	if isOpenAIErrorBody(original) {
 		return registry.NewBackendError(status, []byte(original))
 	}
@@ -78,6 +118,31 @@ func modelBackendError(e *types.ModelError) error {
 		message = e.ErrorMessage()
 	}
 	return registry.NewBackendError(status, adapter.EncodeOpenAIGatewayError(status, e.ErrorCode(), redact(message)))
+}
+
+func modelErrorStatus(e *types.ModelError, original string) int {
+	code := -1
+	if e.OriginalStatusCode != nil {
+		code = int(*e.OriginalStatusCode)
+	}
+	switch {
+	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+		return http.StatusBadGateway
+	case isErrorStatus(code):
+		return code
+	case code == 0 || timedOut(e.ErrorMessage()) || timedOut(original):
+		return http.StatusRequestTimeout
+	default:
+		return http.StatusBadGateway
+	}
+}
+
+func isErrorStatus(code int) bool {
+	return code >= http.StatusBadRequest && code <= 599
+}
+
+func timedOut(message string) bool {
+	return strings.Contains(strings.ToLower(message), "timed out")
 }
 
 func apiErrorStatus(apiErr smithy.APIError, err error) int {
@@ -92,7 +157,7 @@ func apiErrorStatus(apiErr smithy.APIError, err error) int {
 			return http.StatusNotFound
 		}
 		return http.StatusBadRequest
-	case "ModelNotReadyException", "ThrottlingException":
+	case "ModelNotReadyException", "ThrottlingException", "Throttling":
 		return http.StatusTooManyRequests
 	case "ServiceUnavailable":
 		return http.StatusServiceUnavailable
@@ -100,7 +165,7 @@ func apiErrorStatus(apiErr smithy.APIError, err error) int {
 		return http.StatusBadGateway
 	}
 	var statusErr interface{ HTTPStatusCode() int }
-	if errors.As(err, &statusErr) && registry.IsHTTPError(statusErr.HTTPStatusCode()) {
+	if errors.As(err, &statusErr) && isErrorStatus(statusErr.HTTPStatusCode()) {
 		return statusErr.HTTPStatusCode()
 	}
 	return http.StatusBadGateway

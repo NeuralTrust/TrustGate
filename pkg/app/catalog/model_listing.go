@@ -200,8 +200,9 @@ func isOpaqueModelRef(model string) bool {
 }
 
 // The stored catalog cannot prove a model absent for these providers: Azure
-// names deployments, openai_compatible endpoints are self-hosted, and
-// models.dev prices only some of the models a watsonx region serves.
+// names deployments, openai_compatible endpoints are self-hosted, models.dev
+// prices only some of the models a watsonx region serves, and a SageMaker
+// endpoint serves whatever model its owner deployed.
 func providerListingIsNotAuthoritative(providerCode string) bool {
 	switch providerCode {
 	case providers.ProviderAzure, providers.ProviderOpenAICompatible, providers.ProviderWatsonx, providers.ProviderSageMaker:

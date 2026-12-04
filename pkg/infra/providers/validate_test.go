@@ -94,6 +94,8 @@ func TestValidateProviderOptions(t *testing.T) {
 		{name: "sagemaker endpoint with dot", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example.endpoint"}, errContains: "endpoint_name"},
 		{name: "sagemaker endpoint ending in hyphen", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-"}, errContains: "endpoint_name"},
 		{name: "sagemaker endpoint too long", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": strings.Repeat("a", 64)}, errContains: "endpoint_name"},
+		{name: "sagemaker endpoint too long through hyphens", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "a" + strings.Repeat("-", 70) + "b"}, errContains: "endpoint_name"},
+		{name: "sagemaker endpoint at the length limit", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": strings.Repeat("a", 63)}},
 		{name: "sagemaker bad inference component", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-chat-endpoint", "inference_component": "bad_name"}, errContains: "inference_component"},
 		{name: "sagemaker bad target variant", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-chat-endpoint", "target_variant": "bad/variant"}, errContains: "target_variant"},
 		{name: "sagemaker component and variant together", provider: ProviderSageMaker, options: map[string]any{"endpoint_name": "example-chat-endpoint", "inference_component": "example-component", "target_variant": "AllTraffic"}, errContains: "cannot both be set"},

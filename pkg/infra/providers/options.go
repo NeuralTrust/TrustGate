@@ -245,7 +245,10 @@ func DecodeWatsonxOptions(options map[string]any) (WatsonxOptions, error) {
 
 var sageMakerNamePattern = regexp.MustCompile(`^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`)
 
-const sageMakerServedModelNameMaxLen = 256
+const (
+	sageMakerNameMaxLen            = 63
+	sageMakerServedModelNameMaxLen = 256
+)
 
 // SageMakerOptions are the provider_options of an Amazon SageMaker registry.
 // The region lives in the registry's AWS auth, like Bedrock's.
@@ -285,7 +288,7 @@ func DecodeSageMakerOptions(options map[string]any) (SageMakerOptions, error) {
 		{"inference_component", opts.InferenceComponent},
 		{"target_variant", opts.TargetVariant},
 	} {
-		if f.value != "" && !sageMakerNamePattern.MatchString(f.value) {
+		if f.value != "" && (len(f.value) > sageMakerNameMaxLen || !sageMakerNamePattern.MatchString(f.value)) {
 			return SageMakerOptions{}, fmt.Errorf(
 				"sagemaker: provider_options.%s must be a SageMaker name: up to 63 letters, digits and hyphens, starting and ending with a letter or digit", f.key,
 			)

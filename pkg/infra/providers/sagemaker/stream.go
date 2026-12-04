@@ -22,14 +22,17 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"net/http"
 	"sync"
 
+	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/aws/aws-sdk-go-v2/service/sagemakerruntime/types"
 	smithy "github.com/aws/smithy-go"
 )
 
 // ErrStreamUnterminated ends a stream whose container stopped before it sent
-// either [DONE] or a chunk with a finish_reason, so the answer may be cut off.
+// [DONE] or a finish_reason for every choice it streamed, so the answer may be
+// cut off.
 var ErrStreamUnterminated = errors.New("sagemaker: the endpoint stream ended before the answer finished")
 
 // ErrUnsupportedStreamPayload ends a stream whose container does not send
@@ -37,8 +40,9 @@ var ErrStreamUnterminated = errors.New("sagemaker: the endpoint stream ended bef
 var ErrUnsupportedStreamPayload = errors.New(UnsupportedPayloadMessage)
 
 var (
-	dataPrefix = []byte("data:")
-	doneMarker = []byte("[DONE]")
+	dataPrefix      = []byte("data:")
+	dataSpacePrefix = []byte("data: ")
+	doneMarker      = []byte("[DONE]")
 )
 
 type eventStream interface {
@@ -50,10 +54,12 @@ type eventStream interface {
 // payloadBody reassembles the payload parts of es into one byte stream. Parts
 // split the container's output anywhere, even inside a line, so lines are
 // only cut once the bytes are joined again. A stream error, or the end of
-// ctx, fails the next read; closing the body closes es.
+// ctx, fails the next read. Closing the body, or the end of ctx, closes es,
+// even while nothing reads the body.
 func payloadBody(ctx context.Context, es eventStream) io.ReadCloser {
 	pr, pw := io.Pipe()
 	body := &streamBody{PipeReader: pr, es: es, closed: make(chan struct{})}
+	body.stop = context.AfterFunc(ctx, func() { _ = body.Close() })
 	go func() {
 		events := es.Events()
 		for {
@@ -86,10 +92,12 @@ type streamBody struct {
 	es        eventStream
 	closed    chan struct{}
 	closeOnce sync.Once
+	stop      func() bool
 }
 
 func (b *streamBody) Close() error {
 	b.closeOnce.Do(func() {
+		b.stop()
 		close(b.closed)
 		_ = b.PipeReader.Close()
 		_ = b.es.Close()
@@ -100,9 +108,9 @@ func (b *streamBody) Close() error {
 // normalizeStream turns the container's lines into OpenAI SSE events: one
 // data line and its blank separator per chunk. Containers that stream bare
 // JSON lines get the data prefix, and event, id, retry and comment lines are
-// dropped. A missing [DONE] is added only after a chunk that carried a
-// finish_reason; otherwise the stream ends with ErrStreamUnterminated rather
-// than look complete.
+// dropped. A missing [DONE] is added only once every choice the stream carried
+// has had a finish_reason; otherwise the stream ends with ErrStreamUnterminated
+// rather than look complete.
 func normalizeStream(upstream iter.Seq2[[]byte, error]) iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
 		var s streamState
@@ -111,7 +119,8 @@ func normalizeStream(upstream iter.Seq2[[]byte, error]) iter.Seq2[[]byte, error]
 				yield(nil, streamError(err))
 				return
 			}
-			payload, ok := chunkPayload(bytes.TrimSpace(line))
+			trimmed := bytes.TrimSpace(line)
+			payload, ok := chunkPayload(trimmed)
 			if !ok {
 				continue
 			}
@@ -119,17 +128,18 @@ func normalizeStream(upstream iter.Seq2[[]byte, error]) iter.Seq2[[]byte, error]
 				yieldDone(yield)
 				return
 			}
-			if err := s.observe(payload); err != nil {
+			out, err := s.observe(trimmed, payload)
+			if err != nil {
 				yield(nil, err)
 				return
 			}
-			if !yield(append([]byte("data: "), payload...), nil) || !yield([]byte{}, nil) {
+			if !yield(out, nil) || !yield([]byte{}, nil) {
 				return
 			}
 		}
 		switch {
 		case s.upstreamError:
-		case s.finished:
+		case s.finished():
 			yieldDone(yield)
 		default:
 			yield(nil, ErrStreamUnterminated)
@@ -159,40 +169,89 @@ func chunkPayload(line []byte) ([]byte, bool) {
 	}
 }
 
+// streamState follows the choices of a stream. The answer is finished only
+// once every choice it has seen carried a finish_reason, so with n > 1 a
+// stream cut off after the first choice ends is not taken as complete.
 type streamState struct {
 	checked       bool
-	finished      bool
 	upstreamError bool
+	open          map[int]bool
 }
 
 type streamChunk struct {
 	Choices []struct {
+		Index        int     `json:"index"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
-	Error json.RawMessage `json:"error"`
+	Error   json.RawMessage `json:"error"`
+	Object  string          `json:"object"`
+	Message string          `json:"message"`
+	Code    int             `json:"code"`
 }
 
-func (s *streamState) observe(payload []byte) error {
+// legacyErrorObject is how older vLLM servers stream an error: a flat object
+// rather than OpenAI's {"error": {...}}.
+const legacyErrorObject = "error"
+
+func (s *streamState) finished() bool {
+	if s.open == nil {
+		return false
+	}
+	for _, open := range s.open {
+		if open {
+			return false
+		}
+	}
+	return true
+}
+
+// observe records a chunk and returns the data line to relay for it. line is
+// the trimmed source line, relayed as is when it already reads "data: " and
+// the payload; other chunks get the prefix. An older vLLM error object is
+// relayed in OpenAI's error envelope.
+func (s *streamState) observe(line, payload []byte) ([]byte, error) {
 	var chunk streamChunk
 	if err := json.Unmarshal(payload, &chunk); err != nil {
-		return ErrUnsupportedStreamPayload
+		return nil, ErrUnsupportedStreamPayload
 	}
 	if len(chunk.Error) > 0 && !bytes.Equal(chunk.Error, []byte("null")) {
 		s.upstreamError = true
-		return nil
+		return dataLine(line, payload), nil
+	}
+	if chunk.Object == legacyErrorObject && chunk.Choices == nil {
+		s.upstreamError = true
+		status := chunk.Code
+		if !isErrorStatus(status) {
+			status = http.StatusInternalServerError
+		}
+		return dataLine(nil, adapter.EncodeOpenAIGatewayError(status, "", redact(chunk.Message))), nil
 	}
 	if !s.checked {
-		if !isChatCompletion(payload) {
-			return ErrUnsupportedStreamPayload
+		if chunk.Choices == nil {
+			return nil, ErrUnsupportedStreamPayload
 		}
 		s.checked = true
 	}
 	for _, choice := range chunk.Choices {
+		if s.open == nil {
+			s.open = make(map[int]bool, 1)
+		}
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
-			s.finished = true
+			s.open[choice.Index] = false
+		} else if _, seen := s.open[choice.Index]; !seen {
+			s.open[choice.Index] = true
 		}
 	}
-	return nil
+	return dataLine(line, payload), nil
+}
+
+func dataLine(line, payload []byte) []byte {
+	if len(line) == len(dataSpacePrefix)+len(payload) && bytes.HasPrefix(line, dataSpacePrefix) {
+		return line
+	}
+	out := make([]byte, 0, len(dataSpacePrefix)+len(payload))
+	out = append(out, dataSpacePrefix...)
+	return append(out, payload...)
 }
 
 // streamError names the failure SageMaker reported mid-stream, without the

@@ -104,7 +104,7 @@ func llmHosts(t *registry.LLMTarget, path []string) []string {
 	case "aws":
 		hosts := []string{upstream}
 		if a := t.Auth.AWS; a.UseRole && a.Region != "" {
-			hosts = append(hosts, "sts."+a.Region+".amazonaws.com")
+			hosts = append(hosts, provider.STSHost(a.Region))
 		}
 		if t.Provider == provider.Bedrock && t.Auth.AWS.Region != "" {
 			hosts = append(hosts, "bedrock."+t.Auth.AWS.Region+".amazonaws.com")

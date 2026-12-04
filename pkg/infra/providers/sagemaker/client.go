@@ -26,10 +26,13 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/provider"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -37,12 +40,16 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/awsauth"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/sagemakerruntime"
 )
 
 // SessionName is the RoleSessionName SageMaker clients use when they assume a
 // role.
 const SessionName = "SageMakerClientSession"
+
+const notSentRetryBackoff = 250 * time.Millisecond
 
 const (
 	jsonContentType        = "application/json"
@@ -223,13 +230,9 @@ func streamInput(opts providers.SageMakerOptions, body []byte) *sagemakerruntime
 
 func isChatCompletion(body []byte) bool {
 	var probe struct {
-		Choices json.RawMessage `json:"choices"`
+		Choices []struct{} `json:"choices"`
 	}
-	if json.Unmarshal(body, &probe) != nil {
-		return false
-	}
-	var choices []json.RawMessage
-	return json.Unmarshal(probe.Choices, &choices) == nil && choices != nil
+	return json.Unmarshal(body, &probe) == nil && probe.Choices != nil
 }
 
 func (c *client) loadClient(key string) (*sagemakerruntime.Client, bool) {
@@ -260,9 +263,43 @@ func (c *client) getOrCreateClient(ctx context.Context, credentials providers.Cr
 	if err != nil {
 		return nil, fmt.Errorf("sagemaker: loading AWS config: %w", err)
 	}
-	cl := sagemakerruntime.NewFromConfig(cfg)
+	cl := sagemakerruntime.NewFromConfig(cfg, withoutRetries)
 	c.storeClient(key, credentials, cl)
 	return cl, nil
+}
+
+// withoutRetries limits the SDK to one retry of a request that never reached
+// SageMaker. The gateway decides whether a failed call is retried or fails
+// over (PROVIDER_MAX_RETRIES and the consumer's fallback), and an SDK retry of
+// anything SageMaker received would repeat a request the endpoint may bill and
+// delay that decision. A request lost before it was sent costs nothing to
+// resend, and net/http does not resend a POST on its own.
+func withoutRetries(o *sagemakerruntime.Options) {
+	o.Retryer = retry.NewStandard(func(so *retry.StandardOptions) {
+		so.MaxAttempts = 2
+		so.MaxBackoff = notSentRetryBackoff
+		so.RateLimiter = ratelimit.None
+		so.Retryables = []retry.IsErrorRetryable{retry.IsErrorRetryableFunc(notSent)}
+	})
+}
+
+// notSent reports whether err means the request never reached SageMaker: the
+// connection could not be opened, the name did not resolve for a transient
+// reason, or the server had already closed the pooled connection it was
+// written to.
+func notSent(err error) aws.Ternary {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return aws.TrueTernary
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsTemporary && !dnsErr.IsNotFound {
+		return aws.TrueTernary
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(err.Error(), "server closed idle connection") {
+		return aws.TrueTernary
+	}
+	return aws.FalseTernary
 }
 
 // storeClient pools cl. A client built from referenced credentials replaces

@@ -18,6 +18,7 @@ import (
 	"context"
 	"iter"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -222,8 +223,9 @@ func TestCompletionsStream_RequestAndPreStreamErrors(t *testing.T) {
 			"inference_component": "example-component",
 			"served_model_name":   "org/served-model",
 		})
-		_, err := newTestClient(rt).CompletionsStream(context.Background(), cfg, []byte(`{"model":"alias","messages":[],"stream":true}`))
+		seq, err := newTestClient(rt).CompletionsStream(context.Background(), cfg, []byte(`{"model":"alias","messages":[],"stream":true}`))
 		require.NoError(t, err)
+		_, _ = collect(seq)
 		assert.Equal(t, "example-chat-endpoint", aws.ToString(rt.streamIn.EndpointName))
 		assert.Equal(t, "example-component", aws.ToString(rt.streamIn.InferenceComponentName))
 		assert.Equal(t, "application/json", aws.ToString(rt.streamIn.ContentType))
@@ -245,4 +247,62 @@ func TestCompletionsStream_RequestAndPreStreamErrors(t *testing.T) {
 		require.Error(t, err)
 		assert.Zero(t, rt.hits)
 	})
+}
+
+func TestStream_EveryChoiceMustFinish(t *testing.T) {
+	choice0 := `{"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":null},{"index":1,"delta":{"content":"b"},"finish_reason":null}]}`
+	done0 := `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`
+	done1 := `{"choices":[{"index":1,"delta":{},"finish_reason":"length"}]}`
+
+	t.Run("one of two choices finished", func(t *testing.T) {
+		_, err := collect(streamOf(t, newFakeStream(nil, choice0+"\n"+done0+"\n"), nil))
+		require.ErrorIs(t, err, ErrStreamUnterminated)
+	})
+	t.Run("both choices finished", func(t *testing.T) {
+		lines, err := collect(streamOf(t, newFakeStream(nil, choice0+"\n"+done0+"\n"+done1+"\n"), nil))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"data: [DONE]", ""}, lines[len(lines)-2:])
+	})
+}
+
+func TestStream_ChoicesMustBeObjects(t *testing.T) {
+	_, err := collect(streamOf(t, newFakeStream(nil, `data: {"choices":["hi"]}`+"\n\n"), nil))
+	require.ErrorIs(t, err, ErrUnsupportedStreamPayload)
+}
+
+func TestStream_LegacyVLLMErrorIsRelayedAsAnOpenAIError(t *testing.T) {
+	legacy := `{"object":"error","message":"maximum context length exceeded","type":"BadRequestError","code":400}`
+	for name, parts := range map[string][]string{
+		"first chunk": {"data: " + legacy + "\n\n"},
+		"mid stream":  {"data: " + firstChunk + "\n\n", "data: " + legacy + "\n\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines, err := collect(streamOf(t, newFakeStream(nil, parts...), nil))
+			require.NoError(t, err, "the upstream error settles the stream")
+			last := lines[len(lines)-2]
+			require.True(t, strings.HasPrefix(last, "data: "))
+			e := decodeOpenAIError(t, []byte(strings.TrimPrefix(last, "data: ")))
+			assert.Equal(t, "maximum context length exceeded", e.Error.Message)
+			assert.Equal(t, "invalid_request_error", e.Error.Type)
+		})
+	}
+}
+
+func TestStream_CancelClosesAStreamNobodyReads(t *testing.T) {
+	stream := newOpenFakeStream("data: " + firstChunk + "\n\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	rt := &fakeRuntime{stream: stream}
+	_, err := newTestClient(rt).CompletionsStream(ctx, testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"}), []byte(`{"messages":[]}`))
+	require.NoError(t, err)
+
+	cancel()
+	assert.Eventually(t, stream.isClosed, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestStream_DataLinesAreRelayedWithoutACopy(t *testing.T) {
+	line := []byte("data: " + firstChunk)
+	out := dataLine(line, line[len("data: "):])
+	assert.Same(t, &line[0], &out[0])
+	assert.Equal(t, "data: "+firstChunk, string(dataLine([]byte(firstChunk), []byte(firstChunk))))
+	assert.Equal(t, "data: "+firstChunk, string(dataLine([]byte("data:"+firstChunk), []byte(firstChunk))))
 }
