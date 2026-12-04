@@ -31,6 +31,7 @@ import (
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
+	installationdomain "github.com/NeuralTrust/TrustGate/pkg/domain/installation"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	storeaccessdomain "github.com/NeuralTrust/TrustGate/pkg/domain/storeaccess"
 )
@@ -108,6 +109,93 @@ func TestStoreSearchFindsAGrantedCustomServerByNameDescriptionAndCode(t *testing
 		if result["name"] != "Team Wiki" || result["store_state"] != storeStateAvailable {
 			t.Fatalf("query %q: result = %v", query, result)
 		}
+	}
+}
+
+func TestStoreSearchCountsAllMatchesAndLimitsSortedCustomResults(t *testing.T) {
+	t.Parallel()
+	last, lastCode := customReg("Zulu Team", "knowledge")
+	first, firstCode := customReg("alpha Team", "knowledge")
+	second, secondCode := customReg("Bravo Team", "knowledge")
+	other, otherCode := customReg("aardvark", "unrelated")
+	tool := storeToolWithGrants(t, []*storeaccessdomain.Grant{
+		grantTo(lastCode, "ana"), grantTo(firstCode, "ana"), grantTo(secondCode, "ana"), grantTo(otherCode, "ana"),
+	}, last, other, second, first)
+	got := decodeStructured(t, searchCall(t, openCtx("ana"), tool, storeRC(), `{"query":"knowledge","limit":2}`))
+	if got["total"] != float64(3) || got["returned"] != float64(2) || got["truncated"] != true {
+		t.Fatalf("search totals = %+v", got)
+	}
+	results := got["results"].([]any)
+	if results[0].(map[string]any)["code"] != firstCode || results[1].(map[string]any)["code"] != secondCode {
+		t.Fatalf("search results were not ordered by display name: %+v", results)
+	}
+}
+
+type searchGrantReader struct {
+	items []*storeaccessdomain.Grant
+	reads int
+}
+
+func (r *searchGrantReader) ListByGateway(context.Context, ids.GatewayID) ([]*storeaccessdomain.Grant, error) {
+	r.reads++
+	return r.items, nil
+}
+
+type searchInstallReader struct {
+	install *installationdomain.Installation
+	reads   int
+}
+
+func (r *searchInstallReader) ListByPrincipal(context.Context, ids.GatewayID, string) ([]*installationdomain.Installation, error) {
+	r.reads++
+	return []*installationdomain.Installation{r.install}, nil
+}
+
+func TestStoreSearchSharesGrantReadWithSurfaceOnlyWhenNeeded(t *testing.T) {
+	t.Parallel()
+	rc := storeRC()
+	custom, code := customReg("Team Wiki", "Knowledge base")
+	install, err := installationdomain.New(rc.Consumer.GatewayID, "ana", code, "ana", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := &searchGrantReader{items: []*storeaccessdomain.Grant{grantTo(code, "ana")}}
+	installs := &searchInstallReader{install: install}
+	registries := fakeRegistryLister{items: []*registrydomain.Registry{custom}}
+	tool, err := NewStoreToolWithInstaller(sampleCatalog(), nil, registries, grants, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoper, err := appstore.NewScoper(installs, registries, grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory, err := NewInventoryTool(&fakeSurfaceInventory{inventory: &ToolInventory{}}, sampleCatalog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := NewRPCDispatcher(newTestComposer(&fakeDialer{}), NewPluginRunner(nil, nil), nil, nil, tool).
+		WithStoreScoper(scoper).
+		WithInventoryTool(inventory)
+	ctx := openCtx("ana")
+	for _, test := range []struct {
+		name             string
+		params           json.RawMessage
+		wantInstallReads int
+	}{
+		{"catalog", json.RawMessage(`{"name":"trustgate_search","arguments":{"kind":"catalog","query":"wiki"}}`), 0},
+		{"mixed", json.RawMessage(`{"name":"trustgate_search","arguments":{"query":"wiki"}}`), 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			grants.reads, installs.reads = 0, 0
+			out, err := dispatcher.Dispatch(ctx, rc, "", "tools/call", test.params)
+			if err != nil || out == nil {
+				t.Fatalf("Dispatch = %v, %v", out, err)
+			}
+			if grants.reads != 1 || installs.reads != test.wantInstallReads {
+				t.Fatalf("grant reads = %d, install reads = %d; want 1 and %d", grants.reads, installs.reads, test.wantInstallReads)
+			}
+		})
 	}
 }
 

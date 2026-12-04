@@ -16,6 +16,8 @@ package store
 
 import (
 	"context"
+	"reflect"
+	"sync"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	storeaccessdomain "github.com/NeuralTrust/TrustGate/pkg/domain/storeaccess"
@@ -63,8 +65,34 @@ func (r *AccessReader) GetEveryone(ctx context.Context, gatewayID ids.GatewayID)
 	return r.everyone.GetEveryone(ctx, gatewayID)
 }
 
+type grantRequestKey struct{}
+
+type grantRequest struct {
+	gatewayID ids.GatewayID
+	once      sync.Once
+	reader    storeaccessdomain.Reader
+	set       *storeaccessdomain.Set
+	err       error
+}
+
+// WithRequestGrants shares grants between Store surface and catalog reads for one MCP request.
+func WithRequestGrants(ctx context.Context, gatewayID ids.GatewayID) context.Context {
+	return context.WithValue(ctx, grantRequestKey{}, &grantRequest{gatewayID: gatewayID})
+}
+
 // LoadGrantSet indexes a gateway's grants for access decisions, with Everyone's
 // servers when the reader serves them.
 func LoadGrantSet(ctx context.Context, reader storeaccessdomain.Reader, gatewayID ids.GatewayID) (*storeaccessdomain.Set, error) {
-	return loadGrantSet(ctx, reader, gatewayID)
+	request, _ := ctx.Value(grantRequestKey{}).(*grantRequest)
+	if request == nil || request.gatewayID != gatewayID || !reflect.ValueOf(reader).Comparable() {
+		return loadGrantSet(ctx, reader, gatewayID)
+	}
+	request.once.Do(func() {
+		request.reader = reader
+		request.set, request.err = loadGrantSet(ctx, reader, gatewayID)
+	})
+	if request.reader != reader {
+		return loadGrantSet(ctx, reader, gatewayID)
+	}
+	return request.set, request.err
 }

@@ -209,6 +209,7 @@ type programCall struct {
 
 // runProgram serves ExecuteToolName, and answers the retired QueryToolName.
 func (d *RPCDispatcher) runProgram(ctx context.Context, req dispatchRequest, tool string, arguments json.RawMessage) (any, error) {
+	req.consumer = d.scopeStore(ctx, req.consumer)
 	// The program's own request is the gateway's; each tool it calls is
 	// counted as that tool's call (see usage and the event builder).
 	markMetaTool(ctx)
