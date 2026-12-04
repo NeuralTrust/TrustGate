@@ -1404,6 +1404,57 @@ definitions:
       updated_at:
         type: string
     type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_request.CreateOAuthClientRequest:
+    properties:
+      kind:
+        description: Kind is what the client is for. It fixes the redirect URIs.
+        enum:
+        - m365_copilot
+        example: m365_copilot
+        type: string
+      name:
+        description: Name labels the client in the console and on the consent page.
+        example: Microsoft 365 Copilot
+        type: string
+    type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.IssuedOAuthClient:
+    properties:
+      client:
+        $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.OAuthClient'
+      client_secret:
+        example: tgcs_...
+        type: string
+    type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.OAuthClient:
+    properties:
+      client_id:
+        example: agwc-6f1c2d9e0b7a4c3d8e5f1a2b3c4d5e6f
+        type: string
+      created_at:
+        type: string
+      created_by:
+        example: admin@example.com
+        type: string
+      kind:
+        example: m365_copilot
+        type: string
+      name:
+        example: Microsoft 365 Copilot
+        type: string
+      redirect_uris:
+        items:
+          type: string
+        type: array
+      secret_rotated_at:
+        type: string
+    type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.OAuthClientList:
+    properties:
+      clients:
+        items:
+          $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.OAuthClient'
+        type: array
+    type: object
   github_com_NeuralTrust_TrustGate_pkg_api_handler_http_policy_request.CreatePolicyRequest:
     properties:
       description:
@@ -7141,6 +7192,190 @@ paths:
       summary: List the group budgets
       tags:
       - key-groups
+  /v1/gateways/{gateway_id}/oauth-clients:
+    get:
+      description: 'Returns the confidential OAuth clients an admin registered for
+        the gateway: their id, name, kind, redirect URIs, who registered them and
+        when the secret last changed. A secret is never returned here.'
+      parameters:
+      - description: Gateway id
+        format: uuid
+        in: path
+        name: gateway_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.OAuthClientList'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "404":
+          description: No such gateway
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+      security:
+      - BearerAuth: []
+      summary: List the gateway's OAuth clients
+      tags:
+      - oauth-clients
+    post:
+      consumes:
+      - application/json
+      description: 'Registers a confidential OAuth client for the gateway and returns
+        its client_secret once: it is stored only as a digest and can never be read
+        again. kind m365_copilot is Microsoft 365 Copilot signing people in to the
+        MCP Store through a Teams Developer Portal OAuth client registration; it fixes
+        the redirect URIs to Teams'' OAuth redirects. The client authenticates to
+        /oauth/token with client_secret_basic or client_secret_post, and PKCE stays
+        required. A gateway holds at most 20 clients.'
+      parameters:
+      - description: Gateway id
+        format: uuid
+        in: path
+        name: gateway_id
+        required: true
+        type: string
+      - description: The client
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_request.CreateOAuthClientRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.IssuedOAuthClient'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "403":
+          description: A service credential, or no access to the gateway
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "404":
+          description: No such gateway
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "422":
+          description: No name, an unknown kind, or the gateway already holds 20 clients
+            (validation_failed)
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+      security:
+      - BearerAuth: []
+      summary: Register an OAuth client
+      tags:
+      - oauth-clients
+  /v1/gateways/{gateway_id}/oauth-clients/{client_id}:
+    delete:
+      description: Deletes the client. Once the change reaches the data planes, its
+        sign-ins, code exchanges and refreshes are refused, so every session it holds
+        ends when its access token expires (at most an hour).
+      parameters:
+      - description: Gateway id
+        format: uuid
+        in: path
+        name: gateway_id
+        required: true
+        type: string
+      - description: Client id
+        in: path
+        name: client_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: Client revoked
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "403":
+          description: A service credential, or no access to the gateway
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "404":
+          description: No such gateway or client
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+      security:
+      - BearerAuth: []
+      summary: Revoke an OAuth client
+      tags:
+      - oauth-clients
+  /v1/gateways/{gateway_id}/oauth-clients/{client_id}/rotate-secret:
+    post:
+      description: Issues a new client_secret and returns it once. The previous secret
+        stops working as soon as the change reaches the data planes, so the product
+        holding it (the Teams Developer Portal registration) must be updated with
+        the new one. Sessions already signed in keep their access token until it expires,
+        and refresh with the new secret.
+      parameters:
+      - description: Gateway id
+        format: uuid
+        in: path
+        name: gateway_id
+        required: true
+        type: string
+      - description: Client id
+        in: path
+        name: client_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.IssuedOAuthClient'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "403":
+          description: A service credential, or no access to the gateway
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "404":
+          description: No such gateway or client
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+      security:
+      - BearerAuth: []
+      summary: Rotate an OAuth client's secret
+      tags:
+      - oauth-clients
   /v1/gateways/{gateway_id}/policies:
     get:
       description: Returns a paginated list of policies in a gateway.

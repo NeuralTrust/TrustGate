@@ -205,6 +205,11 @@ func legacyToProto(data readmodel.Data) (*snapshotpb.Snapshot, error) {
 	}); err != nil {
 		return nil, err
 	}
+	if msg.OauthClients, err = legacyEncodeJSON(data.OAuthClients, "oauth client", func(_ int, blob []byte) *snapshotpb.OAuthClient {
+		return &snapshotpb.OAuthClient{Json: blob}
+	}); err != nil {
+		return nil, err
+	}
 
 	msg.SessionRevocations = make([]*snapshotpb.SessionRevocation, 0, len(data.SessionRevocations))
 	for i := range data.SessionRevocations {
@@ -356,6 +361,13 @@ func legacySortData(data *readmodel.Data) {
 		}
 		return a.GroupID < b.GroupID
 	})
+	sort.SliceStable(data.OAuthClients, func(i, j int) bool {
+		a, b := data.OAuthClients[i], data.OAuthClients[j]
+		if a.GatewayID != b.GatewayID {
+			return a.GatewayID.String() < b.GatewayID.String()
+		}
+		return a.ClientID < b.ClientID
+	})
 	sort.SliceStable(data.Providers, func(i, j int) bool { return data.Providers[i].Code < data.Providers[j].Code })
 	sort.SliceStable(data.CatalogModels, func(i, j int) bool {
 		if data.CatalogModels[i].ProviderCode != data.CatalogModels[j].ProviderCode {
@@ -418,6 +430,7 @@ func legacyAppendGatewayData(dst *readmodel.Data, gateway gatewaydomain.Gateway,
 	dst.StoreEveryone = append(dst.StoreEveryone, gwData.StoreEveryone...)
 	dst.StoreAgentAccess = append(dst.StoreAgentAccess, gwData.StoreAgentAccess...)
 	dst.KeyGroupBudgets = append(dst.KeyGroupBudgets, gwData.KeyGroupBudgets...)
+	dst.OAuthClients = append(dst.OAuthClients, gwData.OAuthClients...)
 }
 
 func legacyMergeCatalog(dst *readmodel.Data, catalog readmodel.Data) {

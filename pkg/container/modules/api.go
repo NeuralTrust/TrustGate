@@ -40,6 +40,7 @@ import (
 	appusage "github.com/NeuralTrust/TrustGate/pkg/app/usage"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
 	"github.com/NeuralTrust/TrustGate/pkg/container"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/introspection"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/jwt"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/mtls"
@@ -60,6 +61,14 @@ import (
 type oauthSnapshotParams struct {
 	dig.In
 	Store configsync.ConfigStore[*readmodel.Snapshot] `optional:"true"`
+}
+
+// oauthClientParams carries the lookup of the confidential OAuth clients admins
+// register per gateway: Postgres on the full plane, the config snapshot on a
+// data plane with no database. Without one, every such client is refused.
+type oauthClientParams struct {
+	dig.In
+	Clients oauthclientdomain.Finder `optional:"true"`
 }
 
 type healthParams struct {
@@ -394,6 +403,7 @@ func API(c *container.Container) error {
 		userinfo appoauth.UserInfoClient,
 		verifier appauth.JWTVerifier,
 		revocations appoauth.SnapshotRevocations,
+		clients oauthClientParams,
 		cfg *config.Config,
 	) appoauth.AuthProxy {
 		// The platform token minted by the built-in default IdP is verified
@@ -405,6 +415,7 @@ func API(c *container.Container) error {
 			appoauth.WithIdPTokenVerifier(verifier),
 			appoauth.WithDefaultIdPSessionMaxAge(cfg.Server.MCPDefaultIdP.SessionMaxAge),
 			appoauth.WithSnapshotRevocations(revocations),
+			appoauth.WithConfidentialClients(clients.Clients),
 		)
 	}); err != nil {
 		return err
@@ -418,9 +429,10 @@ func API(c *container.Container) error {
 	if err := c.Provide(provideRegisterHandler); err != nil {
 		return err
 	}
-	if err := c.Provide(func(proxy appoauth.AuthProxy, finder appgateway.Finder, store appoauth.FlowStore, cfg *config.Config) *oauthhttp.AuthorizeHandler {
+	if err := c.Provide(func(proxy appoauth.AuthProxy, finder appgateway.Finder, store appoauth.FlowStore, clients oauthClientParams, cfg *config.Config) *oauthhttp.AuthorizeHandler {
 		gateways := resolver.NewGatewayResolver(finder, cfg.Server.MCPBaseDomain, cfg.Server.MCPExtraBaseDomains...)
-		return oauthhttp.NewAuthorizeHandler(proxy, gateways, store, oauthhttp.FlowCookies{AllowInsecure: cfg.Server.OAuthInsecureCookies})
+		names := appoauth.NewClientNameLookup(store, clients.Clients)
+		return oauthhttp.NewAuthorizeHandler(proxy, gateways, names, oauthhttp.FlowCookies{AllowInsecure: cfg.Server.OAuthInsecureCookies})
 	}); err != nil {
 		return err
 	}

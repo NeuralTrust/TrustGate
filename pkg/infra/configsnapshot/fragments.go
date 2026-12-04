@@ -61,10 +61,11 @@ const (
 	slotUsageEnforcement
 	slotStoreEveryone
 	slotStoreAgentAccess
+	slotOAuthClients
 	slotCount
 )
 
-var gatewaySlots = []slot{slotGateways, slotConsumers, slotRegistries, slotPolicies, slotAuths, slotStoreGrants, slotStorePolicies, slotKeyGroupBudgets, slotStoreEveryone, slotStoreAgentAccess}
+var gatewaySlots = []slot{slotGateways, slotConsumers, slotRegistries, slotPolicies, slotAuths, slotStoreGrants, slotStorePolicies, slotKeyGroupBudgets, slotStoreEveryone, slotStoreAgentAccess, slotOAuthClients}
 
 var fromGateway = func() (out [slotCount]bool) {
 	for _, s := range gatewaySlots {
@@ -383,6 +384,7 @@ func encodeGateway(gateway gatewaydomain.Gateway, data readmodel.Data) (*gateway
 		StoreEveryone:    data.StoreEveryone,
 		StoreAgentAccess: data.StoreAgentAccess,
 		KeyGroupBudgets:  data.KeyGroupBudgets,
+		OAuthClients:     data.OAuthClients,
 	}
 	msg, err := toProto(own)
 	if err != nil {
@@ -435,6 +437,12 @@ func encodeGateway(gateway gatewaydomain.Gateway, data readmodel.Data) (*gateway
 			return compositeKey(a.GatewayID.String(), string(a.PrincipalType), a.PrincipalID)
 		}, func(i int) *snapshotpb.Snapshot {
 			return &snapshotpb.Snapshot{StoreAgentAccess: msg.StoreAgentAccess[i : i+1]}
+		}},
+		{slotOAuthClients, len(msg.OauthClients), func(i int) string {
+			c := own.OAuthClients[i]
+			return compositeKey(c.GatewayID.String(), c.ClientID)
+		}, func(i int) *snapshotpb.Snapshot {
+			return &snapshotpb.Snapshot{OauthClients: msg.OauthClients[i : i+1]}
 		}},
 	}
 	for _, fd := range fields {

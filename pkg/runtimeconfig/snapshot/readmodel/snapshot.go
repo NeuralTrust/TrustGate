@@ -25,6 +25,7 @@ import (
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	keygroupdomain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	ratelimitdomain "github.com/NeuralTrust/TrustGate/pkg/domain/ratelimit"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -73,6 +74,10 @@ type Data struct {
 	// gateways above serve. A snapshot from before the field carries none, and
 	// a data plane that does not know it holds no group to a budget.
 	KeyGroupBudgets []keygroupdomain.Budget
+	// OAuthClients are the confidential OAuth clients an admin registered for
+	// the gateways above. The token endpoint of a DB-less plane reads them; a
+	// snapshot from before the field carries none.
+	OAuthClients []oauthclientdomain.Client
 }
 
 // SessionRevocation is one default-IdP subject revoked at RevokedAt.
@@ -126,6 +131,8 @@ type Snapshot struct {
 	sessionRevokedAt map[sessionRevocationKey]time.Time
 
 	keyGroupBudgetsByGateway map[ids.GatewayID][]*keygroupdomain.Budget
+
+	oauthClientsByID map[string]*oauthclientdomain.Client
 }
 
 type sessionRevocationKey struct {
@@ -168,6 +175,7 @@ func Build(data Data) *Snapshot {
 		sessionRevokedAt:       make(map[sessionRevocationKey]time.Time, len(data.SessionRevocations)),
 
 		keyGroupBudgetsByGateway: make(map[ids.GatewayID][]*keygroupdomain.Budget),
+		oauthClientsByID:         make(map[string]*oauthclientdomain.Client, len(data.OAuthClients)),
 	}
 	for i := range s.data.TenantCaps {
 		c := &s.data.TenantCaps[i]
@@ -189,8 +197,23 @@ func Build(data Data) *Snapshot {
 	s.buildCatalog()
 	s.buildStoreGrants()
 	s.buildKeyGroupBudgets()
+	s.buildOAuthClients()
 
 	return s
+}
+
+func (s *Snapshot) buildOAuthClients() {
+	for i := range s.data.OAuthClients {
+		c := &s.data.OAuthClients[i]
+		s.oauthClientsByID[c.ClientID] = c
+	}
+}
+
+// OAuthClient returns the confidential OAuth client registered under
+// clientID, or nil. The client is the snapshot's own: read it, never modify
+// it.
+func (s *Snapshot) OAuthClient(clientID string) *oauthclientdomain.Client {
+	return s.oauthClientsByID[clientID]
 }
 
 func (s *Snapshot) buildKeyGroupBudgets() {

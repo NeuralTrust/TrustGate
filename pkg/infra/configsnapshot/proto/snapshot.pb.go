@@ -82,8 +82,13 @@ type Snapshot struct {
 	// portal (storeaccess.AgentAccess as JSON). A data plane built before this
 	// field ignores it and offers no agent until it reads the field.
 	StoreAgentAccess []*StoreAgentAccess `protobuf:"bytes,19,rep,name=store_agent_access,json=storeAgentAccess,proto3" json:"store_agent_access,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// The confidential OAuth clients an admin registered for the gateways in
+	// this snapshot (oauthclient.Client as JSON, secrets as SHA-256 digests).
+	// A data plane built before this field ignores it and refuses those clients
+	// at the token endpoint until it reads the field.
+	OauthClients  []*OAuthClient `protobuf:"bytes,20,rep,name=oauth_clients,json=oauthClients,proto3" json:"oauth_clients,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Snapshot) Reset() {
@@ -231,6 +236,13 @@ func (x *Snapshot) GetStoreEveryone() []*StoreEveryone {
 func (x *Snapshot) GetStoreAgentAccess() []*StoreAgentAccess {
 	if x != nil {
 		return x.StoreAgentAccess
+	}
+	return nil
+}
+
+func (x *Snapshot) GetOauthClients() []*OAuthClient {
+	if x != nil {
+		return x.OauthClients
 	}
 	return nil
 }
@@ -798,6 +810,52 @@ func (x *StoreAgentAccess) GetJson() []byte {
 	return nil
 }
 
+// OAuthClient is one confidential OAuth client of a gateway
+// (oauthclient.Client as JSON).
+type OAuthClient struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Json          []byte                 `protobuf:"bytes,1,opt,name=json,proto3" json:"json,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OAuthClient) Reset() {
+	*x = OAuthClient{}
+	mi := &file_snapshot_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OAuthClient) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OAuthClient) ProtoMessage() {}
+
+func (x *OAuthClient) ProtoReflect() protoreflect.Message {
+	mi := &file_snapshot_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OAuthClient.ProtoReflect.Descriptor instead.
+func (*OAuthClient) Descriptor() ([]byte, []int) {
+	return file_snapshot_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *OAuthClient) GetJson() []byte {
+	if x != nil {
+		return x.Json
+	}
+	return nil
+}
+
 type Policy struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Json          []byte                 `protobuf:"bytes,1,opt,name=json,proto3" json:"json,omitempty"`
@@ -807,7 +865,7 @@ type Policy struct {
 
 func (x *Policy) Reset() {
 	*x = Policy{}
-	mi := &file_snapshot_proto_msgTypes[12]
+	mi := &file_snapshot_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -819,7 +877,7 @@ func (x *Policy) String() string {
 func (*Policy) ProtoMessage() {}
 
 func (x *Policy) ProtoReflect() protoreflect.Message {
-	mi := &file_snapshot_proto_msgTypes[12]
+	mi := &file_snapshot_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -832,7 +890,7 @@ func (x *Policy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Policy.ProtoReflect.Descriptor instead.
 func (*Policy) Descriptor() ([]byte, []int) {
-	return file_snapshot_proto_rawDescGZIP(), []int{12}
+	return file_snapshot_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Policy) GetJson() []byte {
@@ -852,7 +910,7 @@ type Auth struct {
 
 func (x *Auth) Reset() {
 	*x = Auth{}
-	mi := &file_snapshot_proto_msgTypes[13]
+	mi := &file_snapshot_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -864,7 +922,7 @@ func (x *Auth) String() string {
 func (*Auth) ProtoMessage() {}
 
 func (x *Auth) ProtoReflect() protoreflect.Message {
-	mi := &file_snapshot_proto_msgTypes[13]
+	mi := &file_snapshot_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -877,7 +935,7 @@ func (x *Auth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Auth.ProtoReflect.Descriptor instead.
 func (*Auth) Descriptor() ([]byte, []int) {
-	return file_snapshot_proto_rawDescGZIP(), []int{13}
+	return file_snapshot_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Auth) GetJson() []byte {
@@ -903,7 +961,7 @@ type Provider struct {
 
 func (x *Provider) Reset() {
 	*x = Provider{}
-	mi := &file_snapshot_proto_msgTypes[14]
+	mi := &file_snapshot_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -915,7 +973,7 @@ func (x *Provider) String() string {
 func (*Provider) ProtoMessage() {}
 
 func (x *Provider) ProtoReflect() protoreflect.Message {
-	mi := &file_snapshot_proto_msgTypes[14]
+	mi := &file_snapshot_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -928,7 +986,7 @@ func (x *Provider) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Provider.ProtoReflect.Descriptor instead.
 func (*Provider) Descriptor() ([]byte, []int) {
-	return file_snapshot_proto_rawDescGZIP(), []int{14}
+	return file_snapshot_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Provider) GetJson() []byte {
@@ -948,7 +1006,7 @@ type CatalogModel struct {
 
 func (x *CatalogModel) Reset() {
 	*x = CatalogModel{}
-	mi := &file_snapshot_proto_msgTypes[15]
+	mi := &file_snapshot_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -960,7 +1018,7 @@ func (x *CatalogModel) String() string {
 func (*CatalogModel) ProtoMessage() {}
 
 func (x *CatalogModel) ProtoReflect() protoreflect.Message {
-	mi := &file_snapshot_proto_msgTypes[15]
+	mi := &file_snapshot_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -973,7 +1031,7 @@ func (x *CatalogModel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CatalogModel.ProtoReflect.Descriptor instead.
 func (*CatalogModel) Descriptor() ([]byte, []int) {
-	return file_snapshot_proto_rawDescGZIP(), []int{15}
+	return file_snapshot_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CatalogModel) GetJson() []byte {
@@ -995,7 +1053,7 @@ var File_snapshot_proto protoreflect.FileDescriptor
 const file_snapshot_proto_rawDesc = "" +
 	"\n" +
 	"\x0esnapshot.proto\x12\n" +
-	"snapshotpb\"\xf7\a\n" +
+	"snapshotpb\"\xb5\b\n" +
 	"\bSnapshot\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12/\n" +
 	"\bgateways\x18\x02 \x03(\v2\x13.snapshotpb.GatewayR\bgateways\x122\n" +
@@ -1017,7 +1075,8 @@ const file_snapshot_proto_rawDesc = "" +
 	"\x11key_group_budgets\x18\x10 \x03(\v2\x1a.snapshotpb.KeyGroupBudgetR\x0fkeyGroupBudgets\x12+\n" +
 	"\x11usage_enforcement\x18\x11 \x01(\bR\x10usageEnforcement\x12@\n" +
 	"\x0estore_everyone\x18\x12 \x03(\v2\x19.snapshotpb.StoreEveryoneR\rstoreEveryone\x12J\n" +
-	"\x12store_agent_access\x18\x13 \x03(\v2\x1c.snapshotpb.StoreAgentAccessR\x10storeAgentAccessJ\x04\b\a\x10\bJ\x04\b\v\x10\fR\x05roles\"$\n" +
+	"\x12store_agent_access\x18\x13 \x03(\v2\x1c.snapshotpb.StoreAgentAccessR\x10storeAgentAccess\x12<\n" +
+	"\roauth_clients\x18\x14 \x03(\v2\x17.snapshotpb.OAuthClientR\foauthClientsJ\x04\b\a\x10\bJ\x04\b\v\x10\fR\x05roles\"$\n" +
 	"\x0eKeyGroupBudget\x12\x12\n" +
 	"\x04json\x18\x01 \x01(\fR\x04json\"}\n" +
 	"\x11SessionRevocation\x12\x1d\n" +
@@ -1051,6 +1110,8 @@ const file_snapshot_proto_rawDesc = "" +
 	"\rStoreEveryone\x12\x12\n" +
 	"\x04json\x18\x01 \x01(\fR\x04json\"&\n" +
 	"\x10StoreAgentAccess\x12\x12\n" +
+	"\x04json\x18\x01 \x01(\fR\x04json\"!\n" +
+	"\vOAuthClient\x12\x12\n" +
 	"\x04json\x18\x01 \x01(\fR\x04json\"\x1c\n" +
 	"\x06Policy\x12\x12\n" +
 	"\x04json\x18\x01 \x01(\fR\x04json\"5\n" +
@@ -1075,7 +1136,7 @@ func file_snapshot_proto_rawDescGZIP() []byte {
 	return file_snapshot_proto_rawDescData
 }
 
-var file_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_snapshot_proto_goTypes = []any{
 	(*Snapshot)(nil),          // 0: snapshotpb.Snapshot
 	(*KeyGroupBudget)(nil),    // 1: snapshotpb.KeyGroupBudget
@@ -1089,19 +1150,20 @@ var file_snapshot_proto_goTypes = []any{
 	(*StorePolicy)(nil),       // 9: snapshotpb.StorePolicy
 	(*StoreEveryone)(nil),     // 10: snapshotpb.StoreEveryone
 	(*StoreAgentAccess)(nil),  // 11: snapshotpb.StoreAgentAccess
-	(*Policy)(nil),            // 12: snapshotpb.Policy
-	(*Auth)(nil),              // 13: snapshotpb.Auth
-	(*Provider)(nil),          // 14: snapshotpb.Provider
-	(*CatalogModel)(nil),      // 15: snapshotpb.CatalogModel
+	(*OAuthClient)(nil),       // 12: snapshotpb.OAuthClient
+	(*Policy)(nil),            // 13: snapshotpb.Policy
+	(*Auth)(nil),              // 14: snapshotpb.Auth
+	(*Provider)(nil),          // 15: snapshotpb.Provider
+	(*CatalogModel)(nil),      // 16: snapshotpb.CatalogModel
 }
 var file_snapshot_proto_depIdxs = []int32{
 	5,  // 0: snapshotpb.Snapshot.gateways:type_name -> snapshotpb.Gateway
 	6,  // 1: snapshotpb.Snapshot.consumers:type_name -> snapshotpb.Consumer
 	7,  // 2: snapshotpb.Snapshot.registries:type_name -> snapshotpb.Registry
-	12, // 3: snapshotpb.Snapshot.policies:type_name -> snapshotpb.Policy
-	13, // 4: snapshotpb.Snapshot.auths:type_name -> snapshotpb.Auth
-	14, // 5: snapshotpb.Snapshot.providers:type_name -> snapshotpb.Provider
-	15, // 6: snapshotpb.Snapshot.catalog_models:type_name -> snapshotpb.CatalogModel
+	13, // 3: snapshotpb.Snapshot.policies:type_name -> snapshotpb.Policy
+	14, // 4: snapshotpb.Snapshot.auths:type_name -> snapshotpb.Auth
+	15, // 5: snapshotpb.Snapshot.providers:type_name -> snapshotpb.Provider
+	16, // 6: snapshotpb.Snapshot.catalog_models:type_name -> snapshotpb.CatalogModel
 	4,  // 7: snapshotpb.Snapshot.playground_token_keys:type_name -> snapshotpb.VerificationKey
 	8,  // 8: snapshotpb.Snapshot.store_grants:type_name -> snapshotpb.StoreGrant
 	9,  // 9: snapshotpb.Snapshot.store_policies:type_name -> snapshotpb.StorePolicy
@@ -1110,11 +1172,12 @@ var file_snapshot_proto_depIdxs = []int32{
 	1,  // 12: snapshotpb.Snapshot.key_group_budgets:type_name -> snapshotpb.KeyGroupBudget
 	10, // 13: snapshotpb.Snapshot.store_everyone:type_name -> snapshotpb.StoreEveryone
 	11, // 14: snapshotpb.Snapshot.store_agent_access:type_name -> snapshotpb.StoreAgentAccess
-	15, // [15:15] is the sub-list for method output_type
-	15, // [15:15] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	12, // 15: snapshotpb.Snapshot.oauth_clients:type_name -> snapshotpb.OAuthClient
+	16, // [16:16] is the sub-list for method output_type
+	16, // [16:16] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_snapshot_proto_init() }
@@ -1128,7 +1191,7 @@ func file_snapshot_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_snapshot_proto_rawDesc), len(file_snapshot_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   16,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

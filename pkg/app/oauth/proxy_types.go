@@ -241,6 +241,10 @@ type TokenRequest struct {
 	CodeVerifier string
 	RefreshToken string
 	Resource     string
+	// ClientSecret is a confidential client's secret, from the Authorization
+	// header (client_secret_basic) or the form (client_secret_post). It is
+	// checked only for a confidential client id and never logged.
+	ClientSecret string
 }
 
 type ConsentChainer interface {

@@ -28,6 +28,7 @@ import (
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	keygroupdomain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	ratelimitdomain "github.com/NeuralTrust/TrustGate/pkg/domain/ratelimit"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -170,6 +171,11 @@ func toProto(data readmodel.Data) (*snapshotpb.Snapshot, error) {
 	}); err != nil {
 		return nil, err
 	}
+	if msg.OauthClients, err = encodeJSON(data.OAuthClients, "oauth client", func(_ int, blob []byte) *snapshotpb.OAuthClient {
+		return &snapshotpb.OAuthClient{Json: blob}
+	}); err != nil {
+		return nil, err
+	}
 
 	msg.SessionRevocations = make([]*snapshotpb.SessionRevocation, 0, len(data.SessionRevocations))
 	for i := range data.SessionRevocations {
@@ -281,6 +287,9 @@ func fromProto(msg *snapshotpb.Snapshot) (readmodel.Data, error) {
 	}
 
 	if data.KeyGroupBudgets, err = decodeJSON[*snapshotpb.KeyGroupBudget, keygroupdomain.Budget](msg.GetKeyGroupBudgets(), "key group budget", func(m *snapshotpb.KeyGroupBudget) []byte { return m.GetJson() }, nil); err != nil {
+		return readmodel.Data{}, err
+	}
+	if data.OAuthClients, err = decodeJSON[*snapshotpb.OAuthClient, oauthclientdomain.Client](msg.GetOauthClients(), "oauth client", func(m *snapshotpb.OAuthClient) []byte { return m.GetJson() }, nil); err != nil {
 		return readmodel.Data{}, err
 	}
 
