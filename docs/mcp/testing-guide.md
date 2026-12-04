@@ -96,6 +96,10 @@ Before enforcing the regional quota, verify that Redis retains the accounting in
 
 A successful registration or renewal in observation mode initializes the index. At capacity, new registrations receive HTTP 429. If the index is missing during enforcement, new registrations receive HTTP 503 and existing clients can still be read. Monitor `trustgate.oauth.registration.renewal_failures` for incomplete TTL renewals. Set enforcement back to `false` if legitimate admissions are interrupted. After a restore or loss of accounting data, reinitialize the index in observation mode and repeat the observation window.
 
+The gateway records withdrawal intent before deleting a registration. If Redis cannot record the
+intent, the DELETE returns HTTP 503 and the same registration access token can retry. If Redis
+deletes the client and quota cleanup fails, a later admission can finish releasing the reservation.
+
 Mint an Admin token the same way as the README “Admin token” section
 (`SERVER_SECRET_KEY` → HS256 JWT).
 

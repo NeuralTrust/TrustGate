@@ -322,7 +322,7 @@ func selfScope(c *fiber.Ctx) (ids.GatewayID, string, error) {
 	identity := middleware.AdminIdentityFromContext(c)
 	owner := callerSubject(c)
 	if identity.Kind != middleware.AdminIdentityHuman || identity.TenantID == "" || owner == "" {
-		return gatewayID, "", fmt.Errorf("a personal key belongs to a signed-in user: %w", commonerrors.ErrForbidden)
+		return gatewayID, "", fmt.Errorf("only a signed-in user can act on their own keys and values: %w", commonerrors.ErrForbidden)
 	}
 	return gatewayID, owner, nil
 }

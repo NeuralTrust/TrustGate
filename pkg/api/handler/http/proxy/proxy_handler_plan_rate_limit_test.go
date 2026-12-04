@@ -16,6 +16,7 @@ package proxy_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -151,7 +152,9 @@ func postChat(t *testing.T, app *fiber.App) *http.Response {
 func TestHandle_PlanBurstRateLimitUsesDialectEnvelope(t *testing.T) {
 	const retryAfter = "42"
 	message := "TrustGate blocked this request: gateway burst rate limit exceeded. Retry in 42s."
-	want := `{"error":{"message":"` + message + `","type":"rate_limit_error","code":"rate_limit_exceeded"}}`
+	// error.code is the OpenAI code SDKs retry on; the stable code sits at
+	// the top level beside it.
+	want := `{"error":{"message":"` + message + `","type":"rate_limit_error","code":"rate_limit_exceeded"},"code":"trustgate_plan_rate_limited"}`
 	flat := []byte(`{"error":"rate limit exceeded","message":"Request blocked: rate limit exceeded.","reason":"burst","limit":100,"retry_after_seconds":42}`)
 	headers := map[string][]string{
 		"Retry-After":           {retryAfter},
@@ -192,6 +195,7 @@ func TestHandle_PlanBurstRateLimitUsesDialectEnvelope(t *testing.T) {
 		assert.Equal(t, "burst", resp.Header.Get("X-RateLimit-Reason"))
 		assert.JSONEq(t, want, string(raw))
 		assert.NotContains(t, string(raw), `"reason"`)
+		assert.Equal(t, "trustgate_plan_rate_limited", resp.Header.Get("X-NeuralTrust-Error-Code"))
 	})
 
 	t.Run("TrustGuard plan is named as TrustGuard's", func(t *testing.T) {
@@ -227,7 +231,8 @@ func TestHandle_PlanBurstRateLimitUsesDialectEnvelope(t *testing.T) {
 		assert.Equal(t, retryAfter, resp.Header.Get("Retry-After"))
 		assert.Equal(t, "100", resp.Header.Get("X-RateLimit-Limit"))
 		guardMessage := "TrustGate blocked this request: TrustGuard plan burst rate limit exceeded. Retry in 42s."
-		assert.JSONEq(t, `{"error":{"message":"`+guardMessage+`","type":"rate_limit_error","code":"rate_limit_exceeded"}}`, string(raw))
+		assert.JSONEq(t, `{"error":{"message":"`+guardMessage+`","type":"rate_limit_error","code":"rate_limit_exceeded"},"code":"trustgate_guard_rate_limited"}`, string(raw))
+		assert.Equal(t, "trustgate_guard_rate_limited", resp.Header.Get("X-NeuralTrust-Error-Code"))
 	})
 
 	t.Run("precheck limiter reaches the handler", func(t *testing.T) {
@@ -254,6 +259,7 @@ func TestHandle_PlanBurstRateLimitUsesDialectEnvelope(t *testing.T) {
 		assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
 		assert.JSONEq(t, want, string(raw))
 		assert.NotContains(t, string(raw), `"reason"`)
+		assert.Equal(t, "trustgate_plan_rate_limited", resp.Header.Get("X-NeuralTrust-Error-Code"))
 	})
 
 	t.Run("policy dimension limit stays flat", func(t *testing.T) {
@@ -283,6 +289,14 @@ func TestHandle_PlanBurstRateLimitUsesDialectEnvelope(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "body: %s", raw)
 		assert.Equal(t, "30", resp.Header.Get("Retry-After"))
-		assert.JSONEq(t, string(body), string(raw))
+		// The flat body keeps every field and carries the stable code at the top level.
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(raw, &got))
+		assert.Equal(t, "trustgate_rate_limited", got["code"])
+		delete(got, "code")
+		gotRaw, err := json.Marshal(got)
+		require.NoError(t, err)
+		assert.JSONEq(t, string(body), string(gotRaw))
+		assert.Equal(t, "trustgate_rate_limited", resp.Header.Get("X-NeuralTrust-Error-Code"))
 	})
 }

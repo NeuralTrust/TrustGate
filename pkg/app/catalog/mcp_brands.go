@@ -61,6 +61,7 @@ var vendorBrandIcons = map[string]string{ // #nosec G101 -- static brand icon as
 	"calcom":                        "mcp/caldotcom.svg",
 	"calendly":                      "mcp/calendly.svg",
 	"canva":                         "mcp/canva.ico",
+	"casthighlight":                 "mcp/casthighlight.png",
 	"chargebee":                     "mcp/chargebee.png",
 	"checkr":                        "mcp/checkr.png",
 	"clickhouse":                    "mcp/clickhouse.svg",

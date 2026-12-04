@@ -17,6 +17,7 @@ package middleware
 import (
 	"log/slog"
 
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -41,9 +42,13 @@ func (m *PanicRecoverMiddleware) Middleware() fiber.Handler {
 				slog.String("method", c.Method()),
 				slog.String("request_id", c.Get(fiber.HeaderXRequestID)),
 			)
-			_ = c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-				"error": "Internal server error",
-			})
+			body := fiber.Map{"error": "Internal server error"}
+			// An LLM proxy route answers every error of its own with a code.
+			if _, proxy := proxyRouteFor(c); proxy {
+				body["code"] = errcode.InternalError
+				c.Set(errcode.Header, string(errcode.InternalError))
+			}
+			_ = c.Status(fiber.StatusInternalServerError).JSON(body)
 		}()
 		return c.Next()
 	}

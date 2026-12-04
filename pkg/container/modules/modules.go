@@ -49,6 +49,7 @@ func fullModules() []container.Option {
 		container.WithModule(UsageRecords),
 		container.WithModule(Auth),
 		container.WithModule(KeyGroups),
+		container.WithModule(OAuthClients),
 		container.WithModule(Policy),
 		container.WithModule(Plugins),
 		container.WithModule(LoadBalancer),

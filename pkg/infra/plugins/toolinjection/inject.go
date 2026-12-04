@@ -20,6 +20,7 @@ import (
 	"net/http"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 )
 
@@ -157,5 +158,6 @@ func rejectError(name string) error {
 		Type:       "tool_name_reserved",
 		Message:    fmt.Sprintf("tool name %q is reserved by the gateway", name),
 		Body:       body,
+		ErrorCode:  errcode.ToolNameReserved,
 	}
 }

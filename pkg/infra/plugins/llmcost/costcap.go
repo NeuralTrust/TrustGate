@@ -22,6 +22,7 @@ import (
 
 	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 )
 
 // CostCapErrorType is the error type emitted when a model exceeds its cost cap.
@@ -206,6 +207,7 @@ func CostCapError(dec Decision) *appplugins.PluginError {
 		StatusCode: http.StatusForbidden,
 		Message:    fmt.Sprintf("model %q exceeds cost cap", dec.Model),
 		Body:       body,
+		ErrorCode:  errcode.CostCapExceeded,
 	}
 }
 

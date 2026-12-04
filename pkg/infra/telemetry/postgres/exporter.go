@@ -104,9 +104,7 @@ func (e *Exporter) startBackground(retention time.Duration) {
 	e.background.Add(1)
 	go func() {
 		defer e.background.Done()
-		if err := buildIndexes(ctx, e.pool, e.logger); err != nil && ctx.Err() == nil {
-			e.logger.Warn("postgres: concurrent indexes not built; retried on next start", slog.String("error", err.Error()))
-		}
+		buildIndexesUntilReady(ctx, e.pool, e.logger, initialIndexRetry)
 	}()
 	if retention <= 0 {
 		return

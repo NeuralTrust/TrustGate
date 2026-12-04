@@ -34,6 +34,7 @@ import (
 	appsession "github.com/NeuralTrust/TrustGate/pkg/app/session"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -101,6 +102,11 @@ type ForwardResult struct {
 	// separator, and StreamView turns one into the lines metrics capture.
 	RawFrames  bool
 	StreamView func(frame []byte) [][]byte
+	// ErrorCode marks an error the gateway answered itself, a plugin block, a
+	// limit or a refused short circuit, with the code the handler writes into
+	// the body and the errcode.Header header. It is empty on everything the
+	// provider answered, so a relayed provider error never carries a code.
+	ErrorCode errcode.Code
 }
 
 type forwardRequestDTO struct {
@@ -975,6 +981,7 @@ func (f *forwarder) shortCircuitStream(
 		StatusCode: outcome.StatusCode,
 		Headers:    headers,
 		Body:       outcome.Body,
+		ErrorCode:  responseErrorCode(outcome, providerResp),
 	}
 }
 
@@ -1130,10 +1137,17 @@ func (f *forwarder) finalizeBodyGated(
 	pluginResp := dto.response
 	pluginResp.Headers = cloneHeaders(dto.baseHeaders)
 	mergeBufferedResponse(pluginResp, providerResp)
-	if _, pe := f.runPreResponseGated(ctx, dto.policies, dto.plan, dto.request, pluginResp); pe != nil {
+	outcome, pe := f.runPreResponseGated(ctx, dto.policies, dto.plan, dto.request, pluginResp)
+	if pe != nil {
 		return applyPlanRateLimitDialect(dto.request, pluginErrorResult(pe)), pe
 	}
 	native := dto.request.IsBedrockNative()
+	// A native Bedrock answer is relayed as AWS sent it: a plugin that changed
+	// it is refused below with an error of its own.
+	var errorCode errcode.Code
+	if !native {
+		errorCode = responseErrorCode(outcome, providerResp)
+	}
 	if native && nativeResponseChanged(providerResp, pluginResp) {
 		errorResponse := providerResp.StatusCode >= http.StatusMultipleChoices &&
 			len(dto.request.NativeMask.Sources(policydomain.StagePreResponse)) > 0
@@ -1161,7 +1175,22 @@ func (f *forwarder) finalizeBodyGated(
 		Headers:    pluginResp.Headers,
 		Body:       pluginResp.Body,
 		Upstream:   native,
+		ErrorCode:  errorCode,
 	}), nil
+}
+
+// responseErrorCode is the code of a response leg the gateway answered: a
+// pre_response plugin that stopped it with an error status of its own, or an
+// error the gateway built in the provider's place. A rewrite that keeps the
+// provider's status and names no code is still the provider's answer.
+func responseErrorCode(outcome *appplugins.StageOutcome, providerResp *ProviderResponse) errcode.Code {
+	if outcome != nil && outcome.ShortCircuit {
+		if outcome.ErrorCode == "" && outcome.StatusCode == providerResp.StatusCode {
+			return providerResp.ErrorCode
+		}
+		return outcome.ShortCircuitErrorCode()
+	}
+	return providerResp.ErrorCode
 }
 
 // refreshRejectedSecret reports whether a call that the upstream answered

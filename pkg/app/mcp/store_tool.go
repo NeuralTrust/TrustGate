@@ -858,7 +858,9 @@ func (t *storeTool) search(
 			return nil, err
 		}
 	case gatewaydomain.StoreModeOpen:
-		access = t.openModeAccess(ctx, rc)
+		if category == "" {
+			access = t.openModeAccess(ctx, rc)
+		}
 	}
 	principal := identity.PrincipalFromContext(ctx)
 	// Availability is decided for the principal's Store identity; what is
@@ -904,36 +906,38 @@ func (t *storeTool) search(
 		installed = t.installedCodes(ctx, rc, subject)
 	}
 
-	custom := t.customServers(ctx, rc, access, mode, groups, grantee)
 	matched := make([]storeSearchResult, 0, limit)
 	total := 0
-	for _, servers := range [][]catalogdomain.MCPServer{custom, t.catalog.ListMCPServers()} {
-		for i := range servers {
-			entry := servers[i]
-			if category != "" && strings.ToLower(strings.TrimSpace(entry.Category)) != category {
-				continue
-			}
-			if !matchesQuery(entry, query) {
-				continue
-			}
-			// The whole catalog is browsable in All and Selected; the state tells the
-			// caller whether install is instant for them or files a request.
-			// A code this principal already installed is reported as installed,
-			// ahead of whether they could install it again. Under Selected that
-			// label also requires the grant the scoper uses, so a removed grant
-			// reads as a request rather than as installed.
-			state := storeAvailability(access, entry.Code, mode, groups, grantee)
-			if mode == gatewaydomain.StoreModeCurated {
-				if installedShelfAllowed(access, entry.Code, shelves[entry.Code], groups, grantee) {
-					state = storeStateInstalled
-				}
-			} else if _, ok := installed[entry.Code]; ok {
+	appendMatch := func(entry catalogdomain.MCPServer) {
+		if len(matched) >= limit {
+			return
+		}
+		state := storeAvailability(access, entry.Code, mode, groups, grantee)
+		if mode == gatewaydomain.StoreModeCurated {
+			if installedShelfAllowed(access, entry.Code, shelves[entry.Code], groups, grantee) {
 				state = storeStateInstalled
 			}
+		} else if _, ok := installed[entry.Code]; ok {
+			state = storeStateInstalled
+		}
+		matched = append(matched, toSearchResult(entry, state))
+	}
+	if category == "" {
+		custom, count := t.customServers(ctx, rc, access, mode, groups, grantee, func(entry catalogdomain.MCPServer) bool {
+			return matchesQuery(entry, query)
+		}, limit)
+		total += count
+		for _, entry := range custom {
+			appendMatch(entry)
+		}
+	}
+	for _, entry := range t.catalog.ListMCPServers() {
+		if category != "" && strings.ToLower(strings.TrimSpace(entry.Category)) != category {
+			continue
+		}
+		if matchesQuery(entry, query) {
 			total++
-			if len(matched) < limit {
-				matched = append(matched, toSearchResult(entry, state))
-			}
+			appendMatch(entry)
 		}
 	}
 
@@ -996,7 +1000,7 @@ func (t *storeTool) StoreOffer(ctx context.Context, rc *appconsumer.RoutableCons
 	}
 	principal := identity.PrincipalFromContext(ctx)
 	groups, subject := principal.StoreGroups(), principal.StoreSubject()
-	custom := t.customServers(ctx, rc, access, mode, groups, subject)
+	custom, _ := t.customServers(ctx, rc, access, mode, groups, subject, nil, 0)
 	catalog := t.catalog.ListMCPServers()
 	offered := make([]catalogdomain.MCPServer, 0, len(custom))
 	for _, servers := range [][]catalogdomain.MCPServer{custom, catalog} {
@@ -1041,9 +1045,11 @@ func (t *storeTool) customServers(
 	mode string,
 	groups []string,
 	grantee string,
-) []catalogdomain.MCPServer {
+	matches func(catalogdomain.MCPServer) bool,
+	limit int,
+) ([]catalogdomain.MCPServer, int) {
 	if !t.listsCustomServers(rc) || access == nil {
-		return nil
+		return nil, 0
 	}
 	var covered []string
 	for _, code := range access.grants.GrantedCodes() {
@@ -1055,14 +1061,14 @@ func (t *storeTool) customServers(
 		}
 	}
 	if len(covered) == 0 {
-		return nil
+		return nil, 0
 	}
-	custom, err := appstore.CustomEntries(ctx, t.registries, rc.Consumer.GatewayID, covered)
+	custom, count, err := appstore.CustomEntriesMatching(ctx, t.registries, rc.Consumer.GatewayID, covered, matches, limit)
 	if err != nil {
 		t.warn(ctx, "store: custom servers left out: registries unavailable", rc.Consumer.GatewayID, err)
-		return nil
+		return nil, 0
 	}
-	return custom
+	return custom, count
 }
 
 func (t *storeTool) warn(ctx context.Context, msg string, gatewayID ids.GatewayID, err error) {

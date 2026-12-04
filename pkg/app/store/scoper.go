@@ -17,6 +17,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"strings"
@@ -47,6 +48,11 @@ type InstallLister interface {
 //go:generate mockery --name=Scoper --dir=. --output=./mocks --filename=store_scoper_mock.go --case=underscore --with-expecter
 type Scoper interface {
 	Scope(ctx context.Context, rc *appconsumer.RoutableConsumer) (*appconsumer.RoutableConsumer, error)
+}
+
+// ToolScoper narrows an Open Store surface when the tool name only matches catalog registries.
+type ToolScoper interface {
+	ScopeForTool(ctx context.Context, rc *appconsumer.RoutableConsumer, matches func(*registrydomain.Registry) bool) (*appconsumer.RoutableConsumer, error)
 }
 
 type scoper struct {
@@ -162,6 +168,14 @@ func (s *scoper) Scope(
 	ctx context.Context,
 	rc *appconsumer.RoutableConsumer,
 ) (*appconsumer.RoutableConsumer, error) {
+	return s.ScopeForTool(ctx, rc, nil)
+}
+
+func (s *scoper) ScopeForTool(
+	ctx context.Context,
+	rc *appconsumer.RoutableConsumer,
+	matches func(*registrydomain.Registry) bool,
+) (*appconsumer.RoutableConsumer, error) {
 	if rc == nil || rc.Consumer == nil {
 		return rc, nil
 	}
@@ -203,7 +217,7 @@ func (s *scoper) Scope(
 		return active[i].ID.String() < active[j].ID.String()
 	})
 
-	regs, err := s.installedRegistries(ctx, rc.Consumer.GatewayID, principal, active)
+	regs, err := s.installedRegistries(ctx, rc.Consumer.GatewayID, principal, active, matches)
 	if err != nil {
 		return nil, err
 	}
@@ -243,6 +257,7 @@ func (s *scoper) installedRegistries(
 	gatewayID ids.GatewayID,
 	principal *identity.Principal,
 	active []*installationdomain.Installation,
+	matches func(*registrydomain.Registry) bool,
 ) ([]*registrydomain.Registry, error) {
 	items, err := listRegistriesForInstalls(ctx, s.registries, gatewayID, active)
 	if err != nil {
@@ -282,18 +297,24 @@ func (s *scoper) installedRegistries(
 	if mode == gatewaydomain.StoreModeNone {
 		return []*registrydomain.Registry{}, nil
 	}
-	// Under All every catalog install stands; otherwise, and always for a
-	// custom server, an install only stays exposed while a grant still names
-	// the principal for its code or instance.
-	var grants *storeaccessdomain.Set
-	if slices.ContainsFunc(active, func(in *installationdomain.Installation) bool {
-		return in != nil && !OpenAdmits(mode, in.CatalogCode)
-	}) {
-		if grants, err = loadGrantSet(ctx, s.grants, gatewayID); err != nil {
-			return nil, fmt.Errorf("store scoper: %w", err)
+	exposed, countByCode := distinctInstalls(active, byID, byCode)
+	if mode == gatewaydomain.StoreModeOpen && matches != nil {
+		if owners := openCatalogOwners(exposed, countByCode, matches); len(owners) > 0 {
+			return owners, nil
 		}
 	}
-	exposed, countByCode := distinctInstalls(active, byID, byCode)
+	var grants *storeaccessdomain.Set
+	if slices.ContainsFunc(exposed, func(e installedInstance) bool {
+		return e.shelf.Enabled && !OpenAdmits(mode, e.install.CatalogCode)
+	}) {
+		if grants, err = LoadGrantSet(ctx, s.grants, gatewayID); err != nil {
+			if mode != gatewaydomain.StoreModeOpen {
+				return nil, fmt.Errorf("store scoper: %w", err)
+			}
+			slog.WarnContext(ctx, "store scoper: custom servers left out: grants unavailable",
+				slog.String("gateway_id", gatewayID.String()), slog.Any("error", err))
+		}
+	}
 	out := make([]*registrydomain.Registry, 0, len(exposed))
 	for _, e := range exposed {
 		in, shelf := e.install, e.shelf
@@ -302,18 +323,10 @@ func (s *scoper) installedRegistries(
 		if !shelf.Enabled {
 			continue
 		}
-		if !OpenAdmits(mode, in.CatalogCode) && !grants.InstanceAllows(in.CatalogCode, shelf.ID, groups, subject) {
+		if !OpenAdmits(mode, in.CatalogCode) && (grants == nil || !grants.InstanceAllows(in.CatalogCode, shelf.ID, groups, subject)) {
 			continue
 		}
-		if countByCode[in.CatalogCode] <= 1 {
-			if len(in.Config) == 0 {
-				out = append(out, shelf)
-				continue
-			}
-			out = append(out, configuredRegistry(shelf, in))
-			continue
-		}
-		out = append(out, instanceRegistry(shelf, in))
+		out = append(out, e.registry(countByCode[in.CatalogCode]))
 	}
 	return out, nil
 }
@@ -321,6 +334,35 @@ func (s *scoper) installedRegistries(
 type installedInstance struct {
 	install *installationdomain.Installation
 	shelf   *registrydomain.Registry
+}
+
+func (e installedInstance) registry(count int) *registrydomain.Registry {
+	if count > 1 {
+		return instanceRegistry(e.shelf, e.install)
+	}
+	if len(e.install.Config) != 0 {
+		return configuredRegistry(e.shelf, e.install)
+	}
+	return e.shelf
+}
+
+func openCatalogOwners(instances []installedInstance, countByCode map[string]int, matches func(*registrydomain.Registry) bool) []*registrydomain.Registry {
+	var owners []*registrydomain.Registry
+	for _, instance := range instances {
+		if !instance.shelf.Enabled {
+			continue
+		}
+		code := instance.install.CatalogCode
+		registry := instance.registry(countByCode[code])
+		if !matches(registry) {
+			continue
+		}
+		if !OpenAdmits(gatewaydomain.StoreModeOpen, code) {
+			return nil
+		}
+		owners = append(owners, registry)
+	}
+	return owners
 }
 
 // distinctInstalls pairs each install with the registry that serves it, drops
@@ -385,6 +427,55 @@ func resolveInstance(
 		return regs[0]
 	}
 	return nil
+}
+
+// shelfIndex indexes registries the way the scoper resolves installs: by id,
+// and by Store code with each code's instances in registry order.
+type shelfIndex struct {
+	byID   map[ids.RegistryID]*registrydomain.Registry
+	byCode map[string][]*registrydomain.Registry
+}
+
+func newShelfIndex(regs []*registrydomain.Registry) shelfIndex {
+	x := shelfIndex{
+		byID:   make(map[ids.RegistryID]*registrydomain.Registry, len(regs)),
+		byCode: make(map[string][]*registrydomain.Registry),
+	}
+	for _, reg := range regs {
+		if reg == nil || reg.MCPTarget == nil {
+			continue
+		}
+		x.byID[reg.ID] = reg
+		code := registrydomain.StoreCode(reg)
+		x.byCode[code] = append(x.byCode[code], reg)
+	}
+	for _, list := range x.byCode {
+		sortRegistries(list)
+	}
+	return x
+}
+
+// userHeaderRegistry is the registry serving a live install whose per-user
+// header values the person can enter: the one resolveInstance picks, as the
+// runtime does, provided it is an enabled MCP server declaring per-user
+// headers. Nil for a revoked install or any other registry.
+func (x shelfIndex) userHeaderRegistry(in *installationdomain.Installation) *registrydomain.Registry {
+	if in == nil {
+		return nil
+	}
+	return userHeaderServing(in, resolveInstance(in, x.byID, x.byCode))
+}
+
+// userHeaderServing narrows the registry resolveInstance picked for in to one
+// whose per-user header values the person can enter.
+func userHeaderServing(in *installationdomain.Installation, reg *registrydomain.Registry) *registrydomain.Registry {
+	if in == nil || in.Status == installationdomain.StatusRevoked {
+		return nil
+	}
+	if reg == nil || !reg.Enabled || !reg.IsMCP() || !reg.MCPTarget.HasUserHeaders() {
+		return nil
+	}
+	return reg
 }
 
 // fillPendingShelves adds a catalog-shaped registry for an active install whose

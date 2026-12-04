@@ -21,6 +21,7 @@ import (
 	"net/http"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
@@ -168,6 +169,7 @@ func newRejectResult(model string, allowed []string) (*appplugins.Result, error)
 		return nil, &appplugins.PluginError{
 			StatusCode: http.StatusForbidden,
 			Message:    "model not allowed",
+			ErrorCode:  errcode.ModelNotAllowed,
 		}
 	}
 	return &appplugins.Result{
@@ -175,6 +177,7 @@ func newRejectResult(model string, allowed []string) (*appplugins.Result, error)
 		StatusCode:   http.StatusForbidden,
 		Headers:      map[string][]string{"Content-Type": {"application/json"}},
 		Body:         body,
+		ErrorCode:    errcode.ModelNotAllowed,
 	}, nil
 }
 

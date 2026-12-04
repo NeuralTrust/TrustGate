@@ -26,6 +26,7 @@ import (
 	"time"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
@@ -247,6 +248,7 @@ func TestPlugin_Parallel_AcquireOverLimitAndRelease(t *testing.T) {
 			_, _, err = env.start(settings, globalScope(), tt.mode)
 			perr := requirePluginError(t, err)
 			assert.Equal(t, http.StatusTooManyRequests, perr.StatusCode)
+			assert.Equal(t, errcode.ConcurrencyLimited, perr.ErrorCode)
 			assert.Empty(t, perr.Headers["Retry-After"], "a slot has no known time of return")
 			assert.Empty(t, perr.Headers)
 			assert.Equal(t, 2, env.inFlight(parallelKeyOfGlobal), "a refused request holds no slot")

@@ -47,6 +47,15 @@ func TestClassifyUpstreamFailure_Phrases(t *testing.T) {
 			cause:  "credential_rejected_401",
 		},
 		{
+			name:   "400 with an invalid_token challenge is the refresh signal",
+			err:    &UpstreamFailure{Kind: UpstreamFailureCredential, Status: http.StatusBadRequest, InvalidToken: true},
+			kind:   UpstreamFailureCredential,
+			status: http.StatusBadRequest,
+			phrase: "the server rejected the credential (HTTP 400)",
+			unauth: true,
+			cause:  "credential_rejected_400",
+		},
+		{
 			name:   "403 is not the refresh signal",
 			err:    &UpstreamFailure{Kind: UpstreamFailureCredential, Status: http.StatusForbidden},
 			kind:   UpstreamFailureCredential,

@@ -19,13 +19,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	appregistry "github.com/NeuralTrust/TrustGate/pkg/app/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
-	vaultdomain "github.com/NeuralTrust/TrustGate/pkg/domain/vault"
 )
 
 var (
@@ -33,28 +31,14 @@ var (
 	// per-user headers by that instance id.
 	ErrUserHeaderServerNotFound = errors.New("oauth connect: no server with per-user headers by that id on this link")
 	// ErrUserHeaderInvalid wraps a value or field the form cannot accept. The
-	// text names the header, never the value.
-	ErrUserHeaderInvalid = errors.New("oauth connect: invalid per-user header value")
+	// text names the header, never the value. The same sentinel the Portal's
+	// routes answer, since both forms share one save path.
+	ErrUserHeaderInvalid = appregistry.ErrUserHeaderValueInvalid
 )
 
 // UserHeaderField is one per-user header as the connect page shows it to the
 // person whose value it is.
-type UserHeaderField struct {
-	Name        string
-	Description string
-	Required    bool
-	Secret      bool
-	// Set reports whether the person has a value stored.
-	Set bool
-	// Rejected reports whether the upstream refused the stored value, so it
-	// has to be entered again.
-	Rejected bool
-	// Value is the stored value of a non-secret header, shown so the person
-	// can check and edit it. Always empty for a secret header.
-	Value string
-	// UpdatedAt is when the value was last written; zero when unset.
-	UpdatedAt time.Time
-}
+type UserHeaderField = appregistry.UserHeaderField
 
 // UserHeaderServer is one registry instance whose upstream needs the
 // person's own header values.
@@ -68,12 +52,7 @@ type UserHeaderServer struct {
 // Missing reports whether a required header has no usable value, so a call
 // to this server is refused until the person enters it.
 func (s UserHeaderServer) Missing() bool {
-	for _, f := range s.Fields {
-		if f.Required && (!f.Set || f.Rejected) {
-			return true
-		}
-	}
-	return false
+	return len(appregistry.MissingUserHeaders(s.Fields)) > 0
 }
 
 // UserHeaderEnrollment writes and removes a person's per-user header values
@@ -109,26 +88,11 @@ func (s *connectService) userHeaderServers(
 		if !userHeaderRegistryAllowed(ticket, reg) {
 			continue
 		}
-		server := UserHeaderServer{Registry: reg.Name, Instance: reg.ID.String(), Code: reg.MCPTarget.Code}
-		for _, h := range reg.MCPTarget.UserHeaders {
-			field := UserHeaderField{Name: h.Name, Description: h.Description, Required: h.Required, Secret: h.Secret}
-			cred, err := s.vault.Find(ctx, gatewayID, ticket.PrincipalSub, registrydomain.UserHeaderVaultProvider(reg.ID, h.Name))
-			switch {
-			case err == nil && cred != nil && cred.AccessToken != "":
-				field.Set = true
-				field.Rejected = !cred.ExpiresAt.IsZero() && !cred.ExpiresAt.After(time.Now())
-				field.UpdatedAt = cred.UpdatedAt
-				if !h.Secret {
-					field.Value = cred.AccessToken
-				}
-			case errors.Is(err, vaultdomain.ErrUndecryptable):
-				field.Set = true
-				field.Rejected = true
-			case err != nil && !errors.Is(err, vaultdomain.ErrNotFound):
-				return nil, fmt.Errorf("oauth connect: read per-user header: %w", err)
-			}
-			server.Fields = append(server.Fields, field)
+		fields, err := appregistry.ReadUserHeaderFields(ctx, s.vault, gatewayID, ticket.PrincipalSub, reg)
+		if err != nil {
+			return nil, fmt.Errorf("oauth connect: %w", err)
 		}
+		server := UserHeaderServer{Registry: reg.Name, Instance: reg.ID.String(), Code: reg.MCPTarget.Code, Fields: fields}
 		out = append(out, server)
 	}
 	return out, nil
@@ -145,7 +109,7 @@ func userHeaderRegistryAllowed(ticket *ConnectTicket, reg *registrydomain.Regist
 		return pinned == reg.ID.String()
 	}
 	if code := strings.TrimSpace(ticket.Code); code != "" {
-		return code == strings.TrimSpace(reg.MCPTarget.Code)
+		return code == registrydomain.StoreCode(reg)
 	}
 	return strings.TrimSpace(ticket.Provider) == ""
 }
@@ -174,43 +138,7 @@ func (s *connectService) SaveUserHeaders(ctx context.Context, ticketID, instance
 	if err != nil {
 		return err
 	}
-	for name := range values {
-		if _, ok := reg.MCPTarget.UserHeader(name); !ok {
-			return fmt.Errorf("%w: %q is not a header of this server", ErrUserHeaderInvalid, name)
-		}
-	}
-	// Every value is checked before any is written, so a bad field never
-	// leaves the person half enrolled.
-	writes := make(map[string]string, len(values))
-	for _, h := range reg.MCPTarget.UserHeaders {
-		value, sent := lookupFold(values, h.Name)
-		value = strings.TrimSpace(value)
-		if !sent || value == "" {
-			if !h.Required {
-				continue
-			}
-			if _, err := s.vault.Find(ctx, gatewayID, ticket.PrincipalSub, registrydomain.UserHeaderVaultProvider(reg.ID, h.Name)); err == nil {
-				continue
-			}
-			return fmt.Errorf("%w: header %q needs a value", ErrUserHeaderInvalid, h.Name)
-		}
-		if err := registrydomain.ValidateUserHeaderValue(h, value); err != nil {
-			return fmt.Errorf("%w: %w", ErrUserHeaderInvalid, err)
-		}
-		writes[h.Name] = value
-	}
-	for name, value := range writes {
-		cred, err := vaultdomain.NewCredential(gatewayID, ticket.PrincipalSub,
-			registrydomain.UserHeaderVaultProvider(reg.ID, name), "", value, "", nil, time.Time{})
-		if err != nil {
-			return err
-		}
-		if err := appregistry.WriteUserHeaderCredential(ctx, s.vault, cred); err != nil {
-			return err
-		}
-		appregistry.AuditUserHeader(ctx, nil, appregistry.UserHeaderAuditSet, gatewayID, reg.ID, ticket.PrincipalSub, name, "self")
-	}
-	return nil
+	return appregistry.SaveUserHeaderValues(ctx, s.vault, nil, gatewayID, ticket.PrincipalSub, reg, values, "self")
 }
 
 func (s *connectService) RemoveUserHeaders(ctx context.Context, ticketID, instanceID string) error {
@@ -218,26 +146,5 @@ func (s *connectService) RemoveUserHeaders(ctx context.Context, ticketID, instan
 	if err != nil {
 		return err
 	}
-	for _, h := range reg.MCPTarget.UserHeaders {
-		err := s.vault.Delete(ctx, gatewayID, ticket.PrincipalSub, registrydomain.UserHeaderVaultProvider(reg.ID, h.Name))
-		if err != nil && !errors.Is(err, vaultdomain.ErrNotFound) {
-			return err
-		}
-		if err == nil {
-			appregistry.AuditUserHeader(ctx, nil, appregistry.UserHeaderAuditRemoved, gatewayID, reg.ID, ticket.PrincipalSub, h.Name, "self")
-		}
-	}
-	return nil
-}
-
-func lookupFold(values map[string]string, name string) (string, bool) {
-	if v, ok := values[name]; ok {
-		return v, true
-	}
-	for k, v := range values {
-		if strings.EqualFold(k, name) {
-			return v, true
-		}
-	}
-	return "", false
+	return appregistry.RemoveUserHeaderValues(ctx, s.vault, nil, gatewayID, ticket.PrincipalSub, reg, "", "self")
 }

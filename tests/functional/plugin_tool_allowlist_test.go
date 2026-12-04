@@ -92,8 +92,9 @@ func TestPluginE2E_ToolAllowlist_RejectOnEmptyAfterFilter(t *testing.T) {
 	status, header, raw := proxyRequest(t, http.MethodPost, apiKey, path, nil, body)
 	assert.Equal(t, http.StatusForbidden, status)
 	assert.Equal(t, "application/json", header.Get("Content-Type"))
+	assert.Equal(t, "trustgate_tool_not_allowed", header.Get("X-NeuralTrust-Error-Code"))
 	assert.JSONEq(t,
-		`{"error":{"type":"no_tools_allowed","requested":["delete_db","calculate"],"allowed_after_filter":[]}}`,
+		`{"error":{"type":"no_tools_allowed","requested":["delete_db","calculate"],"allowed_after_filter":[]},"code":"trustgate_tool_not_allowed"}`,
 		string(raw),
 	)
 	assert.Equal(t, hitsBefore, up.Hits(), "a rejected request must not reach the upstream")

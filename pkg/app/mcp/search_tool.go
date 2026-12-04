@@ -150,6 +150,7 @@ func (d *RPCDispatcher) search(ctx context.Context, req dispatchRequest, argumen
 		return d.delegateSearch(ctx, req, StoreModelsToolName, map[string]any{})
 	}
 
+	req.consumer = d.scopeStore(ctx, req.consumer)
 	inventory, err := d.inventoryImpl.surface.ToolInventory(ctx, req.consumer)
 	if err != nil {
 		return nil, err

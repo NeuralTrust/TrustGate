@@ -39,6 +39,9 @@ import (
 type ErrorBody struct {
 	Error   string `json:"error"`
 	Message string `json:"message,omitempty"`
+	// Code is the stable trustgate_* code of a proxy error (pkg/domain/errcode).
+	// The admin and control APIs leave it empty, so it is omitted there.
+	Code string `json:"code,omitempty"`
 }
 
 // BedrockErrorBody is the error body of a native Amazon Bedrock Runtime route.

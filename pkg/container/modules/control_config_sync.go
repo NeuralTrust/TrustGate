@@ -36,6 +36,7 @@ import (
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	installationdomain "github.com/NeuralTrust/TrustGate/pkg/domain/installation"
 	keygroupdomain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	ratelimitdomain "github.com/NeuralTrust/TrustGate/pkg/domain/ratelimit"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -81,6 +82,9 @@ type compilerReaders struct {
 	SessionRevocations sessionrevocation.Store
 	// KeyGroupBudgets puts the group budgets into each gateway's snapshot.
 	KeyGroupBudgets keygroupdomain.Repository
+	// OAuthClients puts the confidential OAuth clients into each gateway's
+	// snapshot.
+	OAuthClients oauthclientdomain.Repository
 }
 
 // ControlConfigSync registers the control-plane half of the gRPC-based config
@@ -104,6 +108,7 @@ func ControlConfigSync(c *container.Container) error {
 			appsnapshot.WithStoreEveryone(r.StoreEveryone),
 			appsnapshot.WithStoreAgentAccess(r.StoreAgents),
 			appsnapshot.WithKeyGroupBudgets(r.KeyGroupBudgets),
+			appsnapshot.WithOAuthClients(r.OAuthClients),
 			appsnapshot.WithPlaygroundTokenKeys(keys),
 			appsnapshot.WithTenantCaps(r.TenantCaps),
 			appsnapshot.WithSessionRevocations(r.SessionRevocations, cfg.Server.MCPDefaultIdP.SessionMaxAge),

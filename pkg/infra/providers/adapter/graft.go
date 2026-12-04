@@ -195,8 +195,9 @@ type grafter struct {
 }
 
 type topEdit struct {
-	value  []byte
-	remove bool
+	value         []byte
+	remove        bool
+	onlyIfMissing bool
 }
 
 func newGrafter(ad RequestAdapter, original []byte, baseline, mutated *CanonicalRequest, opts GraftOptions) *grafter {
@@ -324,9 +325,13 @@ func rawObjectEdits(b []byte, obj rawSpan, edits map[string]topEdit) ([]rawPatch
 	if err != nil {
 		return nil, false
 	}
-	byFold := make(map[string]string, len(edits))
+	return rawFieldEdits(b, obj, fields, edits, foldKey), true
+}
+
+func rawFieldEdits(b []byte, obj rawSpan, fields []rawField, edits map[string]topEdit, normalize func(string) string) []rawPatch {
+	keys := make(map[string]string, len(edits))
 	for key := range edits {
-		byFold[foldKey(key)] = key
+		keys[normalize(key)] = key
 	}
 	entries := make([]rawSpan, len(fields))
 	drop := make([]bool, len(fields))
@@ -334,7 +339,7 @@ func rawObjectEdits(b []byte, obj rawSpan, edits map[string]topEdit) ([]rawPatch
 	seen := map[string]bool{}
 	for i, f := range fields {
 		entries[i] = f.entry
-		key, ok := byFold[foldKey(f.key)]
+		key, ok := keys[normalize(f.key)]
 		if !ok {
 			continue
 		}
@@ -344,7 +349,9 @@ func rawObjectEdits(b []byte, obj rawSpan, edits map[string]topEdit) ([]rawPatch
 			continue
 		}
 		seen[key] = true
-		replace[i] = append(append([]byte(nil), b[f.entry.start:f.value.start]...), e.value...)
+		if !e.onlyIfMissing {
+			replace[i] = append(append([]byte(nil), b[f.entry.start:f.value.start]...), e.value...)
+		}
 	}
 	var added [][]byte
 	for _, key := range slices.Sorted(maps.Keys(edits)) {
@@ -352,5 +359,5 @@ func rawObjectEdits(b []byte, obj rawSpan, edits map[string]topEdit) ([]rawPatch
 			added = append(added, append(append(marshalRawString(key), ':'), e.value...))
 		}
 	}
-	return rawListEdits(entries, obj.end-1, drop, replace, added), true
+	return rawListEdits(entries, obj.end-1, drop, replace, added)
 }

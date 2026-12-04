@@ -26,6 +26,7 @@ import (
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	keygroupdomain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	storeaccessdomain "github.com/NeuralTrust/TrustGate/pkg/domain/storeaccess"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot"
@@ -503,6 +504,36 @@ func TestCodecRoundTripsKeyGroupBudgets(t *testing.T) {
 	reraw, err := codec.Encode(snap)
 	require.NoError(t, err)
 	assert.True(t, bytes.Equal(raw, reraw), "decode then re-encode must be byte-identical")
+}
+
+func TestCodecRoundTripsOAuthClients(t *testing.T) {
+	t.Parallel()
+	codec := configsnapshot.NewCodec()
+	gw := ids.From[ids.GatewayKind](uuid.MustParse("0199a000-0000-7000-8000-000000000002"))
+	at := time.Date(2026, time.December, 4, 12, 0, 0, 0, time.UTC)
+	client, secret, err := oauthclientdomain.NewClient(gw, "Copilot – Contoso", oauthclientdomain.KindM365Copilot, "admin@example.com", at)
+	require.NoError(t, err)
+
+	raw, err := codec.Encode(readmodel.Build(readmodel.Data{Version: "clients", OAuthClients: []oauthclientdomain.Client{*client}}))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), secret, "only the digest rides the snapshot")
+	snap, err := codec.Decode(raw)
+	require.NoError(t, err)
+	got := snap.OAuthClient(client.ClientID)
+	require.NotNil(t, got)
+	assert.Equal(t, *client, *got)
+	assert.True(t, got.VerifySecret(secret))
+	assert.Nil(t, snap.OAuthClient("agwc-unknown"))
+
+	reraw, err := codec.Encode(snap)
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(raw, reraw), "decode then re-encode must be byte-identical")
+
+	empty, err := codec.Encode(readmodel.Build(readmodel.Data{Version: "clients"}))
+	require.NoError(t, err)
+	without, err := codec.Encode(readmodel.Build(readmodel.Data{Version: "clients", OAuthClients: nil}))
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(empty, without), "no clients keeps the snapshot bytes unchanged")
 }
 
 // A plane that predates group keys decodes the auth JSON of one as a personal

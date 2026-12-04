@@ -26,6 +26,7 @@ import (
 	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
+	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/jsrun"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
 	"go.opentelemetry.io/otel/metric"
@@ -162,16 +163,39 @@ func (d *RPCDispatcher) Dispatch(
 	method string,
 	params json.RawMessage,
 ) (any, error) {
-	if d.storeScoper != nil {
-		if scoped, err := d.storeScoper.Scope(ctx, consumer); err == nil {
-			consumer = scoped
-		}
-	}
 	handler, ok := d.handlers[method]
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrMethodNotFound, method)
 	}
+	if method != "tools/call" {
+		consumer = d.scopeStore(ctx, consumer)
+	} else if d.storeScoper != nil && d.store != nil && isStore(consumer) {
+		ctx = appstore.WithRequestGrants(ctx, consumer.Consumer.GatewayID)
+	}
 	return handler(ctx, dispatchRequest{consumer: consumer, baseURL: baseURL, params: params})
+}
+
+func (d *RPCDispatcher) scopeStore(ctx context.Context, consumer *appconsumer.RoutableConsumer) *appconsumer.RoutableConsumer {
+	if d.storeScoper != nil {
+		if scoped, err := d.storeScoper.Scope(ctx, consumer); err == nil {
+			return scoped
+		}
+	}
+	return consumer
+}
+
+func (d *RPCDispatcher) scopeStoreForTool(ctx context.Context, consumer *appconsumer.RoutableConsumer, name string) *appconsumer.RoutableConsumer {
+	scoper, ok := d.storeScoper.(appstore.ToolScoper)
+	if !ok {
+		return d.scopeStore(ctx, consumer)
+	}
+	scoped, err := scoper.ScopeForTool(ctx, consumer, func(reg *registrydomain.Registry) bool {
+		return reg.IsMCP() && matchedPrefixLen(reg, name) > 0
+	})
+	if err != nil {
+		return consumer
+	}
+	return scoped
 }
 
 // emptySurfaceInsteadOfError reports whether a listing should come back empty
@@ -324,6 +348,7 @@ func (d *RPCDispatcher) callTool(ctx context.Context, req dispatchRequest) (any,
 	case GatewayCallToolName:
 		return d.gatewayCall(ctx, req, params.Arguments, params.Meta)
 	case AccessToolName:
+		req.consumer = d.scopeStore(ctx, req.consumer)
 		return d.access(ctx, req, params.Arguments)
 	case QueryToolName, ExecuteToolName:
 		return d.runProgram(ctx, req, params.Name, params.Arguments)
@@ -336,6 +361,7 @@ func (d *RPCDispatcher) callTool(ctx context.Context, req dispatchRequest) (any,
 		if !metaToolsPermitted(req.consumer) {
 			return nil, &ToolNotPermittedError{Tool: params.Name}
 		}
+		req.consumer = d.scopeStore(ctx, req.consumer)
 		return d.connections.Call(ctx, req.consumer, req.baseURL, params.Name)
 	}
 	if d.inventory != nil && d.inventory.Handles(params.Name) {
@@ -343,6 +369,7 @@ func (d *RPCDispatcher) callTool(ctx context.Context, req dispatchRequest) (any,
 		if !metaToolsPermitted(req.consumer) {
 			return nil, &ToolNotPermittedError{Tool: params.Name}
 		}
+		req.consumer = d.scopeStore(ctx, req.consumer)
 		return d.inventory.Call(ctx, req.consumer, params.Name, params.Arguments)
 	}
 	if d.agents != nil && d.agents.Handles(params.Name) {
@@ -434,6 +461,7 @@ func (d *RPCDispatcher) invokeTool(
 	name string,
 	arguments, meta json.RawMessage,
 ) (any, toolInvocation, error) {
+	req.consumer = d.scopeStoreForTool(ctx, req.consumer, name)
 	// The binding is fixed before any plugin sees the request, so the plan is
 	// chosen for the real destination and a body rewrite cannot reroute the call.
 	// A name nobody serves, a toolkit denial or a pending consent answers here,

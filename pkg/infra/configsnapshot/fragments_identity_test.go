@@ -30,6 +30,7 @@ import (
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	keygroupdomain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	ratelimitdomain "github.com/NeuralTrust/TrustGate/pkg/domain/ratelimit"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -123,6 +124,9 @@ func (w *world) addGateway() {
 	}
 	for i := 0; i < w.rng.IntN(3); i++ {
 		w.addBudget(g.ID, data)
+	}
+	for i := 0; i < w.rng.IntN(3); i++ {
+		w.addOAuthClient(g.ID, data)
 	}
 }
 
@@ -239,6 +243,14 @@ func (w *world) addBudget(gw ids.GatewayID, data *readmodel.Data) {
 		}
 	}
 	data.KeyGroupBudgets = append(data.KeyGroupBudgets, b)
+}
+
+func (w *world) addOAuthClient(gw ids.GatewayID, data *readmodel.Data) {
+	data.OAuthClients = append(data.OAuthClients, oauthclientdomain.Client{
+		ClientID: fmt.Sprintf("agwc-%032x", w.rng.Uint64()), GatewayID: gw, Name: "Copilot",
+		Kind: oauthclientdomain.KindM365Copilot, RedirectURIs: oauthclientdomain.KindM365Copilot.RedirectURIs(),
+		SecretHash: oauthclientdomain.HashSecret(fmt.Sprintf("tgcs_%d", w.rng.Uint64())), CreatedAt: fixedTime, SecretRotatedAt: fixedTime,
+	})
 }
 
 func (w *world) mutateShared() {

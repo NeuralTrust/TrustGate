@@ -2592,6 +2592,59 @@
       ]
     },
     {
+      "name": "com.casthighlight/mcp",
+      "vendor": "CAST Highlight",
+      "category": "Code Quality",
+      "description": "Application portfolio insights from CAST Highlight: software health, cloud maturity, open-source risk, and AI readiness.",
+      "capabilities": [
+        "Review software health across the portfolio",
+        "Assess cloud maturity and AI readiness",
+        "Find open-source and license risk"
+      ],
+      "transport": "streamable-http",
+      "server_url": "https://{instance_host}/mcp",
+      "url_variables": [
+        {
+          "name": "instance_host",
+          "description": "Host of your CAST Highlight instance: casthighlight.com or a subdomain of it.",
+          "required": true,
+          "host_suffix": [
+            "*.casthighlight.com"
+          ]
+        }
+      ],
+      "requires_auth": true,
+      "self_service": false,
+      "auth_headers": [
+        {
+          "name": "highlight_api_key",
+          "description": "CAST Highlight user access token. CAST permissions follow the token's user.",
+          "required": true,
+          "secret": true,
+          "scheme": "raw"
+        },
+        {
+          "name": "highlight_domain",
+          "description": "Your CAST Highlight domain (company) ID.",
+          "required": true,
+          "secret": false,
+          "scheme": "raw"
+        }
+      ],
+      "config_guide": {
+        "summary": "Connect with a CAST Highlight access token and your domain ID.",
+        "steps": [
+          "Ask CAST to enable token authentication for your CAST Highlight tenant.",
+          "In CAST Highlight, open User Account and generate an access token.",
+          "Enter your instance host, the access token, and your domain (company) ID."
+        ],
+        "docs_url": "https://doc.casthighlight.com/mcp",
+        "note": "Token validity is set per portfolio. Disabling and re-enabling token authentication resets every token."
+      },
+      "relevance": 55,
+      "tools": []
+    },
+    {
       "name": "com.chargebee/mcp",
       "vendor": "Chargebee",
       "category": "Billing & Payments",
@@ -6537,6 +6590,10 @@
       "relevance": 91,
       "tools": [
         {
+          "description": "Call this tool to reply to a comment thread in a Google Drive file.",
+          "name": "add_comment_reply"
+        },
+        {
           "description": "Call this tool to copy an existing File in Google Drive.",
           "name": "copy_file"
         },
@@ -6581,8 +6638,16 @@
           "name": "request_access"
         },
         {
+          "description": "Call this tool to resolve or re-open a comment thread in a Google Drive file.",
+          "name": "resolve_comment_thread"
+        },
+        {
           "description": "Search Drive files matching a query.",
           "name": "search_files"
+        },
+        {
+          "description": "Call this tool to share a Google Drive file with a user, group, Google Chat space, or anyone with the link.",
+          "name": "share_file"
         },
         {
           "description": "Moves a Google Drive file to the user's trash.",

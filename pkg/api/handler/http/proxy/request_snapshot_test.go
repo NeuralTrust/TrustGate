@@ -155,7 +155,17 @@ func TestConsumerTraceStampsTheAuthIDOnlyWhenOneAuthenticated(t *testing.T) {
 			authCtx:    &appauth.AuthContext{Method: appauth.MethodOAuth2, AuthID: authID},
 			wantAuthID: authID.String(),
 		},
-		"no auth id":      {authCtx: &appauth.AuthContext{Method: appauth.MethodPlayground}},
+		"playground token": {
+			authCtx:    &appauth.AuthContext{Method: appauth.MethodPlayground, Subject: "u-42"},
+			wantMethod: string(identity.MethodPlayground),
+		},
+		"principal wins over the playground fallback": {
+			authCtx:     &appauth.AuthContext{Method: appauth.MethodPlayground, Subject: "u-42"},
+			principal:   keyPrincipal,
+			wantSubject: "billing-service",
+			wantMethod:  string(identity.MethodAPIKey),
+		},
+		"no method":       {authCtx: &appauth.AuthContext{}},
 		"no auth context": {},
 	}
 	for name, tc := range cases {

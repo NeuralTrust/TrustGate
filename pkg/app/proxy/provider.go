@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/provider"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
@@ -98,6 +99,9 @@ type ProviderResponse struct {
 	// retry and failover checks that read the provider's own wording. Body is
 	// what the client gets (see adapter.ClientErrorBody).
 	upstreamBody []byte
+	// ErrorCode is set on an error the gateway answered in the provider's
+	// place, before any upstream call, so the client reads it as the gateway's.
+	ErrorCode errcode.Code
 }
 
 //go:generate mockery --name=ProviderInvoker --dir=. --output=./mocks --filename=provider_invoker_mock.go --case=underscore --with-expecter
@@ -1163,7 +1167,8 @@ func responsesStateRejection(bk *registry.Registry, err error) (*ProviderRespons
 			bk,
 			"",
 		),
-		Body: body,
+		Body:      body,
+		ErrorCode: errcode.InvalidRequest,
 	}, true
 }
 

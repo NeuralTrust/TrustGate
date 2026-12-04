@@ -631,6 +631,48 @@ func TestNothingToEvaluateMakesNoCall(t *testing.T) {
 	assert.Empty(t, f.sent())
 }
 
+func TestUndecodableBufferedAnswerFollowsFailureMode(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name        string
+		capability  string
+		mode        policy.Mode
+		failureMode string
+		decision    string
+	}{
+		{"enforce closed", "chat", policy.ModeEnforce, "closed", appplugins.DecisionFailedClosed},
+		{"enforce open", "chat", policy.ModeEnforce, "open", appplugins.DecisionFailedOpen},
+		{"observe closed", "chat", policy.ModeObserve, "closed", appplugins.DecisionFailedOpen},
+		{"non-chat", "audio_speech", policy.ModeEnforce, "closed", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeAlinia{}
+			server := newServer(t, fake)
+			req := requestContext(chatRequest)
+			req.ProxyCapability = tt.capability
+			resp := &infracontext.ResponseContext{StatusCode: http.StatusOK, Body: []byte("binary response")}
+			r := newRun(policy.StagePreResponse, tt.mode, settings(server.URL, "failure_mode", tt.failureMode), req, resp)
+
+			res, err := newPlugin().Execute(context.Background(), r.in)
+			if tt.decision == appplugins.DecisionFailedClosed {
+				require.Error(t, err)
+				require.Nil(t, res)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, res)
+			}
+			if tt.decision != "" {
+				d := r.data(t)
+				assert.Equal(t, tt.decision, d.Decision)
+				assert.Equal(t, string(appplugins.FailureVerdictIncomplete), d.FailureReason)
+				assert.Equal(t, appplugins.DetailUndecodableResponse, d.FailureDetail)
+			}
+			assert.Empty(t, fake.sent())
+		})
+	}
+}
+
 func TestInvalidSettingsAreAConfigFailure(t *testing.T) {
 	t.Parallel()
 	set := map[string]any{"api_key": testAPIKey, "failure_mode": "closed"}

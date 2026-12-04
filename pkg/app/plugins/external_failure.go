@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
 )
@@ -55,9 +56,8 @@ const (
 	FailureConfigInvalid FailureReason = "config_invalid"
 	// FailureDecodeFailed is a request body that a chat route promised and the
 	// adapters cannot decode, before the guardrail ever saw it. The guardrail
-	// was never consulted, so there was nothing for it to say. A response body
-	// that cannot be decoded is the upstream's and is skipped, not failed, and a
-	// route with no chat decoder is config_invalid (unsupported_format).
+	// was never consulted. Response decode failures belong to the upstream,
+	// and a route with no chat decoder is config_invalid (unsupported_format).
 	FailureDecodeFailed FailureReason = "decode_failed"
 	// FailureCounterUnavailable is TrustGate's own counter store (Redis)
 	// failing a read or a write: rate_limiter, per_tool_rate_limiter and
@@ -92,6 +92,7 @@ const (
 	DetailFilterNotExecuted       = "filter_not_executed"
 	DetailFilterNotInTemplate     = "filter_not_in_template"
 	DetailFilterStateUnspecified  = "filter_state_unspecified"
+	DetailUndecodableResponse     = "undecodable_response"
 	DetailInvocationPartial       = "invocation_partial"
 	DetailInterventionUnparsed    = "intervention_unparsed"
 	DetailAnonymizeNoOutput       = "anonymize_no_output"
@@ -334,6 +335,7 @@ func UninspectableError(message string) *PluginError {
 		Message:    msg,
 		Headers:    map[string][]string{"Content-Type": {"application/json"}},
 		Body:       uninspectableBody(msg),
+		ErrorCode:  errcode.ContentUninspectable,
 	}
 }
 

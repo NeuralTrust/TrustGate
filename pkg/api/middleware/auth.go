@@ -28,6 +28,7 @@ import (
 	commonerrors "github.com/NeuralTrust/TrustGate/pkg/common/errors"
 	authdomain "github.com/NeuralTrust/TrustGate/pkg/domain/auth"
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
@@ -212,41 +213,41 @@ func unauthenticated(c *fiber.Ctx) error {
 	return writeAuthBody(c, fiber.StatusUnauthorized, httpio.ErrorBody{
 		Error:   "unauthenticated",
 		Message: resolver.ErrUnauthenticated.Error(),
-	})
+	}, errcode.Unauthenticated)
 }
 
 func forbidden(c *fiber.Ctx, err error) error {
 	return writeAuthBody(c, fiber.StatusForbidden, httpio.ErrorBody{
 		Error:   "forbidden",
 		Message: err.Error(),
-	})
+	}, errcode.Forbidden)
 }
 
 func invalidAuthRequest(c *fiber.Ctx, err error) error {
 	return writeAuthBody(c, fiber.StatusBadRequest, httpio.ErrorBody{
 		Error:   "invalid_auth_request",
 		Message: err.Error(),
-	})
+	}, errcode.InvalidRequest)
 }
 
 func invalidModelID(c *fiber.Ctx, err error) error {
 	return writeAuthBody(c, fiber.StatusBadRequest, httpio.ErrorBody{
 		Error:   "invalid_model",
 		Message: err.Error(),
-	})
+	}, errcode.InvalidModel)
 }
 
 func notFound(c *fiber.Ctx) error {
 	return writeAuthBody(c, fiber.StatusNotFound, httpio.ErrorBody{
 		Error: "not_found",
-	})
+	}, errcode.NotFound)
 }
 
 func internalError(c *fiber.Ctx, message string) error {
 	return writeAuthBody(c, fiber.StatusInternalServerError, httpio.ErrorBody{
 		Error:   "internal_error",
 		Message: message,
-	})
+	}, errcode.InternalError)
 }
 
 // writeAuthBody sends the gateway's error body. A native Bedrock path carries
@@ -254,20 +255,28 @@ func internalError(c *fiber.Ctx, message string) error {
 // the exception name from there. Every other proxy route uses the client's
 // dialect, the same envelopes the proxy handler writes for a gateway error.
 // A path that is not a proxy route keeps the flat body.
-func writeAuthBody(c *fiber.Ctx, status int, body httpio.ErrorBody) error {
+//
+// This middleware runs only on the LLM proxy listener, so every error it
+// writes, on any path, carries code, its stable code (pkg/domain/errcode), in
+// the body and in the errcode.Header header.
+func writeAuthBody(c *fiber.Ctx, status int, body httpio.ErrorBody, code errcode.Code) error {
+	c.Set(errcode.Header, string(code))
 	if isBedrockNativePath(c) {
+		body.Code = string(code)
 		return httpio.WriteBedrockError(c, status, body)
 	}
 	format, ok := ingressErrorFormat(c)
 	if !ok {
+		body.Code = string(code)
 		return c.Status(status).JSON(body)
 	}
 	if adapter.NeedsAdaptedError(format) {
-		return c.Status(status).Type("json").Send(adapter.EncodeErrorBody(format, status, body.Message))
+		return c.Status(status).Type("json").Send(errcode.Inject(adapter.EncodeErrorBody(format, status, body.Message), code))
 	}
 	if adapter.OpenAIErrorDialect(format) {
-		return c.Status(status).Type("json").Send(adapter.EncodeOpenAIGatewayError(status, body.Error, body.Message))
+		return c.Status(status).Type("json").Send(errcode.Inject(adapter.EncodeOpenAIGatewayError(status, body.Error, body.Message), code))
 	}
+	body.Code = string(code)
 	return c.Status(status).JSON(body)
 }
 

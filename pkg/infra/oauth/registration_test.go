@@ -279,3 +279,164 @@ func TestRegistrationAmbiguousRedisReply(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, current.ClientID, got.ClientID)
 }
+
+type unavailableRegistrationWithdrawal struct {
+	clustertest.Hook
+	key string
+}
+
+func (h unavailableRegistrationWithdrawal) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		args := cmd.Args()
+		if (cmd.Name() == "evalsha" || cmd.Name() == "eval") && len(args) > 3 && args[3] == h.key {
+			return errors.New("registration Redis operation unavailable")
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func TestRegistrationWithdrawalRecoversFromUnavailableCleanup(t *testing.T) {
+	for _, recovery := range []string{"repeat withdrawal", "admission"} {
+		t.Run(recovery, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			store, server := newSessionStore(t)
+			cfg := config.MCPOAuthRegistrationQuotaConfig{MaxClients: 1, Enforced: true}
+			client := appoauth.RegisteredGatewayClient{ClientID: "agw-first"}
+			require.NoError(t, store.SaveGatewayClient(ctx, client))
+			store.SetRegistrationQuota(cfg)
+
+			rdb := clustertest.New(redis.NewClient(&redis.Options{Addr: server.Addr()}))
+			t.Cleanup(func() { require.NoError(t, rdb.Close()) })
+			rdb.AddHook(unavailableRegistrationWithdrawal{key: "oauth:registration:leases"})
+			withUnavailableCleanup := infraoauth.NewStore(rdb)
+			withUnavailableCleanup.SetRegistrationQuota(cfg)
+			require.ErrorIs(t, withUnavailableCleanup.DeleteGatewayClient(ctx, client.ClientID), appoauth.ErrRegistrationStoreUnavailable)
+			got, err := store.PeekGatewayClient(ctx, client.ClientID)
+			require.NoError(t, err)
+			require.Nil(t, got)
+
+			if recovery == "repeat withdrawal" {
+				require.NoError(t, store.DeleteGatewayClient(ctx, client.ClientID))
+				require.False(t, server.Exists("oauth:{oauth:registration:leases}:withdrawals"))
+			}
+			require.NoError(t, store.SaveGatewayClient(ctx, appoauth.RegisteredGatewayClient{ClientID: "agw-next"}))
+			require.False(t, server.Exists("oauth:{oauth:registration:leases}:withdrawals"))
+		})
+	}
+}
+
+func TestRegistrationWithdrawalRetainsCapacityUntilClientIsGone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, server := newSessionStore(t)
+	client := appoauth.RegisteredGatewayClient{ClientID: "agw-first"}
+	require.NoError(t, store.SaveGatewayClient(ctx, client))
+	cfg := config.MCPOAuthRegistrationQuotaConfig{MaxClients: 1, Enforced: true}
+	store.SetRegistrationQuota(cfg)
+
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { require.NoError(t, rdb.Close()) })
+	rdb.AddHook(unavailableRegistrationWithdrawal{key: "oauth:gwclient:" + client.ClientID})
+	withUnavailableStorage := infraoauth.NewStore(rdb)
+	withUnavailableStorage.SetRegistrationQuota(cfg)
+	require.ErrorIs(t, withUnavailableStorage.DeleteGatewayClient(ctx, client.ClientID), appoauth.ErrRegistrationStoreUnavailable)
+	got, err := store.PeekGatewayClient(ctx, client.ClientID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	next := appoauth.RegisteredGatewayClient{ClientID: "agw-next"}
+	require.ErrorIs(t, store.SaveGatewayClient(ctx, next), appoauth.ErrRegistrationCapacity)
+	require.NoError(t, store.DeleteGatewayClient(ctx, client.ClientID))
+	require.NoError(t, store.SaveGatewayClient(ctx, next))
+}
+
+func TestRegistrationWithdrawalRequiresRoomInJournalBeforeDeleting(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, server := newSessionStore(t)
+	client := appoauth.RegisteredGatewayClient{ClientID: "agw-first"}
+	require.NoError(t, store.SaveGatewayClient(ctx, client))
+	store.SetRegistrationQuota(config.MCPOAuthRegistrationQuotaConfig{MaxClients: 16})
+	for i := range 16 {
+		id := fmt.Sprintf("agw-pending-%d", i)
+		require.NoError(t, server.Set("oauth:gwclient:"+id, `{}`))
+		server.HSet("oauth:{oauth:registration:leases}:withdrawals", id, "pending")
+	}
+	require.ErrorIs(t, store.DeleteGatewayClient(ctx, client.ClientID), appoauth.ErrRegistrationStoreUnavailable)
+	got, err := store.PeekGatewayClient(ctx, client.ClientID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	require.True(t, server.Del("oauth:gwclient:agw-pending-0"))
+	require.NoError(t, store.DeleteGatewayClient(ctx, client.ClientID))
+	got, err = store.PeekGatewayClient(ctx, client.ClientID)
+	require.NoError(t, err)
+	require.Nil(t, got)
+}
+
+type pauseWithdrawalCleanup struct {
+	clustertest.Hook
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (h *pauseWithdrawalCleanup) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		args := cmd.Args()
+		if (cmd.Name() == "evalsha" || cmd.Name() == "eval") && len(args) == 7 && args[3] == "oauth:registration:leases" {
+			h.once.Do(func() { close(h.entered) })
+			select {
+			case <-h.release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func TestRegistrationWithdrawalReconciliationKeepsANewerRegistration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, server := newSessionStore(t)
+	client := appoauth.RegisteredGatewayClient{ClientID: "agw-first", ClientName: "original"}
+	require.NoError(t, store.SaveGatewayClient(ctx, client))
+	cfg := config.MCPOAuthRegistrationQuotaConfig{MaxClients: 1, Enforced: true}
+	store.SetRegistrationQuota(cfg)
+
+	faulty := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { require.NoError(t, faulty.Close()) })
+	faulty.AddHook(unavailableRegistrationWithdrawal{key: "oauth:registration:leases"})
+	withdrawal := infraoauth.NewStore(faulty)
+	withdrawal.SetRegistrationQuota(cfg)
+	require.ErrorIs(t, withdrawal.DeleteGatewayClient(ctx, client.ClientID), appoauth.ErrRegistrationStoreUnavailable)
+
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { require.NoError(t, rdb.Close()) })
+	pause := &pauseWithdrawalCleanup{entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(pause.release) })
+	t.Cleanup(release)
+	rdb.AddHook(pause)
+	concurrent := infraoauth.NewStore(rdb)
+	concurrent.SetRegistrationQuota(cfg)
+	result := make(chan error, 1)
+	go func() {
+		result <- concurrent.SaveGatewayClient(ctx, appoauth.RegisteredGatewayClient{ClientID: "agw-next"})
+	}()
+	select {
+	case <-pause.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("withdrawal reconciliation did not reach cleanup")
+	}
+	require.NoError(t, store.DeleteGatewayClient(ctx, client.ClientID))
+	client.ClientName = "replacement"
+	require.NoError(t, store.SaveGatewayClient(ctx, client))
+	release()
+	require.ErrorIs(t, <-result, appoauth.ErrRegistrationCapacity)
+	got, err := store.PeekGatewayClient(ctx, client.ClientID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, client.ClientName, got.ClientName)
+	require.ErrorIs(t, store.SaveGatewayClient(ctx, appoauth.RegisteredGatewayClient{ClientID: "agw-later"}), appoauth.ErrRegistrationCapacity)
+}

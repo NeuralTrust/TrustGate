@@ -126,16 +126,50 @@ func ValidateUserHeaderValue(h MCPUserHeader, value string) error {
 	if len(value) > MaxUserHeaderValueLen {
 		return fmt.Errorf("%w: header %q value is too long (max %d characters)", ErrInvalidMCPTarget, h.Name, MaxUserHeaderValueLen)
 	}
-	for _, r := range value {
-		// Visible ASCII and space/tab only: CR, LF and NUL would split the
-		// request, and anything else is not a value an HTTP header carries
-		// reliably.
-		if r == '\t' || (r >= 0x20 && r < 0x7f) {
-			continue
-		}
+	if !headerValueSendable(value) {
 		return fmt.Errorf("%w: header %q value has characters an HTTP header cannot carry", ErrInvalidMCPTarget, h.Name)
 	}
 	return nil
+}
+
+// headerValueSendable reports whether value holds visible ASCII, spaces and
+// tabs only: CR, LF and NUL would split the request, and anything else is not
+// a value an HTTP header carries reliably.
+func headerValueSendable(value string) bool {
+	for _, r := range value {
+		if r != '\t' && (r < 0x20 || r >= 0x7f) {
+			return false
+		}
+	}
+	return true
+}
+
+type headerNameProblem int
+
+const (
+	headerNameOK headerNameProblem = iota
+	headerNameInvalid
+	headerNameReserved
+	headerNameRepeated
+)
+
+// checkHeaderName checks one upstream header name, trimmed, against the rules
+// shared and per-user headers have in common, and records it in seen so a
+// second spelling of it is caught.
+func checkHeaderName(name string, seen map[string]struct{}) (string, headerNameProblem) {
+	trimmed := strings.TrimSpace(name)
+	switch {
+	case trimmed == "" || !httpToken.MatchString(trimmed):
+		return trimmed, headerNameInvalid
+	case IsReservedUpstreamHeader(trimmed):
+		return trimmed, headerNameReserved
+	}
+	key := strings.ToLower(trimmed)
+	if _, dup := seen[key]; dup {
+		return trimmed, headerNameRepeated
+	}
+	seen[key] = struct{}{}
+	return trimmed, headerNameOK
 }
 
 // validateUserHeaders checks the per-user header declarations against each
@@ -150,18 +184,15 @@ func (t *MCPTarget) validateUserHeaders() error {
 	authHeader := t.authSetsHeader()
 	seen := make(map[string]struct{}, len(t.UserHeaders))
 	for _, h := range t.UserHeaders {
-		name := strings.TrimSpace(h.Name)
-		if name == "" || !httpToken.MatchString(name) {
+		name, problem := checkHeaderName(h.Name, seen)
+		switch problem {
+		case headerNameInvalid:
 			return fmt.Errorf("%w: per-user header name %q is not a valid HTTP header name", ErrInvalidMCPTarget, h.Name)
-		}
-		if IsReservedUpstreamHeader(name) {
+		case headerNameReserved:
 			return fmt.Errorf("%w: header %q is reserved and cannot be set per user", ErrInvalidMCPTarget, name)
-		}
-		key := strings.ToLower(name)
-		if _, dup := seen[key]; dup {
+		case headerNameRepeated:
 			return fmt.Errorf("%w: per-user header %q is declared twice", ErrInvalidMCPTarget, name)
 		}
-		seen[key] = struct{}{}
 		if _, shared := storedHeader(t.Headers, name); shared {
 			return fmt.Errorf("%w: header %q is both shared and per-user; pick one", ErrInvalidMCPTarget, name)
 		}
@@ -178,8 +209,15 @@ func (t *MCPTarget) validateUserHeaders() error {
 	return nil
 }
 
-// authSetsHeader names the header the auth mode writes on every upstream
+// AuthSetsHeader names the header the auth mode writes on every upstream
 // call, or "" when it writes none.
+func (t *MCPTarget) AuthSetsHeader() string {
+	if t == nil {
+		return ""
+	}
+	return t.authSetsHeader()
+}
+
 func (t *MCPTarget) authSetsHeader() string {
 	if t.Auth == nil {
 		return ""

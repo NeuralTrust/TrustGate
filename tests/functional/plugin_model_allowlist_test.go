@@ -35,8 +35,9 @@ func TestPluginE2E_ModelAllowlist_Reject(t *testing.T) {
 		)
 		assert.Equal(t, http.StatusForbidden, status)
 		assert.Equal(t, "application/json", header.Get("Content-Type"))
+		assert.Equal(t, "trustgate_model_not_allowed", header.Get("X-NeuralTrust-Error-Code"))
 		assert.JSONEq(t,
-			`{"error":{"type":"model_not_allowed","model":"claude-opus-4-5","allowed":["gpt-5*"]}}`,
+			`{"error":{"type":"model_not_allowed","model":"claude-opus-4-5","allowed":["gpt-5*"]},"code":"trustgate_model_not_allowed"}`,
 			string(raw),
 		)
 		assert.Equal(t, hitsBefore, up.Hits(), "a rejected request must not reach the upstream")

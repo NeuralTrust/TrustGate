@@ -18,6 +18,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
 	appgateway "github.com/NeuralTrust/TrustGate/pkg/app/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/o11y"
 	"github.com/gofiber/fiber/v2"
 )
@@ -50,9 +51,16 @@ func (m *HybridGatewayGuardMiddleware) Middleware() fiber.Handler {
 			return c.Next()
 		}
 		SetOpsOutcome(c, o11y.OutcomeDeniedForbidden)
-		return c.Status(fiber.StatusMisdirectedRequest).JSON(httpio.ErrorBody{
+		body := httpio.ErrorBody{
 			Error:   ErrCodeHybridGateway,
 			Message: "this gateway is served by its own data plane; send requests to that data plane's proxy endpoint",
-		})
+		}
+		// The MCP and agent planes share this guard; only an LLM proxy route
+		// carries the stable code.
+		if _, proxy := proxyRouteFor(c); proxy {
+			body.Code = string(errcode.WrongDataPlane)
+			c.Set(errcode.Header, body.Code)
+		}
+		return c.Status(fiber.StatusMisdirectedRequest).JSON(body)
 	}
 }

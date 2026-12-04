@@ -38,6 +38,7 @@ import (
 	authdomain "github.com/NeuralTrust/TrustGate/pkg/domain/auth"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/netguard"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -64,7 +65,10 @@ type authProxy struct {
 	// is serving. Nil on a process that has no snapshot. The Redis marker and
 	// this one are both consulted; the later instant wins.
 	snapshotRevocations SnapshotRevocations
-	now                 func() time.Time
+	// clients looks up the confidential clients admins register per gateway.
+	// Nil refuses every such client id.
+	clients oauthclientdomain.Finder
+	now     func() time.Time
 }
 
 // operatorSessionLifetime is the absolute lifetime of a session brokered
@@ -156,7 +160,13 @@ func (p *authProxy) Authorize(ctx context.Context, baseURL string, req Authorize
 	// client, so that check comes before anything else that can fail: from here
 	// on a protocol error can be reported to the client instead of rendered
 	// here, where an agent waiting on its callback would never read it.
-	if err := p.validateClientRedirect(ctx, req.ClientID, req.RedirectURI); err != nil {
+	if oauthclientdomain.IsClientID(req.ClientID) {
+		checked, err := p.authorizeConfidential(ctx, baseURL, req)
+		if err != nil {
+			return AuthorizeResult{}, err
+		}
+		req = checked
+	} else if err := p.validateClientRedirect(ctx, req.ClientID, req.RedirectURI); err != nil {
 		return AuthorizeResult{}, err
 	}
 	auth, err := p.authForResource(ctx, req.Resource)
@@ -742,17 +752,23 @@ func grantedScopes(token map[string]any, requested string) []string {
 }
 
 func (p *authProxy) Exchange(ctx context.Context, baseURL string, req TokenRequest) (map[string]any, error) {
+	// The client authenticates before any code or refresh token is looked at,
+	// so a wrong secret never consumes a code.
+	client, err := p.authenticateClient(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	switch req.GrantType {
 	case "authorization_code":
-		return p.exchangeCode(ctx, req)
+		return p.exchangeCode(ctx, req, client)
 	case "refresh_token":
-		return p.refresh(ctx, req)
+		return p.refresh(ctx, req, client)
 	default:
 		return nil, oauthErr("unsupported_grant_type", "supported: authorization_code, refresh_token")
 	}
 }
 
-func (p *authProxy) exchangeCode(ctx context.Context, req TokenRequest) (map[string]any, error) {
+func (p *authProxy) exchangeCode(ctx context.Context, req TokenRequest, client *oauthclientdomain.Client) (map[string]any, error) {
 	if req.Code == "" {
 		return nil, oauthErr("invalid_request", "code is required")
 	}
@@ -779,6 +795,9 @@ func (p *authProxy) exchangeCode(ctx context.Context, req TokenRequest) (map[str
 	}
 	if grant.ClientID != "" && req.ClientID != "" && grant.ClientID != req.ClientID {
 		return nil, oauthErr("invalid_client", "client_id mismatch")
+	}
+	if err := checkGrantClient(grant.ClientID, grant.GatewayID, client); err != nil {
+		return nil, err
 	}
 	if req.CodeVerifier == "" || s256(req.CodeVerifier) != grant.CodeChallenge {
 		return nil, oauthErr("invalid_grant", "PKCE verification failed")
@@ -908,7 +927,7 @@ func (p *authProxy) mintSession(grant CodeGrant) (map[string]any, error) {
 // token is worthless minutes later.
 const sessionRotationGrace = 60 * time.Second
 
-func (p *authProxy) refresh(ctx context.Context, req TokenRequest) (map[string]any, error) {
+func (p *authProxy) refresh(ctx context.Context, req TokenRequest, client *oauthclientdomain.Client) (map[string]any, error) {
 	if req.RefreshToken == "" {
 		return nil, oauthErr("invalid_request", "refresh_token is required")
 	}
@@ -919,6 +938,12 @@ func (p *authProxy) refresh(ctx context.Context, req TokenRequest) (map[string]a
 		}
 		if rec == nil {
 			return nil, oauthErr("invalid_grant", "unknown or expired refresh token")
+		}
+		// A session a confidential client holds is refreshed only by that
+		// client, authenticated with its current secret: once the client is
+		// revoked, or its secret rotated, the old credentials refresh nothing.
+		if err := checkGrantClient(rec.ClientID, rec.GatewayID, client); err != nil {
+			return nil, err
 		}
 		// Past the session's deadline (the end of its absolute lifetime, or of
 		// its idle window when it has none) the client must re-run the

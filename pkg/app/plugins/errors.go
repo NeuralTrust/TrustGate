@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/textproto"
 
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 )
 
@@ -41,6 +42,10 @@ type PluginError struct {
 	Message    string
 	Headers    map[string][]string
 	Body       []byte
+	// ErrorCode is the stable code the client reads in the body's code member
+	// and in the errcode.Header header. Empty leaves the choice to ErrorCodeOf,
+	// by Type and then by status.
+	ErrorCode errcode.Code
 	// Plugin is the name of the plugin that returned the error. The executor
 	// sets it.
 	Plugin string
@@ -73,10 +78,37 @@ func AsPluginError(err error) (*PluginError, bool) {
 func UndecodableRequestError(plugin string) *PluginError {
 	return &PluginError{
 		StatusCode: http.StatusBadRequest,
-		Type:       "invalid_request_body",
+		Type:       typeInvalidRequestBody,
 		Message:    plugin + ": the request body could not be decoded",
 		Headers:    map[string][]string{"Content-Type": {"application/json"}},
+		ErrorCode:  errcode.InvalidRequestBody,
 	}
+}
+
+const typeInvalidRequestBody = "invalid_request_body"
+
+// typeCodes names the code of the PluginError types this package owns, for an
+// error whose plugin set no ErrorCode.
+var typeCodes = map[string]errcode.Code{
+	TypeGuardrailInputUninspectable: errcode.ContentUninspectable,
+	TypeMaskUnsupported:             errcode.MaskUnsupported,
+	BedrockNativePassthrough:        errcode.PolicyBlocked,
+	typeInvalidRequestBody:          errcode.InvalidRequestBody,
+}
+
+// ErrorCodeOf is the code a client receives for pe: the plugin's own, else the
+// one its Type names, else the one its status falls back to.
+func ErrorCodeOf(pe *PluginError) errcode.Code {
+	if pe == nil {
+		return ""
+	}
+	if pe.ErrorCode != "" {
+		return pe.ErrorCode
+	}
+	if code, ok := typeCodes[pe.Type]; ok {
+		return code
+	}
+	return errcode.ForStatus(pe.StatusCode)
 }
 
 const (

@@ -304,6 +304,22 @@ func resolveCompletionTarget(config *providers.Config, reqBody []byte, stream bo
 // accepts: the model travels in the URL, the API version in the body, and the
 // stream flag must match the action the request is sent to.
 func anthropicRequestBody(reqBody []byte, stream bool) ([]byte, error) {
+	version := json.RawMessage(`"` + anthropicVersion + `"`)
+	var set map[string]json.RawMessage
+	remove := []string{"model"}
+	if stream {
+		set = map[string]json.RawMessage{"stream": json.RawMessage(`true`)}
+	} else {
+		remove = append(remove, "stream")
+	}
+	out, err := adapter.PatchExactTopLevelFields(reqBody, set, map[string]json.RawMessage{"anthropic_version": version}, remove)
+	if err == nil {
+		return out, nil
+	}
+	return reencodeAnthropicRequestBody(reqBody, stream)
+}
+
+func reencodeAnthropicRequestBody(reqBody []byte, stream bool) ([]byte, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(reqBody, &raw); err != nil || raw == nil {
 		if err == nil {

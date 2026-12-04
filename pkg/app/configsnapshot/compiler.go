@@ -32,6 +32,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	keygroupdomain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/listing"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	ratelimitdomain "github.com/NeuralTrust/TrustGate/pkg/domain/ratelimit"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -77,6 +78,10 @@ type Compiler struct {
 	keyGroupBudgets KeyGroupBudgetReader
 	storeEveryone   StoreEveryoneReader
 	storeAgents     StoreAgentAccessReader
+	// oauthClients is optional: the confidential OAuth clients admins register
+	// ride the snapshot when a reader is wired (WithOAuthClients), so a data
+	// plane with no database authenticates them at its token endpoint.
+	oauthClients OAuthClientReader
 	// sharedOAuth is optional: it fills the platform's shared OAuth client
 	// secret into the registries that use that client (WithSharedOAuth).
 	sharedOAuth mcpoauth.Provider
@@ -147,6 +152,13 @@ type KeyGroupBudgetReader interface {
 	List(ctx context.Context, page, size int) ([]*keygroupdomain.Budget, int, error)
 }
 
+// OAuthClientReader is the read side the compiler needs for the confidential
+// OAuth clients admins register per gateway.
+type OAuthClientReader interface {
+	ListByGateway(ctx context.Context, gatewayID ids.GatewayID) ([]*oauthclientdomain.Client, error)
+	List(ctx context.Context, page, size int) ([]*oauthclientdomain.Client, int, error)
+}
+
 // CompilerOption tunes NewCompiler.
 type CompilerOption func(*Compiler)
 
@@ -184,6 +196,12 @@ func WithStoreAgentAccess(r StoreAgentAccessReader) CompilerOption {
 // WithKeyGroupBudgets includes the group budgets in every snapshot.
 func WithKeyGroupBudgets(r KeyGroupBudgetReader) CompilerOption {
 	return func(c *Compiler) { c.keyGroupBudgets = r }
+}
+
+// WithOAuthClients includes each gateway's confidential OAuth clients in every
+// snapshot.
+func WithOAuthClients(r OAuthClientReader) CompilerOption {
+	return func(c *Compiler) { c.oauthClients = r }
 }
 
 // WithPlaygroundTokenKeys sets the verification keys every compiled snapshot
@@ -642,6 +660,7 @@ func appendGatewayData(dst *readmodel.Data, gateway gatewaydomain.Gateway, gwDat
 	dst.StoreEveryone = append(dst.StoreEveryone, gwData.StoreEveryone...)
 	dst.StoreAgentAccess = append(dst.StoreAgentAccess, gwData.StoreAgentAccess...)
 	dst.KeyGroupBudgets = append(dst.KeyGroupBudgets, gwData.KeyGroupBudgets...)
+	dst.OAuthClients = append(dst.OAuthClients, gwData.OAuthClients...)
 }
 
 func mergeCatalog(dst *readmodel.Data, catalog readmodel.Data) {
@@ -731,6 +750,7 @@ func (c *Compiler) collectAllBulk(ctx context.Context) (map[ids.GatewayID]*readm
 		budgets       []*keygroupdomain.Budget
 		everyone      []*storeaccessdomain.Everyone
 		agentAccess   []*storeaccessdomain.AgentAccess
+		oauthClients  []*oauthclientdomain.Client
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() (err error) {
@@ -795,6 +815,14 @@ func (c *Compiler) collectAllBulk(ctx context.Context) (map[ids.GatewayID]*readm
 			return err
 		})
 	}
+	if c.oauthClients != nil {
+		g.Go(func() (err error) {
+			oauthClients, err = listAll(gctx, "oauth clients", func(ctx context.Context, page int) ([]*oauthclientdomain.Client, int, error) {
+				return c.oauthClients.List(ctx, page, compilerBulkPageSize)
+			})
+			return err
+		})
+	}
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
@@ -816,6 +844,9 @@ func (c *Compiler) collectAllBulk(ctx context.Context) (map[ids.GatewayID]*readm
 	})
 	groupByGateway(byGateway, agentAccess, func(x *storeaccessdomain.AgentAccess) ids.GatewayID { return x.GatewayID }, func(data *readmodel.Data, x storeaccessdomain.AgentAccess) {
 		data.StoreAgentAccess = append(data.StoreAgentAccess, x)
+	})
+	groupByGateway(byGateway, oauthClients, func(x *oauthclientdomain.Client) ids.GatewayID { return x.GatewayID }, func(data *readmodel.Data, x oauthclientdomain.Client) {
+		data.OAuthClients = append(data.OAuthClients, x)
 	})
 	for _, data := range byGateway {
 		for i := range data.Registries {
@@ -1069,6 +1100,17 @@ func (c *Compiler) collectGatewayData(ctx context.Context, gatewayID ids.Gateway
 			data.KeyGroupBudgets = append(data.KeyGroupBudgets, *b)
 		}
 	}
+	if c.oauthClients != nil {
+		clients, err := c.oauthClients.ListByGateway(ctx, gatewayID)
+		if err != nil && !errors.Is(err, commonerrors.ErrNotFound) {
+			return fmt.Errorf("configsnapshot: list oauth clients for gateway %s: %w", gatewayID, err)
+		}
+		for _, client := range clients {
+			if client != nil {
+				data.OAuthClients = append(data.OAuthClients, *client)
+			}
+		}
+	}
 	return nil
 }
 
@@ -1265,6 +1307,13 @@ func sortData(data *readmodel.Data) {
 			return a.GatewayID.String() < b.GatewayID.String()
 		}
 		return a.GroupID < b.GroupID
+	})
+	sort.SliceStable(data.OAuthClients, func(i, j int) bool {
+		a, b := data.OAuthClients[i], data.OAuthClients[j]
+		if a.GatewayID != b.GatewayID {
+			return a.GatewayID.String() < b.GatewayID.String()
+		}
+		return a.ClientID < b.ClientID
 	})
 	sort.SliceStable(data.Providers, func(i, j int) bool { return data.Providers[i].Code < data.Providers[j].Code })
 	sort.SliceStable(data.CatalogModels, func(i, j int) bool {

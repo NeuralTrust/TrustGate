@@ -196,8 +196,10 @@ func TestAuthMiddleware_LLMProxyAuthUsesDialectEnvelope(t *testing.T) {
 	app := newAuthTestApp(t, gw, appconsumer.NewData(gw.ID, []appconsumer.RoutableConsumer{rc}), fakeOAuth2Verifier{}, fakeOIDCVerifier{})
 
 	const (
-		openai    = `{"error":{"message":"unauthenticated","type":"authentication_error","code":"unauthenticated"}}`
-		anthropic = `{"type":"error","error":{"type":"authentication_error","message":"unauthenticated"}}`
+		// error.code is the OpenAI-envelope code; the trustgate_* code is only
+		// at the top level.
+		openai    = `{"error":{"message":"unauthenticated","type":"authentication_error","code":"unauthenticated"},"code":"trustgate_unauthenticated"}`
+		anthropic = `{"type":"error","error":{"type":"authentication_error","message":"unauthenticated"},"code":"trustgate_unauthenticated"}`
 	)
 	tests := []struct {
 		name   string
@@ -235,6 +237,7 @@ func TestAuthMiddleware_LLMProxyAuthUsesDialectEnvelope(t *testing.T) {
 			raw, err := io.ReadAll(resp.Body)
 			require.NoError(t, err)
 			require.JSONEq(t, tt.want, string(raw))
+			require.Equal(t, "trustgate_unauthenticated", resp.Header.Get("X-NeuralTrust-Error-Code"))
 		})
 	}
 }
@@ -267,7 +270,9 @@ func TestAuthMiddleware_UnknownProxyPathStaysFlat(t *testing.T) {
 	require.Equal(t, fiber.StatusNotFound, resp.StatusCode)
 	raw, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"error":"not_found"}`, string(raw))
+	// Flat, with no dialect envelope, and still the gateway's own error.
+	require.JSONEq(t, `{"error":"not_found","code":"trustgate_not_found"}`, string(raw))
+	require.Equal(t, "trustgate_not_found", resp.Header.Get("X-NeuralTrust-Error-Code"))
 }
 
 func TestAuthMiddleware_APIKeyBearerValidElsewhereForbidden(t *testing.T) {
@@ -302,7 +307,8 @@ func TestAuthMiddleware_APIKeyBearerValidElsewhereForbidden(t *testing.T) {
 	require.Equal(t, fiber.StatusForbidden, resp.StatusCode)
 	raw, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"error":{"message":"forbidden","type":"permission_error","code":"forbidden"}}`, string(raw))
+	require.JSONEq(t, `{"error":{"message":"forbidden","type":"permission_error","code":"forbidden"},"code":"trustgate_forbidden"}`, string(raw))
+	require.Equal(t, "trustgate_forbidden", resp.Header.Get("X-NeuralTrust-Error-Code"))
 }
 
 func TestAuthMiddleware_APIKeyValidElsewhereForbidden(t *testing.T) {

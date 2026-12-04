@@ -122,10 +122,45 @@ func TestBuildIndexesLeavesTheBuildToTheReplicaHoldingTheLock(t *testing.T) {
 		holder.Release()
 	}()
 
-	require.NoError(t, buildIndexes(ctx, pool, discardLogger()))
+	require.ErrorIs(t, buildIndexes(ctx, pool, discardLogger()), errIndexBuildInProgress)
 
 	for _, m := range concurrentMigrations(t) {
 		require.False(t, recorded(t, pool, m.ID), "migration %s built without the lock", m.ID)
+	}
+}
+
+func TestIndexBuildRetriesAfterTheLockHolderLeaves(t *testing.T) {
+	pool := freshStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	holder, err := dedicatedConn(ctx, pool)
+	require.NoError(t, err)
+	t.Cleanup(func() { closeConn(holder, discardLogger()) })
+	_, err = holder.Exec(ctx, "SELECT pg_advisory_lock($1)", indexLockKey)
+	require.NoError(t, err)
+
+	acquiredWhileIdle := pool.Stat().AcquireCount()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buildIndexesUntilReady(ctx, pool, discardLogger(), 20*time.Millisecond)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	require.Eventually(t, func() bool {
+		return pool.Stat().AcquireCount() >= acquiredWhileIdle+2
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, holder.Close(ctx))
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("index builds did not finish after releasing the lock")
+	}
+	for _, m := range concurrentMigrations(t) {
+		require.True(t, recorded(t, pool, m.ID), "migration %s was not retried", m.ID)
 	}
 }
 

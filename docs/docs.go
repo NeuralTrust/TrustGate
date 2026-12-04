@@ -2410,6 +2410,266 @@ const docTemplate = `{
                 ]
             }
         },
+        "/v1/gateways/{gateway_id}/oauth-clients": {
+            "get": {
+                "description": "Returns the confidential OAuth clients an admin registered for the gateway: their id, name, kind, redirect URIs, who registered them and when the secret last changed. A secret is never returned here.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "oauth-clients"
+                ],
+                "summary": "List the gateway's OAuth clients",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Gateway id",
+                        "name": "gateway_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.OAuthClientList"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "No such gateway",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            },
+            "post": {
+                "description": "Registers a confidential OAuth client for the gateway and returns its client_secret once: it is stored only as a digest and can never be read again. kind m365_copilot is Microsoft 365 Copilot signing people in to the MCP Store through a Teams Developer Portal OAuth client registration; it fixes the redirect URIs to Teams' OAuth redirects. The client authenticates to /oauth/token with client_secret_basic or client_secret_post, and PKCE stays required. A gateway holds at most 20 clients.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "oauth-clients"
+                ],
+                "summary": "Register an OAuth client",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Gateway id",
+                        "name": "gateway_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "The client",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_request.CreateOAuthClientRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.IssuedOAuthClient"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "A service credential, or no access to the gateway",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "No such gateway",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "No name, an unknown kind, or the gateway already holds 20 clients (validation_failed)",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/v1/gateways/{gateway_id}/oauth-clients/{client_id}": {
+            "delete": {
+                "description": "Deletes the client. Once the change reaches the data planes, its sign-ins, code exchanges and refreshes are refused, so every session it holds ends when its access token expires (at most an hour).",
+                "tags": [
+                    "oauth-clients"
+                ],
+                "summary": "Revoke an OAuth client",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Gateway id",
+                        "name": "gateway_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Client id",
+                        "name": "client_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Client revoked"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "A service credential, or no access to the gateway",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "No such gateway or client",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/v1/gateways/{gateway_id}/oauth-clients/{client_id}/rotate-secret": {
+            "post": {
+                "description": "Issues a new client_secret and returns it once. The previous secret stops working as soon as the change reaches the data planes, so the product holding it (the Teams Developer Portal registration) must be updated with the new one. Sessions already signed in keep their access token until it expires, and refresh with the new secret.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "oauth-clients"
+                ],
+                "summary": "Rotate an OAuth client's secret",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Gateway id",
+                        "name": "gateway_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Client id",
+                        "name": "client_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.IssuedOAuthClient"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "A service credential, or no access to the gateway",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "No such gateway or client",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            }
+        },
         "/v1/gateways/{gateway_id}/policies": {
             "get": {
                 "description": "Returns a paginated list of policies in a gateway.",
@@ -5501,7 +5761,7 @@ const docTemplate = `{
         },
         "/v1/gateways/{gateway_id}/store/principal/installs": {
             "post": {
-                "description": "Runs the Store installer as the given user (their live access level applies): installs at once when allowed, records an approval request otherwise. Same outcome the user's own client would get.",
+                "description": "Runs the Store installer as the given user (their live access level applies): installs at once when allowed, records an approval request otherwise. Same outcome the user's own client would get. The signed-in user installing for themselves may send user_header_values (with instance_id): their own values for the headers the instance asks each user for, checked before the install is recorded and stored right after it, never echoed back. user_headers_saved is true once they are stored. It is absent when the install recorded nothing to keep them for, or the write failed after the install; the server then asks the user for them again.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5544,6 +5804,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
                     },
+                    "403": {
+                        "description": "user_header_values sent for someone other than the signed-in caller",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -5557,7 +5823,7 @@ const docTemplate = `{
                         }
                     },
                     "422": {
-                        "description": "Unprocessable Entity",
+                        "description": "Invalid request, or a user_header_values entry the instance refuses; nothing is installed",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
@@ -6028,6 +6294,209 @@ const docTemplate = `{
                     },
                     "422": {
                         "description": "Out-of-range expires_at, expires_at with never_expires, or an expired key rotated with neither",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/v1/gateways/{gateway_id}/store/principal/user-headers": {
+            "get": {
+                "description": "Lists the Store servers the signed-in user installed whose upstream needs a value of their own (an API key, an account id) in a header, with each header's state. A non-secret value is returned to its owner; a secret value never is. Acts on the signed-in user only: a service credential or a platform token answers 403, and no request field names another user.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "store"
+                ],
+                "summary": "List your per-user header values",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Gateway id",
+                        "name": "gateway_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderServers"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Not a signed-in tenant user",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/v1/gateways/{gateway_id}/store/principal/user-headers/{registry_id}": {
+            "put": {
+                "description": "Stores the signed-in user's own values for the per-user headers of one installed server (the instance's registry_id). A header sent empty or left out keeps the stored value; a required header with neither is refused, and so is a name the server does not declare. Every value is checked before any is written. Values are never echoed, and the error names the header only. Acts on the signed-in user only.",
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "store"
+                ],
+                "summary": "Enter your per-user header values for a server",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Gateway id",
+                        "name": "gateway_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Instance (registry) id",
+                        "name": "registry_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Values by header name",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_request.SetUserHeaders"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Not a signed-in tenant user",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "No installed server with per-user headers by that id",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            },
+            "delete": {
+                "description": "Deletes the signed-in user's own value for one per-user header of a server (the instance's registry_id), or all of their values for it when header is omitted. No live install is needed, so a user who uninstalled the server, or whose server was disabled, can still erase their value. The next call that needs a required value is refused with a link to enter it again. A value that was never stored answers 204; a blank header answers 422. Acts on the signed-in user only.",
+                "tags": [
+                    "store"
+                ],
+                "summary": "Remove your per-user header values for a server",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Gateway id",
+                        "name": "gateway_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Instance (registry) id",
+                        "name": "registry_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "One header to remove; omit for all",
+                        "name": "header",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Not a signed-in tenant user",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "No server with per-user headers by that id on this gateway",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
@@ -9660,6 +10129,10 @@ const docTemplate = `{
         "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody": {
             "type": "object",
             "properties": {
+                "code": {
+                    "description": "Code is the stable trustgate_* code of a proxy error (pkg/domain/errcode).\nThe admin and control APIs leave it empty, so it is omitted there.",
+                    "type": "string"
+                },
                 "error": {
                     "type": "string"
                 },
@@ -9746,6 +10219,80 @@ const docTemplate = `{
                 },
                 "updated_at": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_request.CreateOAuthClientRequest": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "description": "Kind is what the client is for. It fixes the redirect URIs.",
+                    "type": "string",
+                    "enum": [
+                        "m365_copilot"
+                    ],
+                    "example": "m365_copilot"
+                },
+                "name": {
+                    "description": "Name labels the client in the console and on the consent page.",
+                    "type": "string",
+                    "example": "Microsoft 365 Copilot"
+                }
+            }
+        },
+        "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.IssuedOAuthClient": {
+            "type": "object",
+            "properties": {
+                "client": {
+                    "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.OAuthClient"
+                },
+                "client_secret": {
+                    "type": "string",
+                    "example": "tgcs_..."
+                }
+            }
+        },
+        "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.OAuthClient": {
+            "type": "object",
+            "properties": {
+                "client_id": {
+                    "type": "string",
+                    "example": "agwc-6f1c2d9e0b7a4c3d8e5f1a2b3c4d5e6f"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string",
+                    "example": "admin@example.com"
+                },
+                "kind": {
+                    "type": "string",
+                    "example": "m365_copilot"
+                },
+                "name": {
+                    "type": "string",
+                    "example": "Microsoft 365 Copilot"
+                },
+                "redirect_uris": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "secret_rotated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.OAuthClientList": {
+            "type": "object",
+            "properties": {
+                "clients": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_oauthclient_response.OAuthClient"
+                    }
                 }
             }
         },
@@ -11888,6 +12435,13 @@ const docTemplate = `{
                 "reason": {
                     "description": "Reason is why the user wants the server, in their own words. Kept only on\na request an approver has to decide, and shown to them there.",
                     "type": "string"
+                },
+                "user_header_values": {
+                    "description": "UserHeaderValues are the installing person's own values for the headers\nthe instance asks each user for (header name to value), so one Connect\ninstalls and enrolls. Only the signed-in person may send them, for\nthemselves, and only with instance_id; they are checked before the\ninstall is recorded and never echoed back.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -11981,6 +12535,17 @@ const docTemplate = `{
                 },
                 "principal_type": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_request.SetUserHeaders": {
+            "type": "object",
+            "properties": {
+                "values": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -12157,6 +12722,10 @@ const docTemplate = `{
                 "pending": {
                     "type": "boolean"
                 },
+                "registry_id": {
+                    "description": "RegistryID is the configured instance the install is pinned to: the one\nthe request named, or the one picked among several. It is absent when\nthe code has a single instance, which the code alone names.",
+                    "type": "string"
+                },
                 "requires_admin_setup": {
                     "type": "boolean"
                 },
@@ -12175,6 +12744,10 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string"
+                },
+                "user_headers_saved": {
+                    "description": "UserHeadersSaved is true once the user_header_values sent with the\ninstall were stored for the installing person, and absent otherwise.",
+                    "type": "boolean"
                 }
             }
         },
@@ -12492,6 +13065,13 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "needs_user_headers": {
+                    "description": "NeedsUserHeaders names the required per-user headers the user has no\nusable value for; calls to the server fail until they enter them.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "registry": {
                     "type": "string"
                 },
@@ -12503,6 +13083,83 @@ const docTemplate = `{
                 },
                 "updated_at": {
                     "type": "string"
+                },
+                "user_headers": {
+                    "description": "UserHeaders is the state of the per-user headers the server declares.\nNever a value: this view also answers an admin previewing a user.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderField"
+                    }
+                }
+            }
+        },
+        "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderField": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "rejected": {
+                    "description": "Rejected reports that the upstream refused the stored value (or it can no\nlonger be read), so it has to be entered again.",
+                    "type": "boolean"
+                },
+                "required": {
+                    "type": "boolean"
+                },
+                "secret": {
+                    "type": "boolean"
+                },
+                "set": {
+                    "description": "Set reports whether a value is stored.",
+                    "type": "boolean"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "value": {
+                    "description": "Value is the stored value of a non-secret header, returned only to its\nowner on the self-service route. Never present for a secret header.",
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderServer": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderField"
+                    }
+                },
+                "missing": {
+                    "description": "Missing names the required headers without a usable value.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "registry": {
+                    "type": "string"
+                },
+                "registry_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderServers": {
+            "type": "object",
+            "properties": {
+                "servers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_store_response.UserHeaderServer"
+                    }
                 }
             }
         },

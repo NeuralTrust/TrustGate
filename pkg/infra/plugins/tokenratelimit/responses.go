@@ -21,6 +21,7 @@ import (
 	"strconv"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 )
 
 const (
@@ -119,5 +120,20 @@ func budgetError(status int, errType string, headers map[string][]string, detail
 		Message:    errType,
 		Headers:    headers,
 		Body:       body,
+		ErrorCode:  budgetErrorCode(errType),
+	}
+}
+
+// budgetErrorCode is the client-facing code of a budget error: a spent token,
+// dollar or group budget, a store that could not be read, or a model with no
+// price to charge.
+func budgetErrorCode(errType string) errcode.Code {
+	switch errType {
+	case budgetUnavailable:
+		return errcode.BudgetUnavailable
+	case modelUnpriced:
+		return errcode.ModelUnpriced
+	default:
+		return errcode.TokenLimitReached
 	}
 }

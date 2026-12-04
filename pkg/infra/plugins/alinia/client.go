@@ -95,7 +95,7 @@ type moderationResponse struct {
 // category and shaped by the detectors a configuration enables, so binding it
 // to a type would turn a new detector into an undecodable answer.
 type moderationResult struct {
-	Flagged           bool     `json:"flagged"`
+	Flagged           *bool    `json:"flagged"`
 	FlaggedCategories []string `json:"flagged_categories"`
 	// CategoryDetails is the score of every evaluated guardrail, nested by
 	// category (and, for sensitive information, by bucket and leaf), and the
@@ -145,7 +145,7 @@ type verdict struct {
 func verdictOf(resp *moderationResponse) *verdict {
 	v := &verdict{
 		id:      cut(resp.ID, maxRecordedNameBytes),
-		flagged: resp.Result.Flagged,
+		flagged: *resp.Result.Flagged,
 		action:  cut(resp.Recommendation.Action, maxRecordedNameBytes),
 	}
 	for _, c := range resp.Result.FlaggedCategories {
@@ -213,7 +213,7 @@ func (e *unscoredError) Error() string {
 	return fmt.Sprintf("%s: custom guardrails not scored: %s", PluginName, strings.Join(e.guardrails, ", "))
 }
 
-var errVerdictMissing = errors.New(PluginName + ": response carried no result")
+var errVerdictMissing = errors.New(PluginName + ": response carried no explicit verdict")
 
 // statusError is a non-2xx answer from Alinia. It carries only the status: the
 // body can echo the text that was evaluated, and an error string ends up in
@@ -234,7 +234,7 @@ func (e *statusError) Error() string {
 func (e *statusError) RetryAfter() time.Duration { return e.retryAfter }
 
 // Moderate sends one call and reduces the answer to its verdict. An answer
-// with no result, or one that flagged nothing while a custom guardrail could
+// without an explicit flag, or one that flagged nothing while a custom guardrail could
 // not be scored, is an error: neither is a verdict on the content.
 func (c *client) Moderate(ctx context.Context, endpoint, apiKey string, body moderationRequest) (*verdict, error) {
 	payload, err := json.Marshal(body)
@@ -271,7 +271,7 @@ func (c *client) Moderate(ctx context.Context, endpoint, apiKey string, body mod
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("%s: decode response: %w", PluginName, err)
 	}
-	if out.Result == nil {
+	if out.Result == nil || out.Result.Flagged == nil {
 		return nil, errVerdictMissing
 	}
 	v := verdictOf(&out)

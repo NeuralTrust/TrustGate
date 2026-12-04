@@ -21,6 +21,7 @@ import (
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	keygroupdomain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	storeaccessdomain "github.com/NeuralTrust/TrustGate/pkg/domain/storeaccess"
@@ -104,8 +105,15 @@ func provideSnapshotRepositories(c *container.Container) error {
 	}
 	// Group budgets ride the snapshot too, so a group key is held to its
 	// group's budget on a plane with no database.
-	return c.Provide(func(store configsync.ConfigStore[*readmodel.Snapshot]) keygroupdomain.Reader {
+	if err := c.Provide(func(store configsync.ConfigStore[*readmodel.Snapshot]) keygroupdomain.Reader {
 		return adapters.NewKeyGroupBudgetReader(store)
+	}); err != nil {
+		return err
+	}
+	// So do the confidential OAuth clients, which the token endpoint of a plane
+	// with no database authenticates.
+	return c.Provide(func(store configsync.ConfigStore[*readmodel.Snapshot]) oauthclientdomain.Finder {
+		return adapters.NewOAuthClientFinder(store)
 	})
 }
 

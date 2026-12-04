@@ -61,7 +61,7 @@ repos:
         exclude: /testdata/
         args: [--markdown-linebreak-ext=md]
       - id: end-of-file-fixer
-        exclude: /testdata/
+        exclude: (/testdata/|^docs/(openapi|swagger)\.json$)
       - id: mixed-line-ending
         exclude: /testdata/
         args: [--fix=lf]

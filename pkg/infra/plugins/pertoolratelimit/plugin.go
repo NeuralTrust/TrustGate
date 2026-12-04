@@ -26,6 +26,7 @@ import (
 	"time"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
@@ -753,6 +754,7 @@ func (p *Plugin) reject(ctx context.Context, tool string, ws *windowState, dimen
 		StatusCode: http.StatusTooManyRequests,
 		Message:    fmt.Sprintf("tool %q rate limit exceeded", tool),
 		Headers:    headers,
+		ErrorCode:  errcode.ToolRateLimited,
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/limitper"
 	"github.com/google/uuid"
@@ -165,6 +166,7 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 				Message:    message,
 				Headers:    headers,
 				Body:       rateLimitRejectBody(dimension, message, cfg),
+				ErrorCode:  errcode.RateLimited,
 			}
 		}
 
@@ -275,6 +277,7 @@ func (p *Plugin) takeSlot(
 		StatusCode: http.StatusTooManyRequests,
 		Message:    message,
 		Body:       parallelRejectBody(data.ExceededType, message, cfg.MaxParallel),
+		ErrorCode:  errcode.ConcurrencyLimited,
 	}
 }
 

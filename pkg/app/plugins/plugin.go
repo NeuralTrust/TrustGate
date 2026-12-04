@@ -19,6 +19,7 @@ import (
 	"errors"
 
 	authdomain "github.com/NeuralTrust/TrustGate/pkg/domain/auth"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	keygroupdomain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
@@ -327,4 +328,7 @@ type Result struct {
 	RequestBody  []byte
 	Headers      map[string][]string
 	StopUpstream bool
+	// ErrorCode is the client-facing code of a StopUpstream result that answers
+	// an error status. Empty falls back to errcode.ForStatus.
+	ErrorCode errcode.Code
 }

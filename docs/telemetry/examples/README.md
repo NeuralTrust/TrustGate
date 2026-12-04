@@ -51,6 +51,7 @@ Notes:
   disables pruning. One replica deletes expired rows every hour, in batches. Gateway
   exporter settings cannot start a purge, including for a gateway's own `dsn`.
 - The postgres exporter builds the table's read indexes (`tenant_id, created_at, trace_id` and
-  `created_at`) concurrently in the background after it starts, so writes are never locked.
+  `created_at`) concurrently in the background. If a build fails or another replica holds the
+  build lock, the exporter retries with backoff until the indexes are ready or the exporter closes.
 
 See the full field-by-field mapping in [`../otlp-metadata-contract.md`](../otlp-metadata-contract.md).

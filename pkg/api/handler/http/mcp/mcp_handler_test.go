@@ -967,3 +967,45 @@ func TestHandler_StampsTheGroupKeyOnTheStoreTrace(t *testing.T) {
 		t.Fatalf("auth group = %q, want g-data", meta.AuthGroupID)
 	}
 }
+
+// A missing or refused per-user header value is something the person types,
+// not an account to connect: the message says so and never names the header.
+// The Employee Portal lists only Store servers, so only the Store's message
+// names it. The data a client reads is unchanged.
+func TestHandler_ToolsCall_UserHeaderConsentMessage(t *testing.T) {
+	t.Parallel()
+	for cause, want := range map[string]string{
+		appmcp.ConsentCauseUserHeaderMissing:    "keyed needs a value only you can provide",
+		appmcp.ConsentCauseUserHeaderRejected:   "keyed refused the value you entered",
+		appmcp.ConsentCauseUserHeaderUnreadable: "the value you entered for keyed can no longer be used",
+	} {
+		for path, portal := range map[string]bool{"/store/mcp": true, "/virtual/mcp": false} {
+			composer := mocks.NewComposer(t)
+			composer.EXPECT().Resolve(mock.Anything, mock.Anything, "keyed-search").
+				Return(nil, &appmcp.ConsentRequiredError{Provider: "keyed", Ticket: "tk", Path: path, Cause: cause}).Once()
+			app := newApp(t, composer, consumerdomain.TypeMCP, true)
+
+			_, body := rpcCall(t, app, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"keyed-search"}}`)
+			rpcErr := body["error"].(map[string]any)
+			msg, _ := rpcErr["message"].(string)
+			if rpcErr["code"].(float64) != -32003 {
+				t.Fatalf("%s %s: code = %v, want -32003", cause, path, rpcErr["code"])
+			}
+			for _, part := range []string{"user consent required: ", want, path + "/connect?ticket=tk"} {
+				if !strings.Contains(msg, part) {
+					t.Fatalf("%s %s: message %q lacks %q", cause, path, msg, part)
+				}
+			}
+			if strings.Contains(msg, "Employee Portal") != portal {
+				t.Fatalf("%s %s: message %q, want Employee Portal mentioned = %v", cause, path, msg, portal)
+			}
+			if strings.Contains(msg, "X-") {
+				t.Fatalf("%s %s: message names a header: %q", cause, path, msg)
+			}
+			data := rpcErr["data"].(map[string]any)
+			if data["cause"] != cause || !strings.Contains(data["connect_url"].(string), "/connect?ticket=tk") {
+				t.Fatalf("%s %s: data = %v", cause, path, data)
+			}
+		}
+	}
+}
