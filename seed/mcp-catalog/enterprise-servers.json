@@ -6590,6 +6590,10 @@
       "relevance": 91,
       "tools": [
         {
+          "description": "Call this tool to reply to a comment thread in a Google Drive file.",
+          "name": "add_comment_reply"
+        },
+        {
           "description": "Call this tool to copy an existing File in Google Drive.",
           "name": "copy_file"
         },
@@ -6634,8 +6638,16 @@
           "name": "request_access"
         },
         {
+          "description": "Call this tool to resolve or re-open a comment thread in a Google Drive file.",
+          "name": "resolve_comment_thread"
+        },
+        {
           "description": "Search Drive files matching a query.",
           "name": "search_files"
+        },
+        {
+          "description": "Call this tool to share a Google Drive file with a user, group, Google Chat space, or anyone with the link.",
+          "name": "share_file"
         },
         {
           "description": "Moves a Google Drive file to the user's trash.",
