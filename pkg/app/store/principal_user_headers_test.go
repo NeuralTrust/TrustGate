@@ -16,6 +16,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -83,7 +84,12 @@ func headerRegistry(gw ids.GatewayID, code, name string) *registrydomain.Registr
 
 func newUserHeadersT(t *testing.T, installs *fakeInstalls, regs *fakeRegistries, vault vaultdomain.Repository) PrincipalUserHeaders {
 	t.Helper()
-	s, err := NewPrincipalUserHeaders(installs, regs, vault, nil)
+	return newInstallingUserHeadersT(t, nil, installs, regs, vault)
+}
+
+func newInstallingUserHeadersT(t *testing.T, installer PrincipalInstaller, installs *fakeInstalls, regs *fakeRegistries, vault vaultdomain.Repository) PrincipalUserHeaders {
+	t.Helper()
+	s, err := NewPrincipalUserHeaders(installer, installs, regs, vault, nil)
 	require.NoError(t, err)
 	return s
 }
@@ -197,7 +203,7 @@ func TestPrincipalUserHeaders_DisabledServerIsNotOffered(t *testing.T) {
 }
 
 func TestNewPrincipalUserHeaders_NeedsAVault(t *testing.T) {
-	_, err := NewPrincipalUserHeaders(&fakeInstalls{}, &fakeRegistries{}, nil, nil)
+	_, err := NewPrincipalUserHeaders(nil, &fakeInstalls{}, &fakeRegistries{}, nil, nil)
 	require.ErrorIs(t, err, ErrUnavailable)
 }
 
@@ -287,4 +293,187 @@ func TestPrincipalUserHeaders_BoundInstallOfAnotherCodeIsDormant(t *testing.T) {
 	s := newUserHeadersT(t, installs, &fakeRegistries{items: []*registrydomain.Registry{reg}}, newMemVault())
 
 	require.ErrorIs(t, s.Save(ctx, gw, "alice", reg.ID, map[string]string{"X-Api-Key": "k"}), commonerrors.ErrNotFound)
+}
+
+// stubInstaller answers InstallFor with res and records whether it ran. during,
+// when set, runs inside the install, as an admin edit made meanwhile would.
+type stubInstaller struct {
+	res    *InstallResult
+	ran    bool
+	during func()
+}
+
+func (s *stubInstaller) InstallFor(context.Context, OnBehalfInstallRequest) (*InstallResult, error) {
+	s.ran = true
+	if s.during != nil {
+		s.during()
+	}
+	return s.res, nil
+}
+
+// An admin edit made while the install runs is honoured: a header removed
+// meanwhile gets no value, and a server turned off meanwhile gets none at all.
+func TestPrincipalUserHeaders_InstallWithValuesWritesWhatIsStillDeclared(t *testing.T) {
+	ctx := context.Background()
+	gw := ids.New[ids.GatewayKind]()
+	values := map[string]string{"X-Api-Key": "key-a", "X-Region": "eu"}
+
+	t.Run("a header removed", func(t *testing.T) {
+		keyed := headerRegistry(gw, "keyed", "Keyed")
+		vault := newMemVault()
+		installer := &stubInstaller{res: &InstallResult{InstanceID: "inst-1"}, during: func() {
+			keyed.MCPTarget.UserHeaders = keyed.MCPTarget.UserHeaders[:1]
+		}}
+		s := newInstallingUserHeadersT(t, installer, &fakeInstalls{}, &fakeRegistries{items: []*registrydomain.Registry{keyed}}, vault)
+		_, saved, err := s.InstallWithValues(ctx, installWith(gw, keyed, "keyed"), values)
+		require.NoError(t, err)
+		require.True(t, saved)
+		require.Equal(t, "key-a", vault.value("alice", keyed, "X-Api-Key"))
+		require.Empty(t, vault.value("alice", keyed, "X-Region"))
+	})
+	t.Run("the server turned off", func(t *testing.T) {
+		keyed := headerRegistry(gw, "keyed", "Keyed")
+		vault := newMemVault()
+		installer := &stubInstaller{res: &InstallResult{InstanceID: "inst-1"}, during: func() { keyed.Enabled = false }}
+		s := newInstallingUserHeadersT(t, installer, &fakeInstalls{}, &fakeRegistries{items: []*registrydomain.Registry{keyed}}, vault)
+		_, saved, err := s.InstallWithValues(ctx, installWith(gw, keyed, "keyed"), values)
+		require.NoError(t, err)
+		require.False(t, saved)
+		require.Empty(t, vault.creds)
+	})
+}
+
+// refusingVault reads like memVault and refuses every write.
+type refusingVault struct{ *memVault }
+
+func (refusingVault) Upsert(context.Context, *vaultdomain.Credential) error {
+	return errors.New("vault unavailable")
+}
+
+func installWith(gw ids.GatewayID, reg *registrydomain.Registry, code string) OnBehalfInstallRequest {
+	return OnBehalfInstallRequest{GatewayID: gw, PrincipalSub: "alice", Code: code, RegistryID: reg.ID}
+}
+
+// Bad values are refused before the installer runs.
+func TestPrincipalUserHeaders_InstallWithValuesRefusesBeforeInstalling(t *testing.T) {
+	ctx := context.Background()
+	gw := ids.New[ids.GatewayKind]()
+	keyed := headerRegistry(gw, "keyed", "Keyed")
+	regs := &fakeRegistries{items: []*registrydomain.Registry{keyed}}
+
+	for name, tc := range map[string]struct {
+		in     OnBehalfInstallRequest
+		values map[string]string
+		want   error
+	}{
+		"the required key is missing": {in: installWith(gw, keyed, "keyed"), values: map[string]string{"X-Region": "eu"}, want: appregistry.ErrUserHeaderValueInvalid},
+		"a line break":                {in: installWith(gw, keyed, "keyed"), values: map[string]string{"X-Api-Key": "a\nb"}, want: appregistry.ErrUserHeaderValueInvalid},
+		"an undeclared header":        {in: installWith(gw, keyed, "keyed"), values: map[string]string{"X-Api-Key": "k", "X-Other": "v"}, want: appregistry.ErrUserHeaderValueInvalid},
+		"no instance":                 {in: OnBehalfInstallRequest{GatewayID: gw, PrincipalSub: "alice", Code: "keyed"}, values: map[string]string{"X-Api-Key": "k"}, want: commonerrors.ErrValidation},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vault := newMemVault()
+			installer := &stubInstaller{res: &InstallResult{Code: "keyed", InstanceID: "inst-1"}}
+			_, saved, err := newInstallingUserHeadersT(t, installer, &fakeInstalls{}, regs, vault).InstallWithValues(ctx, tc.in, tc.values)
+			require.ErrorIs(t, err, tc.want)
+			require.False(t, saved)
+			require.False(t, installer.ran, "nothing was installed")
+			require.Empty(t, vault.creds)
+		})
+	}
+}
+
+// An instance that takes no values from this person, because it is turned off,
+// belongs to another server or gateway, or no longer declares per-user headers,
+// is left to the installer, which answers as it would without values. Nothing
+// is saved.
+func TestPrincipalUserHeaders_InstallWithValuesLeavesOtherInstancesToTheInstaller(t *testing.T) {
+	ctx := context.Background()
+	gw := ids.New[ids.GatewayKind]()
+	keyed := headerRegistry(gw, "keyed", "Keyed")
+	other := headerRegistry(gw, "other", "Other")
+	disabled := headerRegistry(gw, "off", "Off")
+	disabled.Enabled = false
+	plain := headerRegistry(gw, "plain", "Plain")
+	plain.MCPTarget.UserHeaders = nil
+	regs := &fakeRegistries{items: []*registrydomain.Registry{keyed, other, disabled, plain}}
+
+	for name, in := range map[string]OnBehalfInstallRequest{
+		"an instance of another server":             installWith(gw, other, "keyed"),
+		"a disabled instance":                       installWith(gw, disabled, "off"),
+		"an instance of another gateway":            installWith(ids.New[ids.GatewayKind](), keyed, "keyed"),
+		"an instance with no per-user headers left": installWith(gw, plain, "plain"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			vault := newMemVault()
+			want := &InstallResult{InstanceID: "inst-1"}
+			installer := &stubInstaller{res: want}
+			res, saved, err := newInstallingUserHeadersT(t, installer, &fakeInstalls{}, regs, vault).InstallWithValues(ctx, in, map[string]string{"X-Api-Key": "k"})
+			require.NoError(t, err)
+			require.True(t, installer.ran)
+			require.Same(t, want, res)
+			require.False(t, saved)
+			require.Empty(t, vault.creds)
+		})
+	}
+}
+
+func TestPrincipalUserHeaders_InstallWithValuesNeedsAnInstaller(t *testing.T) {
+	gw := ids.New[ids.GatewayKind]()
+	keyed := headerRegistry(gw, "keyed", "Keyed")
+	_, _, err := newUserHeadersT(t, &fakeInstalls{}, &fakeRegistries{items: []*registrydomain.Registry{keyed}}, newMemVault()).
+		InstallWithValues(context.Background(), installWith(gw, keyed, "keyed"), map[string]string{"X-Api-Key": "k"})
+	require.ErrorIs(t, err, ErrUnavailable)
+}
+
+// The values are stored for every install that recorded a row for the
+// instance, one still waiting for its secret URL variables included, and for
+// no other.
+func TestPrincipalUserHeaders_InstallWithValuesSavesForARecordedInstall(t *testing.T) {
+	ctx := context.Background()
+	gw := ids.New[ids.GatewayKind]()
+	keyed := headerRegistry(gw, "keyed", "Keyed")
+	regs := &fakeRegistries{items: []*registrydomain.Registry{keyed}}
+	values := map[string]string{"X-Api-Key": "key-a"}
+
+	for name, tc := range map[string]struct {
+		res       *InstallResult
+		wantSaved bool
+	}{
+		"installed":                         {res: &InstallResult{InstanceID: "inst-1", RegistryID: keyed.ID}, wantSaved: true},
+		"installed, the binding implicit":   {res: &InstallResult{InstanceID: "inst-1"}, wantSaved: true},
+		"recorded, waiting for its secrets": {res: &InstallResult{InstanceID: "inst-1", RequiresConfig: true}, wantSaved: true},
+		"waiting for a plain URL variable":  {res: &InstallResult{RequiresConfig: true}},
+		"waiting for an instance choice":    {res: &InstallResult{RequiresInstanceChoice: true}},
+		"bound to another instance":         {res: &InstallResult{InstanceID: "inst-1", RegistryID: ids.New[ids.RegistryKind]()}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vault := newMemVault()
+			installer := &stubInstaller{res: tc.res}
+			res, saved, err := newInstallingUserHeadersT(t, installer, &fakeInstalls{}, regs, vault).InstallWithValues(ctx, installWith(gw, keyed, "keyed"), values)
+			require.NoError(t, err)
+			require.Same(t, tc.res, res)
+			require.Equal(t, tc.wantSaved, saved)
+			if tc.wantSaved {
+				require.Equal(t, "key-a", vault.value("alice", keyed, "X-Api-Key"))
+			} else {
+				require.Empty(t, vault.creds)
+			}
+		})
+	}
+}
+
+// A write that fails after the install leaves the install standing: it is
+// answered, with nothing saved, rather than turned into an error.
+func TestPrincipalUserHeaders_InstallWithValuesKeepsTheInstallWhenTheWriteFails(t *testing.T) {
+	ctx := context.Background()
+	gw := ids.New[ids.GatewayKind]()
+	keyed := headerRegistry(gw, "keyed", "Keyed")
+	installer := &stubInstaller{res: &InstallResult{InstanceID: "inst-1", RegistryID: keyed.ID}}
+	s := newInstallingUserHeadersT(t, installer, &fakeInstalls{}, &fakeRegistries{items: []*registrydomain.Registry{keyed}}, refusingVault{newMemVault()})
+
+	res, saved, err := s.InstallWithValues(ctx, installWith(gw, keyed, "keyed"), map[string]string{"X-Api-Key": "key-a"})
+	require.NoError(t, err)
+	require.False(t, saved)
+	require.Equal(t, "inst-1", res.InstanceID)
 }

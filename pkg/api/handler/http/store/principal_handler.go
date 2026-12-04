@@ -201,7 +201,7 @@ func (h *PrincipalHandler) Disconnect(c *fiber.Ctx) error {
 
 // Install godoc
 // @Summary      Install or request a Store server for a principal
-// @Description  Runs the Store installer as the given user (their live access level applies): installs at once when allowed, records an approval request otherwise. Same outcome the user's own client would get.
+// @Description  Runs the Store installer as the given user (their live access level applies): installs at once when allowed, records an approval request otherwise. Same outcome the user's own client would get. The signed-in user installing for themselves may send user_header_values (with instance_id): their own values for the headers the instance asks each user for, checked before the install is recorded and stored right after it, never echoed back. user_headers_saved is true once they are stored. It is absent when the install recorded nothing to keep them for, or the write failed after the install; the server then asks the user for them again.
 // @Tags         store
 // @Accept       json
 // @Produce      json
@@ -210,9 +210,10 @@ func (h *PrincipalHandler) Disconnect(c *fiber.Ctx) error {
 // @Param        body        body      storerequest.Install  true  "Who and what"
 // @Success      200         {object}  storeresponse.Install
 // @Failure      401         {object}  httpio.ErrorBody
+// @Failure      403         {object}  httpio.ErrorBody  "user_header_values sent for someone other than the signed-in caller"
 // @Failure      404         {object}  httpio.ErrorBody
 // @Failure      409         {object}  httpio.ErrorBody  "The principal's access level is None"
-// @Failure      422         {object}  httpio.ErrorBody
+// @Failure      422         {object}  httpio.ErrorBody  "Invalid request, or a user_header_values entry the instance refuses; nothing is installed"
 // @Router       /v1/gateways/{gateway_id}/store/principal/installs [post]
 func (h *PrincipalHandler) Install(c *fiber.Ctx) error {
 	if h.installer == nil {
@@ -238,7 +239,7 @@ func (h *PrincipalHandler) Install(c *fiber.Ctx) error {
 		registryID = parsed
 	}
 	code := strings.TrimSpace(req.Code)
-	res, err := h.installer.InstallFor(c.UserContext(), appstore.OnBehalfInstallRequest{
+	in := appstore.OnBehalfInstallRequest{
 		GatewayID:    gatewayID,
 		PrincipalSub: req.PrincipalSub,
 		Code:         code,
@@ -246,7 +247,18 @@ func (h *PrincipalHandler) Install(c *fiber.Ctx) error {
 		RegistryID:   registryID,
 		Reason:       strings.TrimSpace(req.Reason),
 		Actor:        callerActor(c),
-	})
+	}
+	var res *appstore.InstallResult
+	saved := false
+	if len(req.UserHeaderValues) > 0 {
+		if err := h.admitInstallUserHeaders(c, registryID, req.PrincipalSub); err != nil {
+			return httpio.WriteError(c, err)
+		}
+		res, saved, err = h.userHeaders.InstallWithValues(c.UserContext(), in, req.UserHeaderValues)
+		err = userHeaderError(err)
+	} else {
+		res, err = h.installer.InstallFor(c.UserContext(), in)
+	}
 	// Outside the user's access the install is a request, and a request carries
 	// the requester's words. The caller asked for an install because its view of
 	// their access level was stale, so answer with what is actually needed
@@ -272,7 +284,31 @@ func (h *PrincipalHandler) Install(c *fiber.Ctx) error {
 	for _, choice := range res.InstanceChoices {
 		out.InstanceChoices = append(out.InstanceChoices, storeresponse.InstanceChoice{RegistryID: choice.RegistryID.String(), Name: choice.Name})
 	}
+	if !res.RegistryID.IsNil() {
+		out.RegistryID = res.RegistryID.String()
+	}
+	out.UserHeadersSaved = saved
 	return httpio.WriteOK(c, out)
+}
+
+// admitInstallUserHeaders admits the per-user header values an install
+// carries. They are the installing person's own, so only that person may send
+// them, signed in, and they need the instance they are for.
+func (h *PrincipalHandler) admitInstallUserHeaders(c *fiber.Ctx, registryID ids.RegistryID, principalSub string) error {
+	if h.userHeaders == nil {
+		return fmt.Errorf("store user headers: %w", commonerrors.ErrNotFound)
+	}
+	if registryID.IsNil() {
+		return fmt.Errorf("instance_id is required with user_header_values: %w", commonerrors.ErrValidation)
+	}
+	_, owner, err := selfScope(c)
+	if err != nil {
+		return err
+	}
+	if owner != strings.TrimSpace(principalSub) {
+		return fmt.Errorf("user_header_values can only be sent for yourself: %w", commonerrors.ErrForbidden)
+	}
+	return nil
 }
 
 // ConnectLink godoc

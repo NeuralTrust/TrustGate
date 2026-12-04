@@ -44,6 +44,27 @@ type fakeUserHeaders struct {
 	values   map[string]string
 	header   string
 	calls    int
+
+	// InstallWithValues answers installRes, saved and installErr; installs
+	// counts the calls and code is the Store code the last one named.
+	installRes *appstore.InstallResult
+	installErr error
+	installs   int
+	code       string
+	saved      bool
+}
+
+func (f *fakeUserHeaders) InstallWithValues(
+	_ context.Context,
+	in appstore.OnBehalfInstallRequest,
+	values map[string]string,
+) (*appstore.InstallResult, bool, error) {
+	f.installs++
+	f.sub, f.registry, f.code, f.values = in.PrincipalSub, in.RegistryID, in.Code, values
+	if f.installErr != nil {
+		return nil, false, f.installErr
+	}
+	return f.installRes, f.saved, nil
 }
 
 func (f *fakeUserHeaders) List(_ context.Context, _ ids.GatewayID, sub string) ([]appstore.PrincipalUserHeaderServer, error) {
