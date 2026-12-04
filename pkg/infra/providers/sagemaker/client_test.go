@@ -16,7 +16,6 @@ package sagemaker
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -33,10 +32,24 @@ import (
 const chatCompletion = `{"id":"cmpl-1","object":"chat.completion","model":"org/example-model","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`
 
 type fakeRuntime struct {
-	in   *sagemakerruntime.InvokeEndpointInput
-	out  *sagemakerruntime.InvokeEndpointOutput
-	err  error
-	hits int
+	in       *sagemakerruntime.InvokeEndpointInput
+	out      *sagemakerruntime.InvokeEndpointOutput
+	err      error
+	hits     int
+	streamIn *sagemakerruntime.InvokeEndpointWithResponseStreamInput
+	stream   eventStream
+}
+
+func (f *fakeRuntime) InvokeEndpointStream(
+	_ context.Context,
+	in *sagemakerruntime.InvokeEndpointWithResponseStreamInput,
+) (eventStream, error) {
+	f.hits++
+	f.streamIn = in
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.stream, nil
 }
 
 func (f *fakeRuntime) InvokeEndpoint(
@@ -265,10 +278,4 @@ func TestGetOrCreateClient_ReferencedCredentialsReplaceTheRegistrysOlderClient(t
 func TestGetOrCreateClient_RejectsMissingCredentials(t *testing.T) {
 	_, err := NewSageMakerClient().(*client).getOrCreateClient(context.Background(), providers.Credentials{})
 	require.ErrorIs(t, err, errCredentialsRequired)
-}
-
-func TestCompletionsStream_NotYetSupported(t *testing.T) {
-	_, err := NewSageMakerClient().CompletionsStream(context.Background(), testConfig(nil), nil)
-	require.Error(t, err)
-	assert.False(t, errors.Is(err, errCredentialsRequired))
 }

@@ -44,7 +44,10 @@ import (
 // role.
 const SessionName = "SageMakerClientSession"
 
-const jsonContentType = "application/json"
+const (
+	jsonContentType        = "application/json"
+	eventStreamContentType = "text/event-stream"
+)
 
 // UnsupportedPayloadMessage is the error a caller gets when the endpoint
 // answers with something other than an OpenAI chat completion.
@@ -60,6 +63,22 @@ type runtimeAPI interface {
 		params *sagemakerruntime.InvokeEndpointInput,
 		optFns ...func(*sagemakerruntime.Options),
 	) (*sagemakerruntime.InvokeEndpointOutput, error)
+	InvokeEndpointStream(ctx context.Context, params *sagemakerruntime.InvokeEndpointWithResponseStreamInput) (eventStream, error)
+}
+
+type sdkRuntime struct {
+	*sagemakerruntime.Client
+}
+
+func (r sdkRuntime) InvokeEndpointStream(
+	ctx context.Context,
+	params *sagemakerruntime.InvokeEndpointWithResponseStreamInput,
+) (eventStream, error) {
+	out, err := r.InvokeEndpointWithResponseStream(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	return out.GetStream(), nil
 }
 
 type client struct {
@@ -72,7 +91,11 @@ type client struct {
 func NewSageMakerClient() providers.Client {
 	c := &client{}
 	c.runtimeFor = func(ctx context.Context, credentials providers.Credentials) (runtimeAPI, error) {
-		return c.getOrCreateClient(ctx, credentials)
+		cl, err := c.getOrCreateClient(ctx, credentials)
+		if err != nil {
+			return nil, err
+		}
+		return sdkRuntime{Client: cl}, nil
 	}
 	return c
 }
@@ -106,11 +129,24 @@ func (c *client) Completions(
 }
 
 func (c *client) CompletionsStream(
-	_ context.Context,
-	_ *providers.Config,
-	_ []byte,
+	ctx context.Context,
+	cfg *providers.Config,
+	reqBody []byte,
 ) (iter.Seq2[[]byte, error], error) {
-	return nil, errors.New("sagemaker: streaming is not supported yet")
+	opts, body, err := prepare(cfg, reqBody)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := c.runtimeFor(ctx, cfg.Credentials)
+	if err != nil {
+		return nil, err
+	}
+
+	es, err := rt.InvokeEndpointStream(ctx, streamInput(opts, body))
+	if err != nil {
+		return nil, backendError(err)
+	}
+	return normalizeStream(providers.StreamResponse(ctx, payloadBody(ctx, es))), nil
 }
 
 func prepare(cfg *providers.Config, reqBody []byte) (providers.SageMakerOptions, []byte, error) {
@@ -159,6 +195,22 @@ func invokeInput(opts providers.SageMakerOptions, body []byte) *sagemakerruntime
 		Body:         body,
 		ContentType:  aws.String(jsonContentType),
 		Accept:       aws.String(jsonContentType),
+	}
+	if opts.InferenceComponent != "" {
+		in.InferenceComponentName = aws.String(opts.InferenceComponent)
+	}
+	if opts.TargetVariant != "" {
+		in.TargetVariant = aws.String(opts.TargetVariant)
+	}
+	return in
+}
+
+func streamInput(opts providers.SageMakerOptions, body []byte) *sagemakerruntime.InvokeEndpointWithResponseStreamInput {
+	in := &sagemakerruntime.InvokeEndpointWithResponseStreamInput{
+		EndpointName: aws.String(opts.EndpointName),
+		Body:         body,
+		ContentType:  aws.String(jsonContentType),
+		Accept:       aws.String(eventStreamContentType),
 	}
 	if opts.InferenceComponent != "" {
 		in.InferenceComponentName = aws.String(opts.InferenceComponent)
