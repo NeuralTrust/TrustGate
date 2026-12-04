@@ -75,6 +75,11 @@ message Snapshot {
   // portal (storeaccess.AgentAccess as JSON). A data plane built before this
   // field ignores it and offers no agent until it reads the field.
   repeated StoreAgentAccess store_agent_access = 19;
+  // The confidential OAuth clients an admin registered for the gateways in
+  // this snapshot (oauthclient.Client as JSON, secrets as SHA-256 digests).
+  // A data plane built before this field ignores it and refuses those clients
+  // at the token endpoint until it reads the field.
+  repeated OAuthClient oauth_clients = 20;
 }
 
 // KeyGroupBudget is one directory group's budget on a gateway
@@ -141,6 +146,12 @@ message StoreEveryone {
 // (storeaccess.AgentAccess as JSON): all | selected | none for everyone, a
 // group or a user.
 message StoreAgentAccess {
+  bytes json = 1;
+}
+
+// OAuthClient is one confidential OAuth client of a gateway
+// (oauthclient.Client as JSON).
+message OAuthClient {
   bytes json = 1;
 }
 

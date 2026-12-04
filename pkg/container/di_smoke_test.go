@@ -29,6 +29,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/container/modules"
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	storeaccessdomain "github.com/NeuralTrust/TrustGate/pkg/domain/storeaccess"
 	vaultdomain "github.com/NeuralTrust/TrustGate/pkg/domain/vault"
@@ -193,6 +194,11 @@ func TestDISmoke_DBLessDataPlane_ResolvesNamedServer(t *testing.T) {
 				// The Store's agent tools are wired only when both resolve.
 				if err := c.Invoke(func(storeaccessdomain.AgentAccessReader, *appa2a.Forwarder) {}); err != nil {
 					t.Fatalf("Invoke(agent access reader + a2a forwarder): %v", err)
+				}
+				// The token endpoint authenticates confidential OAuth clients
+				// from the snapshot on a plane with no database.
+				if err := c.Invoke(func(oauthclientdomain.Finder) {}); err != nil {
+					t.Fatalf("Invoke(oauth client finder): %v", err)
 				}
 				invErr = c.Invoke(func(p dblessMCPServerParam) { resolve(dblessServerParam{Srv: p.Srv}) })
 			case "agent":

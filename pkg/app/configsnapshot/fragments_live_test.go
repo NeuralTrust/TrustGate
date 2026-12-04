@@ -27,6 +27,7 @@ import (
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	keygroupdomain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	ratelimitdomain "github.com/NeuralTrust/TrustGate/pkg/domain/ratelimit"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -89,6 +90,12 @@ func TestFragmentsMatchLiveCompile(t *testing.T) {
 			acme.String(): {
 				{GatewayID: acme, PrincipalType: storeaccessdomain.PrincipalGroup, PrincipalID: "eng", Mode: "selected", RegistryIDs: []ids.RegistryID{ids.New[ids.RegistryKind]()}},
 				{GatewayID: acme, PrincipalType: storeaccessdomain.PrincipalAll, Mode: "all"},
+			},
+		}}),
+		appsnapshot.WithOAuthClients(fakeOAuthClients{byGateway: map[string][]*oauthclientdomain.Client{
+			acme.String(): {
+				{ClientID: "agwc-2", GatewayID: acme, Name: "Copilot", Kind: oauthclientdomain.KindM365Copilot, SecretHash: oauthclientdomain.HashSecret("tgcs_2")},
+				{ClientID: "agwc-1", GatewayID: acme, Name: "Copilot", Kind: oauthclientdomain.KindM365Copilot, SecretHash: oauthclientdomain.HashSecret("tgcs_1")},
 			},
 		}}),
 		appsnapshot.WithPlaygroundTokenKeys([]readmodel.VerificationKey{{KID: "k2", PEM: "b"}, {KID: "k1", PEM: "a"}}),

@@ -22,6 +22,7 @@ import (
 	consumerhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/consumer"
 	gatewayhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/gateway"
 	keygrouphttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/keygroup"
+	oauthclienthttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/oauthclient"
 	playgroundhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/playground"
 	policyhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/policy"
 	registryhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/registry"
@@ -163,6 +164,10 @@ type AdminRouterDeps struct {
 	// KeyGroupBudgets serves the budgets of directory groups' keys. Present
 	// only on the full plane.
 	KeyGroupBudgets *keygrouphttp.BudgetHandler
+	// OAuthClients serves the confidential OAuth clients of a gateway (the one
+	// Microsoft 365 Copilot signs people in to the Store with). Present only on
+	// the full plane.
+	OAuthClients *oauthclienthttp.Handler
 }
 
 type adminRouter struct {
@@ -337,6 +342,18 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 		keyGroups.Get("/budgets", r.deps.KeyGroupBudgets.List)
 		keyGroups.Put("/:group_id/budget", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.KeyGroupBudgets.Set)
 		keyGroups.Delete("/:group_id/budget", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.KeyGroupBudgets.Delete)
+	}
+
+	// An OAuth client is a credential that signs people in to the gateway, so
+	// gateway access is on auths. Registering, rotating and revoking one is a
+	// person's act, recorded under their name: a service credential may list
+	// the clients and never issue or revoke a secret.
+	if r.deps.OAuthClients != nil {
+		clients := gw.Group("/:gateway_id/oauth-clients", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceAuths))
+		clients.Get("", r.deps.OAuthClients.List)
+		clients.Post("", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.Create)
+		clients.Post("/:client_id/rotate-secret", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.RotateSecret)
+		clients.Delete("/:client_id", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.Delete)
 	}
 
 	auths := gw.Group("/:gateway_id/auths", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceAuths))

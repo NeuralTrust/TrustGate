@@ -30,6 +30,7 @@ import (
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	keygroupdomain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
+	oauthclientdomain "github.com/NeuralTrust/TrustGate/pkg/domain/oauthclient"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	storeaccessdomain "github.com/NeuralTrust/TrustGate/pkg/domain/storeaccess"
@@ -746,6 +747,69 @@ func TestCompilerShipsStoreEveryone(t *testing.T) {
 			}
 			if got := scoped.Data().StoreEveryone; len(got) != 1 || got[0].GatewayID != other {
 				t.Fatalf("a scoped snapshot carries its own gateway's object only, got %+v", got)
+			}
+		})
+	}
+}
+
+type fakeOAuthClients struct {
+	byGateway map[string][]*oauthclientdomain.Client
+}
+
+func (f fakeOAuthClients) ListByGateway(_ context.Context, gatewayID ids.GatewayID) ([]*oauthclientdomain.Client, error) {
+	return f.byGateway[gatewayID.String()], nil
+}
+
+func (f fakeOAuthClients) List(_ context.Context, page, _ int) ([]*oauthclientdomain.Client, int, error) {
+	if page > 1 {
+		return nil, 0, nil
+	}
+	var items []*oauthclientdomain.Client
+	for _, rows := range f.byGateway {
+		items = append(items, rows...)
+	}
+	return items, len(items), nil
+}
+
+func TestCompilerShipsOAuthClients(t *testing.T) {
+	gw := mustGatewayID(t, "11111111-1111-1111-1111-111111111111")
+	other := mustGatewayID(t, "33333333-3333-3333-3333-333333333333")
+	corrupt := mustGatewayID(t, "22222222-2222-2222-2222-222222222222")
+	clients := fakeOAuthClients{byGateway: map[string][]*oauthclientdomain.Client{
+		gw.String(): {
+			{ClientID: "agwc-b", GatewayID: gw, Name: "Copilot B", Kind: oauthclientdomain.KindM365Copilot},
+			{ClientID: "agwc-a", GatewayID: gw, Name: "Copilot A", Kind: oauthclientdomain.KindM365Copilot},
+		},
+		other.String(): {{ClientID: "agwc-c", GatewayID: other, Name: "Copilot C", Kind: oauthclientdomain.KindM365Copilot}},
+	}}
+	perGateway := fakeRegistries{errByGateway: map[string]error{corrupt.String(): fmt.Errorf("decrypt auth: %w", commonerrors.ErrCorruptData)}}
+
+	for name, registries := range map[string]fakeRegistries{"bulk": {}, "per gateway": perGateway} {
+		t.Run(name, func(t *testing.T) {
+			compiler := appsnapshot.NewCompiler(
+				fakeGateways{items: []*gatewaydomain.Gateway{{ID: gw}, {ID: other}, {ID: corrupt}}},
+				fakeConsumers{}, registries, fakePolicies{}, fakeAuths{}, fakeCatalog{}, nil,
+				appsnapshot.WithOAuthClients(clients),
+			)
+			snapshot, err := compiler.Compile(context.Background())
+			if err != nil {
+				t.Fatalf("compile: %v", err)
+			}
+			if c := snapshot.OAuthClient("agwc-a"); c == nil || c.GatewayID != gw {
+				t.Fatalf("agwc-a = %+v", c)
+			}
+			if rows := snapshot.Data().OAuthClients; len(rows) != 3 || rows[0].ClientID != "agwc-a" || rows[1].ClientID != "agwc-b" {
+				t.Fatalf("every gateway's clients ride the global snapshot, sorted by gateway then id, got %+v", rows)
+			}
+			scoped, err := compiler.CompileFor(context.Background(), other.String())
+			if err != nil {
+				t.Fatalf("compile for %s: %v", other, err)
+			}
+			if rows := scoped.Data().OAuthClients; len(rows) != 1 || rows[0].ClientID != "agwc-c" {
+				t.Fatalf("a scoped snapshot carries its own gateway's clients only, got %+v", rows)
+			}
+			if scoped.OAuthClient("agwc-a") != nil {
+				t.Fatal("another gateway's client must not reach a scoped snapshot")
 			}
 		})
 	}

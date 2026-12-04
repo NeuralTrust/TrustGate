@@ -26,6 +26,7 @@ import (
 	consumerhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/consumer"
 	gatewayhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/gateway"
 	keygrouphttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/keygroup"
+	oauthclienthttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/oauthclient"
 	playgroundhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/playground"
 	policyhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/policy"
 	registryhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/registry"
@@ -147,6 +148,7 @@ type adminRouterParams struct {
 	StoreMaterialize *storehttp.MaterializeHandler
 	StoreLLMKey      *storehttp.LLMKeyHandler
 	KeyGroupBudgets  *keygrouphttp.BudgetHandler `optional:"true"`
+	OAuthClients     *oauthclienthttp.Handler    `optional:"true"`
 }
 
 type adminServerParams struct {
@@ -250,6 +252,7 @@ func ServerAdmin(c *container.Container) error {
 				StoreMaterialize:          p.StoreMaterialize,
 				StoreLLMKey:               p.StoreLLMKey,
 				KeyGroupBudgets:           p.KeyGroupBudgets,
+				OAuthClients:              p.OAuthClients,
 			})
 		},
 		dig.Name("admin"),
