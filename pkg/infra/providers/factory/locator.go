@@ -32,6 +32,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/openai"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/openaicompat"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/openrouter"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/sagemaker"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/vertex"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/watsonx"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/xai"
@@ -57,6 +58,7 @@ const (
 	ProviderMoonshot         = providers.ProviderMoonshot
 	ProviderDigitalOcean     = providers.ProviderDigitalOcean
 	ProviderWatsonx          = providers.ProviderWatsonx
+	ProviderSageMaker        = providers.ProviderSageMaker
 )
 
 //go:generate mockery --name=ProviderLocator --dir=. --output=./mocks --filename=provider_locator_mock.go --case=underscore --with-expecter
@@ -99,6 +101,7 @@ func NewProviderLocator() ProviderLocator {
 			ProviderMoonshot:         moonshot.NewMoonshotClient(),
 			ProviderDigitalOcean:     digitalocean.NewDigitalOceanClient(),
 			ProviderWatsonx:          watsonx.NewWatsonxClient(),
+			ProviderSageMaker:        sagemaker.NewSageMakerClient(),
 		},
 	}
 }

@@ -1,0 +1,274 @@
+// Copyright 2026 NeuralTrust
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package sagemaker
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"testing"
+
+	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/providers"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/sagemakerruntime"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const chatCompletion = `{"id":"cmpl-1","object":"chat.completion","model":"org/example-model","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`
+
+type fakeRuntime struct {
+	in   *sagemakerruntime.InvokeEndpointInput
+	out  *sagemakerruntime.InvokeEndpointOutput
+	err  error
+	hits int
+}
+
+func (f *fakeRuntime) InvokeEndpoint(
+	_ context.Context,
+	in *sagemakerruntime.InvokeEndpointInput,
+	_ ...func(*sagemakerruntime.Options),
+) (*sagemakerruntime.InvokeEndpointOutput, error) {
+	f.hits++
+	f.in = in
+	return f.out, f.err
+}
+
+func newTestClient(rt runtimeAPI) *client {
+	return &client{runtimeFor: func(context.Context, providers.Credentials) (runtimeAPI, error) { return rt, nil }}
+}
+
+func testConfig(options map[string]any) *providers.Config {
+	return &providers.Config{
+		Options: options,
+		Credentials: providers.Credentials{AwsBedrock: &providers.AwsBedrock{
+			Region:    "eu-west-1",
+			AccessKey: "test-access-key",
+			SecretKey: "test-secret-key",
+		}},
+	}
+}
+
+func TestCompletions_SendsTheBodyToTheEndpoint(t *testing.T) {
+	rt := &fakeRuntime{out: &sagemakerruntime.InvokeEndpointOutput{Body: []byte(chatCompletion)}}
+	body := []byte(`{"model":"org/example-model","messages":[{"role":"user","content":"hi"}],"max_tokens":8}`)
+
+	got, err := newTestClient(rt).Completions(context.Background(), testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"}), body)
+	require.NoError(t, err)
+	assert.Equal(t, chatCompletion, string(got))
+
+	require.NotNil(t, rt.in)
+	assert.Equal(t, "example-chat-endpoint", aws.ToString(rt.in.EndpointName))
+	assert.Equal(t, "application/json", aws.ToString(rt.in.ContentType))
+	assert.Equal(t, "application/json", aws.ToString(rt.in.Accept))
+	assert.Nil(t, rt.in.InferenceComponentName)
+	assert.Nil(t, rt.in.TargetVariant)
+	assert.Equal(t, string(body), string(rt.in.Body), "the body is forwarded byte for byte")
+}
+
+func TestCompletions_InferenceComponentAndTargetVariant(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		options   map[string]any
+		component string
+		variant   string
+	}{
+		{name: "component", options: map[string]any{"endpoint_name": "example-chat-endpoint", "inference_component": "example-component"}, component: "example-component"},
+		{name: "variant", options: map[string]any{"endpoint_name": "example-chat-endpoint", "target_variant": "AllTraffic"}, variant: "AllTraffic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &fakeRuntime{out: &sagemakerruntime.InvokeEndpointOutput{Body: []byte(chatCompletion)}}
+			_, err := newTestClient(rt).Completions(context.Background(), testConfig(tc.options), []byte(`{"messages":[]}`))
+			require.NoError(t, err)
+			assert.Equal(t, tc.component, aws.ToString(rt.in.InferenceComponentName))
+			assert.Equal(t, tc.variant, aws.ToString(rt.in.TargetVariant))
+		})
+	}
+}
+
+func TestCompletions_ServedModelNameReplacesTheModel(t *testing.T) {
+	rt := &fakeRuntime{out: &sagemakerruntime.InvokeEndpointOutput{Body: []byte(chatCompletion)}}
+	cfg := testConfig(map[string]any{"endpoint_name": "example-chat-endpoint", "served_model_name": "org/served-model"})
+
+	_, err := newTestClient(rt).Completions(context.Background(), cfg, []byte(`{"model":"client-alias","messages":[],"temperature":0.2}`))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"model":"org/served-model","messages":[],"temperature":0.2}`, string(rt.in.Body))
+}
+
+func TestCompletions_ServedModelNameAddsAMissingModel(t *testing.T) {
+	rt := &fakeRuntime{out: &sagemakerruntime.InvokeEndpointOutput{Body: []byte(chatCompletion)}}
+	cfg := testConfig(map[string]any{"endpoint_name": "example-chat-endpoint", "served_model_name": "org/served-model"})
+
+	_, err := newTestClient(rt).Completions(context.Background(), cfg, []byte(`{"messages":[]}`))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"model":"org/served-model","messages":[]}`, string(rt.in.Body))
+}
+
+func TestCompletions_MalformedBodyWithServedModelName(t *testing.T) {
+	rt := &fakeRuntime{}
+	cfg := testConfig(map[string]any{"endpoint_name": "example-chat-endpoint", "served_model_name": "org/served-model"})
+
+	_, err := newTestClient(rt).Completions(context.Background(), cfg, []byte(`{"model":`))
+	require.Error(t, err)
+	assert.True(t, adapter.IsRequestDecodeError(err))
+	assert.Zero(t, rt.hits)
+}
+
+func TestCompletions_UnsupportedPayloadFormat(t *testing.T) {
+	for name, body := range map[string]string{
+		"tgi generate":  `[{"generated_text":"hi"}]`,
+		"null choices":  `{"choices":null}`,
+		"not json":      `hello`,
+		"choices value": `{"choices":"hi"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := &fakeRuntime{out: &sagemakerruntime.InvokeEndpointOutput{Body: []byte(body)}}
+			_, err := newTestClient(rt).Completions(context.Background(), testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"}), []byte(`{"messages":[]}`))
+
+			be, ok := registry.IsBackendError(err)
+			require.True(t, ok, "got %v", err)
+			assert.Equal(t, http.StatusBadGateway, be.StatusCode)
+			assert.Contains(t, string(be.Body), "unsupported payload format")
+			assert.Contains(t, string(be.Body), "unsupported_payload_format")
+		})
+	}
+}
+
+func TestCompletions_RejectsBadConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  *providers.Config
+		want string
+	}{
+		{name: "missing endpoint", cfg: testConfig(nil), want: "endpoint_name"},
+		{name: "no aws credentials", cfg: &providers.Config{Options: map[string]any{"endpoint_name": "example-chat-endpoint"}}, want: "aws credentials are required"},
+		{name: "malformed region", cfg: func() *providers.Config {
+			cfg := testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"})
+			cfg.Credentials.AwsBedrock.Region = "eu-west-1.attacker.example"
+			return cfg
+		}(), want: "not an AWS region"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &fakeRuntime{}
+			_, err := newTestClient(rt).Completions(context.Background(), tc.cfg, []byte(`{"messages":[]}`))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+			assert.Zero(t, rt.hits)
+		})
+	}
+}
+
+func TestCompletions_RelaysUpstreamErrors(t *testing.T) {
+	upstream := `{"error":{"message":"max_tokens is too large","type":"invalid_request_error"}}`
+	rt := &fakeRuntime{err: modelError(400, upstream)}
+	_, err := newTestClient(rt).Completions(context.Background(), testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"}), []byte(`{"messages":[]}`))
+
+	be, ok := registry.IsBackendError(err)
+	require.True(t, ok)
+	assert.Equal(t, http.StatusBadRequest, be.StatusCode)
+	assert.JSONEq(t, upstream, string(be.Body))
+}
+
+func isolateAWSEnv(t *testing.T) {
+	t.Helper()
+	missing := filepath.Join(t.TempDir(), "missing")
+	t.Setenv("AWS_CONFIG_FILE", missing)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", missing)
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+}
+
+func TestClientKey_ChangesWithEveryCredentialField(t *testing.T) {
+	base := providers.AwsBedrock{Region: "eu-west-1", AccessKey: "a", SecretKey: "s", SessionToken: "t", RoleARN: "r"}
+	key := func(mutate func(*providers.AwsBedrock)) string {
+		a := base
+		mutate(&a)
+		return clientKey(providers.Credentials{AwsBedrock: &a})
+	}
+	same := key(func(*providers.AwsBedrock) {})
+	assert.Equal(t, same, key(func(*providers.AwsBedrock) {}))
+	for name, mutate := range map[string]func(*providers.AwsBedrock){
+		"region":        func(a *providers.AwsBedrock) { a.Region = "eu-central-1" },
+		"access key":    func(a *providers.AwsBedrock) { a.AccessKey = "a2" },
+		"secret key":    func(a *providers.AwsBedrock) { a.SecretKey = "s2" },
+		"session token": func(a *providers.AwsBedrock) { a.SessionToken = "t2" },
+		"role":          func(a *providers.AwsBedrock) { a.RoleARN = "r2" },
+		"use role":      func(a *providers.AwsBedrock) { a.UseRole = true },
+	} {
+		assert.NotEqual(t, same, key(mutate), name)
+	}
+	assert.NotContains(t, same, "s", "the key is a digest, not the secret")
+	assert.Len(t, same, 64)
+}
+
+func TestGetOrCreateClient_PoolsByCredentials(t *testing.T) {
+	isolateAWSEnv(t)
+	c := NewSageMakerClient().(*client)
+	creds := testConfig(nil).Credentials
+
+	first, err := c.getOrCreateClient(context.Background(), creds)
+	require.NoError(t, err)
+	again, err := c.getOrCreateClient(context.Background(), creds)
+	require.NoError(t, err)
+	assert.Same(t, first, again)
+
+	rotated := testConfig(nil).Credentials
+	rotated.AwsBedrock.SessionToken = "rotated"
+	other, err := c.getOrCreateClient(context.Background(), rotated)
+	require.NoError(t, err)
+	assert.NotSame(t, first, other)
+}
+
+func TestGetOrCreateClient_ReferencedCredentialsReplaceTheRegistrysOlderClient(t *testing.T) {
+	isolateAWSEnv(t)
+	c := NewSageMakerClient().(*client)
+	withRef := func(poolKey, secret string) providers.Credentials {
+		creds := testConfig(nil).Credentials
+		creds.AwsBedrock.SecretKey = secret
+		creds.PoolKey = poolKey
+		return creds
+	}
+
+	_, err := c.getOrCreateClient(context.Background(), withRef("ref:reg-a:v1", "s1"))
+	require.NoError(t, err)
+	_, err = c.getOrCreateClient(context.Background(), withRef("ref:reg-b:v1", "s1"))
+	require.NoError(t, err)
+	_, err = c.getOrCreateClient(context.Background(), withRef("ref:reg-a:v2", "s2"))
+	require.NoError(t, err)
+
+	var keys []string
+	c.clientPool.Range(func(k, _ any) bool {
+		keys = append(keys, k.(string))
+		return true
+	})
+	assert.Len(t, keys, 2)
+	for _, k := range keys {
+		assert.NotContains(t, k, "ref:reg-a:v1:")
+	}
+}
+
+func TestGetOrCreateClient_RejectsMissingCredentials(t *testing.T) {
+	_, err := NewSageMakerClient().(*client).getOrCreateClient(context.Background(), providers.Credentials{})
+	require.ErrorIs(t, err, errCredentialsRequired)
+}
+
+func TestCompletionsStream_NotYetSupported(t *testing.T) {
+	_, err := NewSageMakerClient().CompletionsStream(context.Background(), testConfig(nil), nil)
+	require.Error(t, err)
+	assert.False(t, errors.Is(err, errCredentialsRequired))
+}

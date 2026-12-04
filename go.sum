@@ -47,6 +47,8 @@ github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.24 h1:jGzHjc
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.24/go.mod h1:uJt75pK2cEyY80F5C+DK9YkCkJWsMkJViHxLYZRHl8Y=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.10 h1:3nCD0vZOTTMypcaEEJW0rAWqEgUXVzfmNn3dDI1IQ7I=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.10/go.mod h1:KJbydA7vvlrQSceENaM/C//yI18Rt36x//hG0Bw3uW0=
+github.com/aws/aws-sdk-go-v2/service/sagemakerruntime v1.50.2 h1:/hcBRv1Ya1NZ3AgOhf4U6HgH1sA0BD7sYZWvqtpKpzo=
+github.com/aws/aws-sdk-go-v2/service/sagemakerruntime v1.50.2/go.mod h1:fnWKZG6V8+8vK5j3OStd1LEt1GiZqfPd6o+hxm+1VA8=
 github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.50.10 h1:cOnEu/cis8ipbnmrl7IW16gbpOxKr5kNc0rg9hjokLI=
 github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.50.10/go.mod h1:UEo3DHBXhJDD7cabDqcdD66z5PNtUhIM2EeTkX3gUV0=
 github.com/aws/aws-sdk-go-v2/service/signin v1.12.3 h1:8cQxxirJ0d0tvmS89hYUpnVArXIKlzwRyiaSfdaokvQ=
