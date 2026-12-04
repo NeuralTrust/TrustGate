@@ -388,4 +388,17 @@ func TestBackend_Validate_SageMakerRegion(t *testing.T) {
 	if _, err := NewLLMRegistry(gwID, "sm-api-key", "", apiKey); !errors.Is(err, ErrInvalidRegistry) {
 		t.Errorf("api_key auth: err = %v, want ErrInvalidRegistry", err)
 	}
+
+	strayAWS := target("eu-west-1")
+	strayAWS.Auth = NewAPIKeyAuth("test-key")
+	strayAWS.Auth.AWS = &AWSAuth{Region: "eu-west-1"}
+	if _, err := NewLLMRegistry(gwID, "sm-stray-aws", "", strayAWS); !errors.Is(err, ErrInvalidRegistry) {
+		t.Errorf("api_key auth with an aws block: err = %v, want ErrInvalidRegistry", err)
+	}
+
+	noAuth := target("eu-west-1")
+	noAuth.Auth = nil
+	if err := noAuth.validate(false); !errors.Is(err, ErrInvalidRegistry) {
+		t.Errorf("no auth: err = %v, want ErrInvalidRegistry", err)
+	}
 }

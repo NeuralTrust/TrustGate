@@ -21,7 +21,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -295,9 +297,8 @@ func TestGetOrCreateClient_RetriesOnlyRequestsNeverSent(t *testing.T) {
 	assert.Equal(t, 2, retryer.MaxAttempts())
 
 	notSentErrs := map[string]error{
-		"dial":                    &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("i/o timeout")},
-		"temporary dns":           &net.DNSError{Err: "server misbehaving", Name: "runtime.sagemaker.eu-west-1.amazonaws.com", IsTemporary: true},
-		"refused":                 &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNREFUSED},
+		"dial refused":            &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)},
+		"temporary dns":           &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "server misbehaving", Name: "runtime.sagemaker.eu-west-1.amazonaws.com", IsTemporary: true}},
 		"server closed idle conn": errors.New("Post \"https://runtime.sagemaker.eu-west-1.amazonaws.com\": http: server closed idle connection"),
 	}
 	for name, err := range notSentErrs {
@@ -305,7 +306,9 @@ func TestGetOrCreateClient_RetriesOnlyRequestsNeverSent(t *testing.T) {
 	}
 	sentErrs := map[string]error{
 		"reset after send": &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET},
-		"dns not found":    &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true},
+		"dns not found":    &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true}},
+		"dns timeout":      &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "i/o timeout", Name: "x", IsTemporary: true, IsTimeout: true}},
+		"dial timeout":     &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded},
 		"service 500":      awsResponseError(http.StatusInternalServerError, &smithy.GenericAPIError{Code: "InternalFailure"}),
 		"throttled":        &smithy.GenericAPIError{Code: "ThrottlingException"},
 		"container error":  modelError(500, "boom"),
@@ -314,4 +317,16 @@ func TestGetOrCreateClient_RetriesOnlyRequestsNeverSent(t *testing.T) {
 	for name, err := range sentErrs {
 		assert.False(t, retryer.IsErrorRetryable(err), name)
 	}
+}
+
+func TestServerClosedIdleMatchesNetHTTP(t *testing.T) {
+	goroot, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		t.Skip("go toolchain not available")
+	}
+	src, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(goroot)), "src", "net", "http", "transport.go"))
+	if err != nil {
+		t.Skip("Go sources not available")
+	}
+	assert.Contains(t, string(src), `errors.New("`+serverClosedIdle+`")`)
 }

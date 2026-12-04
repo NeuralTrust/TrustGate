@@ -23,6 +23,7 @@ import (
 	"io"
 	"iter"
 	"net/http"
+	"strconv"
 	"sync"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
@@ -59,7 +60,7 @@ type eventStream interface {
 func payloadBody(ctx context.Context, es eventStream) io.ReadCloser {
 	pr, pw := io.Pipe()
 	body := &streamBody{PipeReader: pr, es: es, closed: make(chan struct{})}
-	body.stop = context.AfterFunc(ctx, func() { _ = body.Close() })
+	body.stop = context.AfterFunc(ctx, body.shutdown)
 	go func() {
 		events := es.Events()
 		for {
@@ -95,14 +96,21 @@ type streamBody struct {
 	stop      func() bool
 }
 
+// Close is only reachable once payloadBody has returned, so stop is set. The
+// AfterFunc callback may run before that assignment, which is why it calls
+// shutdown and never touches stop.
 func (b *streamBody) Close() error {
+	b.stop()
+	b.shutdown()
+	return nil
+}
+
+func (b *streamBody) shutdown() {
 	b.closeOnce.Do(func() {
-		b.stop()
 		close(b.closed)
 		_ = b.PipeReader.Close()
 		_ = b.es.Close()
 	})
-	return nil
 }
 
 // normalizeStream turns the container's lines into OpenAI SSE events: one
@@ -185,13 +193,40 @@ type streamChunk struct {
 	} `json:"choices"`
 	Error   json.RawMessage `json:"error"`
 	Object  string          `json:"object"`
-	Message string          `json:"message"`
-	Code    int             `json:"code"`
+	Message json.RawMessage `json:"message"`
+	Code    json.RawMessage `json:"code"`
 }
 
 // legacyErrorObject is how older vLLM servers stream an error: a flat object
 // rather than OpenAI's {"error": {...}}.
 const legacyErrorObject = "error"
+
+// legacyErrorStatus reads the code of a legacy error object, which servers send
+// as a number or as a quoted number, and falls back to 500.
+func legacyErrorStatus(raw json.RawMessage) int {
+	var code int
+	if json.Unmarshal(raw, &code) != nil {
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return http.StatusInternalServerError
+		}
+		if n, err := strconv.Atoi(text); err == nil {
+			code = n
+		}
+	}
+	if !isErrorStatus(code) {
+		return http.StatusInternalServerError
+	}
+	return code
+}
+
+func legacyErrorMessage(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
+	}
+	return string(raw)
+}
 
 func (s *streamState) finished() bool {
 	if s.open == nil {
@@ -220,11 +255,7 @@ func (s *streamState) observe(line, payload []byte) ([]byte, error) {
 	}
 	if chunk.Object == legacyErrorObject && chunk.Choices == nil {
 		s.upstreamError = true
-		status := chunk.Code
-		if !isErrorStatus(status) {
-			status = http.StatusInternalServerError
-		}
-		return dataLine(nil, adapter.EncodeOpenAIGatewayError(status, "", redact(chunk.Message))), nil
+		return dataLine(nil, adapter.EncodeOpenAIGatewayError(legacyErrorStatus(chunk.Code), "", redact(legacyErrorMessage(chunk.Message)))), nil
 	}
 	if !s.checked {
 		if chunk.Choices == nil {

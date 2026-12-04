@@ -140,8 +140,10 @@ func TestBackendError_STSFailuresDoNotEchoAWS(t *testing.T) {
 		status     int
 		message    string
 	}{
-		{code: "ValidationError", httpStatus: 400, status: http.StatusBadRequest, message: credentialsFailedMessage},
-		{code: "InvalidIdentityToken", httpStatus: 400, status: http.StatusBadRequest, message: credentialsFailedMessage},
+		{code: "ValidationError", httpStatus: 400, status: http.StatusBadGateway, message: credentialsFailedMessage},
+		{code: "InvalidIdentityToken", httpStatus: 400, status: http.StatusBadGateway, message: credentialsFailedMessage},
+		{code: "RegionDisabledException", httpStatus: 403, status: http.StatusForbidden, message: accessDeniedMessage},
+		{code: "IDPCommunicationError", httpStatus: 503, status: http.StatusServiceUnavailable, message: credentialsFailedMessage},
 		{code: "AccessDenied", httpStatus: 403, status: http.StatusForbidden, message: accessDeniedMessage},
 		{code: "ExpiredToken", httpStatus: 400, status: http.StatusUnauthorized, message: credentialsRefusedMessage},
 		{code: "Throttling", httpStatus: 400, status: http.StatusTooManyRequests, message: credentialsFailedMessage},
@@ -209,12 +211,31 @@ func TestBackendError_ServiceErrors(t *testing.T) {
 
 func TestBackendError_RedactsTheAccountID(t *testing.T) {
 	be, ok := registry.IsBackendError(backendError(&types.ValidationError{
-		Message: aws.String("Endpoint example-chat-endpoint of account 000000000000 not found."),
+		Message: aws.String("Inference component of account 000000000000 is not in service."),
 	}))
 	require.True(t, ok)
 	msg := decodeOpenAIError(t, be.Body).Error.Message
 	assert.NotContains(t, msg, "000000000000")
-	assert.Equal(t, "Endpoint example-chat-endpoint of account [account] not found.", msg)
+	assert.Equal(t, "Inference component of account [account] is not in service.", msg)
+}
+
+func TestBackendError_NotFoundDoesNotNameTheEndpoint(t *testing.T) {
+	be, ok := registry.IsBackendError(backendError(&types.ValidationError{
+		Message: aws.String("Endpoint example-chat-endpoint of account 000000000000 not found."),
+	}))
+	require.True(t, ok)
+	assert.Equal(t, http.StatusNotFound, be.StatusCode)
+	assert.Equal(t, notFoundMessage, decodeOpenAIError(t, be.Body).Error.Message)
+}
+
+func TestBackendError_DropsConsoleLinks(t *testing.T) {
+	message := "Received server error (500) from primary with message \"boom\". See https://eu-west-1.console.aws.amazon.com/cloudwatch/home?region=eu-west-1#logEventViewer:group=/aws/sagemaker/Endpoints/example-chat-endpoint in account 000000000000 for more information."
+	be, ok := registry.IsBackendError(backendError(&types.ModelError{Message: aws.String(message), OriginalStatusCode: aws.Int32(500)}))
+	require.True(t, ok)
+	msg := decodeOpenAIError(t, be.Body).Error.Message
+	assert.NotContains(t, msg, "console.aws.amazon.com")
+	assert.NotContains(t, msg, "/aws/sagemaker/Endpoints")
+	assert.Contains(t, msg, "See [link] in account [account]")
 }
 
 func TestBackendError_TransportFailureIsNotABackendError(t *testing.T) {

@@ -33,8 +33,14 @@ import (
 // registry owner's, not the caller's, so it never reaches the client.
 var accountIDPattern = regexp.MustCompile(`\b[0-9]{12}\b`)
 
+// linkPattern matches the console links AWS appends to messages, which point
+// at the registry account's CloudWatch log group for the endpoint.
+var linkPattern = regexp.MustCompile(`https?://\S+`)
+
 const (
 	redactedAccount           = "[account]"
+	redactedLink              = "[link]"
+	notFoundMessage           = "sagemaker: the endpoint or inference component was not found"
 	credentialsRefusedMessage = "sagemaker: AWS rejected the registry's credentials"
 	accessDeniedMessage       = "sagemaker: the registry's AWS identity is not allowed to invoke this endpoint"
 	credentialsFailedMessage  = "sagemaker: could not obtain the registry's AWS credentials"
@@ -56,6 +62,7 @@ func backendError(err error) error {
 	}
 	status := apiErrorStatus(apiErr, err)
 	if fromSTS(err) {
+		status = stsStatus(status)
 		return registry.NewBackendError(status, adapter.EncodeOpenAIGatewayError(status, apiErr.ErrorCode(), stsErrorMessage(status)))
 	}
 	return registry.NewBackendError(status, adapter.EncodeOpenAIGatewayError(status, apiErr.ErrorCode(), apiErrorMessage(status, apiErr)))
@@ -73,6 +80,19 @@ func fromSTS(err error) bool {
 	return false
 }
 
+// stsStatus keeps the STS statuses the proxy acts on: 401 and 403 make it
+// re-read referenced credentials, and 429 and 5xx are retryable. Any other
+// failure to obtain credentials is the registry's configuration, not the
+// caller's request, so it becomes a 502 rather than a 4xx.
+func stsStatus(status int) int {
+	switch {
+	case status == http.StatusUnauthorized, status == http.StatusForbidden,
+		status == http.StatusTooManyRequests, status >= http.StatusInternalServerError:
+		return status
+	}
+	return http.StatusBadGateway
+}
+
 func stsErrorMessage(status int) string {
 	switch status {
 	case http.StatusUnauthorized:
@@ -84,14 +104,17 @@ func stsErrorMessage(status int) string {
 }
 
 // apiErrorMessage is the message a caller sees for an AWS error. When AWS
-// refuses a credential or denies a call, its text names IAM roles and
-// resources of the registry's account, so those get a fixed message instead.
+// refuses a credential, denies a call or cannot find the endpoint, its text
+// names IAM roles and resources of the registry's account, so those get a
+// fixed message instead.
 func apiErrorMessage(status int, apiErr smithy.APIError) string {
 	switch status {
 	case http.StatusUnauthorized:
 		return credentialsRefusedMessage
 	case http.StatusForbidden:
 		return accessDeniedMessage
+	case http.StatusNotFound:
+		return notFoundMessage
 	}
 	return redact(apiErr.ErrorMessage())
 }
@@ -183,5 +206,6 @@ func isOpenAIErrorBody(body string) bool {
 }
 
 func redact(message string) string {
+	message = linkPattern.ReplaceAllString(message, redactedLink)
 	return accountIDPattern.ReplaceAllString(message, redactedAccount)
 }

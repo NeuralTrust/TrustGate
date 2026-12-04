@@ -58,9 +58,9 @@ func (t *LLMTarget) validate(requireAuth bool) error {
 		if err := t.Auth.Validate(); err != nil {
 			return err
 		}
-		if err := validateSageMakerAuth(t); err != nil {
-			return err
-		}
+	}
+	if err := validateSageMakerAuth(t); err != nil {
+		return err
 	}
 	if t.HealthChecks != nil {
 		if err := t.HealthChecks.Validate(); err != nil {
@@ -100,7 +100,7 @@ func validateSageMakerAuth(t *LLMTarget) error {
 	if t.Provider != provider.SageMaker {
 		return nil
 	}
-	if t.Auth.AWS == nil {
+	if t.Auth == nil || t.Auth.Type != AuthTypeAWS || t.Auth.AWS == nil {
 		return fmt.Errorf("%w: a sagemaker registry needs aws auth", ErrInvalidRegistry)
 	}
 	if !provider.ValidAWSRegion(t.Auth.AWS.Region) {

@@ -263,18 +263,18 @@ func (c *client) getOrCreateClient(ctx context.Context, credentials providers.Cr
 	if err != nil {
 		return nil, fmt.Errorf("sagemaker: loading AWS config: %w", err)
 	}
-	cl := sagemakerruntime.NewFromConfig(cfg, withoutRetries)
+	cl := sagemakerruntime.NewFromConfig(cfg, retryUnsentOnce)
 	c.storeClient(key, credentials, cl)
 	return cl, nil
 }
 
-// withoutRetries limits the SDK to one retry of a request that never reached
+// retryUnsentOnce limits the SDK to one retry of a request that never reached
 // SageMaker. The gateway decides whether a failed call is retried or fails
 // over (PROVIDER_MAX_RETRIES and the consumer's fallback), and an SDK retry of
 // anything SageMaker received would repeat a request the endpoint may bill and
 // delay that decision. A request lost before it was sent costs nothing to
 // resend, and net/http does not resend a POST on its own.
-func withoutRetries(o *sagemakerruntime.Options) {
+func retryUnsentOnce(o *sagemakerruntime.Options) {
 	o.Retryer = retry.NewStandard(func(so *retry.StandardOptions) {
 		so.MaxAttempts = 2
 		so.MaxBackoff = notSentRetryBackoff
@@ -283,24 +283,29 @@ func withoutRetries(o *sagemakerruntime.Options) {
 	})
 }
 
-// notSent reports whether err means the request never reached SageMaker: the
-// connection could not be opened, the name did not resolve for a transient
-// reason, or the server had already closed the pooled connection it was
-// written to.
+// notSent reports whether err means the request never reached SageMaker and
+// failed fast: the connection was refused, the name did not resolve for a
+// transient reason other than a timeout, or the server had already closed the
+// pooled connection it was written to. Timeouts are not retried, since a
+// second attempt would double the wait before the gateway can fail over.
 func notSent(err error) aws.Ternary {
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
-		return aws.TrueTernary
-	}
 	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) && dnsErr.IsTemporary && !dnsErr.IsNotFound {
+	if errors.As(err, &dnsErr) {
+		return aws.BoolTernary(dnsErr.IsTemporary && !dnsErr.IsNotFound && !dnsErr.IsTimeout)
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" && !opErr.Timeout() {
 		return aws.TrueTernary
 	}
-	if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(err.Error(), "server closed idle connection") {
+	if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(err.Error(), serverClosedIdle) {
 		return aws.TrueTernary
 	}
 	return aws.FalseTernary
 }
+
+// serverClosedIdle is the text of net/http's unexported errServerClosedIdle,
+// returned for a POST written to a pooled connection the server had closed.
+const serverClosedIdle = "http: server closed idle connection"
 
 // storeClient pools cl. A client built from referenced credentials replaces
 // every earlier one of the same registry, so rotating a referenced value

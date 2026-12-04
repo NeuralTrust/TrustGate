@@ -306,3 +306,41 @@ func TestStream_DataLinesAreRelayedWithoutACopy(t *testing.T) {
 	assert.Equal(t, "data: "+firstChunk, string(dataLine([]byte(firstChunk), []byte(firstChunk))))
 	assert.Equal(t, "data: "+firstChunk, string(dataLine([]byte("data:"+firstChunk), []byte(firstChunk))))
 }
+
+func TestStream_AlreadyCancelledContextClosesSafely(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 200 {
+		stream := newOpenFakeStream()
+		body := payloadBody(ctx, stream)
+		assert.Eventually(t, stream.isClosed, 5*time.Second, time.Millisecond)
+		require.NoError(t, body.Close())
+	}
+}
+
+func TestStream_ErrorChunksWithLooselyTypedFields(t *testing.T) {
+	cases := map[string]struct {
+		chunk   string
+		status  string
+		message string
+	}{
+		"quoted numeric code":    {`{"object":"error","message":"too long","code":"400"}`, "invalid_request_error", "too long"},
+		"non numeric code":       {`{"object":"error","message":"boom","code":"bad_request"}`, "server_error", "boom"},
+		"object message":         {`{"object":"error","message":{"detail":"x"},"code":400}`, "invalid_request_error", `{"detail":"x"}`},
+		"openai error, odd code": {`{"error":{"message":"overloaded"},"code":"server_error"}`, "", ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			lines, err := collect(streamOf(t, newFakeStream(nil, "data: "+tc.chunk+"\n\n"), nil))
+			require.NoError(t, err, "the upstream error settles the stream")
+			last := strings.TrimPrefix(lines[len(lines)-2], "data: ")
+			if tc.status == "" {
+				assert.JSONEq(t, tc.chunk, last)
+				return
+			}
+			e := decodeOpenAIError(t, []byte(last))
+			assert.Equal(t, tc.message, e.Error.Message)
+			assert.Equal(t, tc.status, e.Error.Type)
+		})
+	}
+}
