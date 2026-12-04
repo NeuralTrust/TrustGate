@@ -25,6 +25,7 @@ import (
 
 	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
@@ -153,6 +154,7 @@ func nativeMaskBlocked(plugin string, cause adapter.MaskCause) *appplugins.Plugi
 	return &appplugins.PluginError{
 		StatusCode: http.StatusForbidden,
 		Type:       appplugins.BedrockNativePassthrough,
+		ErrorCode:  errcode.MaskUnsupported,
 		Message:    fmt.Sprintf("policy %s could not mask the call (%s); the call is refused", plugin, cause),
 	}
 }

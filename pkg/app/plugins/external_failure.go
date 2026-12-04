@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
 )
@@ -334,6 +335,7 @@ func UninspectableError(message string) *PluginError {
 		Message:    msg,
 		Headers:    map[string][]string{"Content-Type": {"application/json"}},
 		Body:       uninspectableBody(msg),
+		ErrorCode:  errcode.ContentUninspectable,
 	}
 }
 

@@ -9660,6 +9660,10 @@ const docTemplate = `{
         "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody": {
             "type": "object",
             "properties": {
+                "code": {
+                    "description": "Code is the stable trustgate_* code of a proxy error (pkg/domain/errcode).\nThe admin and control APIs leave it empty, so it is omitted there.",
+                    "type": "string"
+                },
                 "error": {
                     "type": "string"
                 },

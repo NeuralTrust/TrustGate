@@ -244,6 +244,7 @@ func (p *Plugin) InspectSegment(
 			Block:        true,
 			Type:         typeModelArmorBlocked,
 			Message:      blockMessage(cfg),
+			ErrorCode:    res.block.errorCode(),
 			Fingerprints: findingFingerprints(in.Mode, res.block),
 		}, nil
 	case res.anonymize != nil:

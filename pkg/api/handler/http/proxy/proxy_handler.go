@@ -39,6 +39,7 @@ import (
 	commonerrors "github.com/NeuralTrust/TrustGate/pkg/common/errors"
 	"github.com/NeuralTrust/TrustGate/pkg/common/requestmeta"
 	domainconsumer "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -302,7 +303,7 @@ func (h *ForwardedHandler) handleStore(c *fiber.Ctx, route apiresolver.ProxyRout
 	}
 	if limited != nil {
 		preparePlanRateLimitBody(reqCtx, limited)
-		relayHeaders(c, limited.Headers)
+		relayHeaders(c, limited.Headers, stampErrorCode(limited))
 		return c.Status(limited.StatusCode).Send(limited.Body)
 	}
 	consumer := sel.Link.Consumer
@@ -344,7 +345,7 @@ func (h *ForwardedHandler) forward(c *fiber.Ctx, in appproxy.ForwardInput) error
 	if in.Request.IsBedrockNative() {
 		envelopeNativeError(result)
 	}
-	relayHeaders(c, result.Headers)
+	relayHeaders(c, result.Headers, stampErrorCode(result))
 
 	if result.Stream != nil {
 		streaming = true
@@ -455,17 +456,34 @@ func envelopeNativeError(result *appproxy.ForwardResult) {
 }
 
 // preparePlanRateLimitBody turns a flat plan burst or quota 429 into the
-// ingress dialect before it is written. Native Bedrock is left flat:
-// envelopeNativeError wraps that shape in the AWS envelope. Retry-After is
-// already on the result and is not touched.
+// ingress dialect before it is written, and names the plan in its error code.
+// Native Bedrock keeps the flat body: envelopeNativeError wraps that shape in
+// the AWS envelope. Retry-After is already on the result and is not touched.
 func preparePlanRateLimitBody(req *infracontext.RequestContext, result *appproxy.ForwardResult) {
-	if result == nil || req == nil || req.IsBedrockNative() {
+	if req == nil {
 		return
 	}
-	result.Body = appproxy.RewritePlanRateLimitBody(req, result.StatusCode, result.Headers, result.Body)
+	appproxy.RewritePlanRateLimit(req, result)
 }
 
-func relayHeaders(c *fiber.Ctx, headers map[string][]string) {
+// stampErrorCode adds the code of an error the gateway answered itself to its
+// final client body (errcode.Inject) and returns it for relayHeaders to send
+// as the errcode.Header header. Any other result keeps its body and gets "".
+func stampErrorCode(result *appproxy.ForwardResult) errcode.Code {
+	if result == nil || result.ErrorCode == "" || result.Stream != nil || result.StatusCode < fiber.StatusBadRequest {
+		return ""
+	}
+	result.Body = errcode.Inject(result.Body, result.ErrorCode)
+	return result.ErrorCode
+}
+
+// canonicalErrorCodeHeader is errcode.Header as textproto spells it.
+var canonicalErrorCodeHeader = textproto.CanonicalMIMEHeaderKey(errcode.Header)
+
+// relayHeaders writes the result headers the client may see, and the
+// errcode.Header of code when it is set. An errcode.Header from the upstream
+// is never relayed: the header marks a gateway error and nothing else.
+func relayHeaders(c *fiber.Ctx, headers map[string][]string, code errcode.Code) {
 	for name, values := range headers {
 		canonical := textproto.CanonicalMIMEHeaderKey(name)
 		if _, skip := hopByHopHeaders[canonical]; skip {
@@ -474,9 +492,15 @@ func relayHeaders(c *fiber.Ctx, headers map[string][]string) {
 		if _, skip := middleware.StrippedProxyResponseHeaders[canonical]; skip {
 			continue
 		}
+		if canonical == canonicalErrorCodeHeader {
+			continue
+		}
 		for _, v := range values {
 			c.Response().Header.Add(name, v)
 		}
+	}
+	if code != "" {
+		c.Set(errcode.Header, string(code))
 	}
 }
 
@@ -914,6 +938,7 @@ func writeProxyError(c *fiber.Ctx, err error) error {
 			slog.String("error", err.Error()),
 		)
 	}
+	c.Set(errcode.Header, body.Code)
 	format := adapter.FormatOpenAI
 	native := false
 	if route, rerr := proxyRoute(c); rerr == nil {
@@ -930,78 +955,75 @@ func writeProxyError(c *fiber.Ctx, err error) error {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return c.Status(status).Type("json").Send(adapter.EncodeErrorBody(format, status, msg))
+		return c.Status(status).Type("json").Send(adapter.EncodeErrorBodyWithCode(format, status, msg, body.Code))
 	}
 	if adapter.OpenAIErrorDialect(format) {
-		return c.Status(status).Type("json").Send(adapter.EncodeOpenAIGatewayError(status, body.Error, body.Message))
+		// error.code is the legacy OpenAI-envelope code (model_not_allowed,
+		// upstream_timeout) integrations match on; the trustgate_* code is the
+		// top-level one.
+		return c.Status(status).Type("json").Send(adapter.EncodeOpenAIGatewayErrorWithCode(status, body.Error, body.Message, body.Code))
 	}
 	return c.Status(status).JSON(body)
 }
 
+// mapProxyError translates err into the status and body the proxy answers
+// with. Each case names the trustgate_* code (pkg/domain/errcode) next to the
+// legacy error string, so the two cannot drift apart.
 func mapProxyError(err error) (int, httpio.ErrorBody) {
 	if pe, ok := appplugins.AsPluginError(err); ok {
-		return pe.StatusCode, httpio.ErrorBody{Error: errCodePluginRejected, Message: pe.Message}
+		return pe.StatusCode, httpio.ErrorBody{Error: errCodePluginRejected, Message: pe.Message, Code: string(appplugins.ErrorCodeOf(pe))}
+	}
+	body := func(legacy string, code errcode.Code, message string) httpio.ErrorBody {
+		return httpio.ErrorBody{Error: legacy, Message: message, Code: string(code)}
 	}
 	switch {
 	case errors.Is(err, errNotAuthenticated):
-		return fiber.StatusUnauthorized, httpio.ErrorBody{Error: errCodeUnauthenticated, Message: err.Error()}
+		return fiber.StatusUnauthorized, body(errCodeUnauthenticated, errcode.Unauthenticated, err.Error())
 	case errors.Is(err, errForbidden):
-		return fiber.StatusForbidden, httpio.ErrorBody{Error: errCodeForbidden, Message: err.Error()}
+		return fiber.StatusForbidden, body(errCodeForbidden, errcode.Forbidden, err.Error())
 	case errors.Is(err, errNoModelAccess):
-		return fiber.StatusForbidden, httpio.ErrorBody{Error: errCodeNoModelAccess, Message: err.Error()}
+		return fiber.StatusForbidden, body(errCodeNoModelAccess, errcode.NoModelAccess, err.Error())
 	case errors.Is(err, errPathNotFound),
 		errors.Is(err, commonerrors.ErrNotFound):
-		return fiber.StatusNotFound, httpio.ErrorBody{Error: errCodeNotFound}
+		return fiber.StatusNotFound, body(errCodeNotFound, errcode.NotFound, "")
 	case errors.Is(err, errMethodNotAllowed):
-		return fiber.StatusMethodNotAllowed, httpio.ErrorBody{Error: errCodeMethodNotAllowed, Message: err.Error()}
+		return fiber.StatusMethodNotAllowed, body(errCodeMethodNotAllowed, errcode.MethodNotAllowed, err.Error())
 	case errors.Is(err, appproxy.ErrModelNotFound):
-		return fiber.StatusNotFound, httpio.ErrorBody{Error: errCodeNotFound, Message: err.Error()}
+		return fiber.StatusNotFound, body(errCodeNotFound, errcode.NotFound, err.Error())
 	case errors.Is(err, appproxy.ErrManagedLimitReached):
-		return fiber.StatusPaymentRequired, httpio.ErrorBody{Error: middleware.ErrCodeManagedLimit, Message: managedLimitMessage}
+		return fiber.StatusPaymentRequired, body(middleware.ErrCodeManagedLimit, errcode.ManagedLimit, managedLimitMessage)
 	case errors.Is(err, appproxy.ErrNoBackendAvailable),
 		errors.Is(err, appproxy.ErrNoBackendsInPool):
-		return fiber.StatusServiceUnavailable, httpio.ErrorBody{Error: errCodeNoBackendAvailable, Message: err.Error()}
+		return fiber.StatusServiceUnavailable, body(errCodeNoBackendAvailable, errcode.NoBackendAvailable, err.Error())
 	case errors.Is(err, ratelimitapp.ErrUnavailable):
-		return fiber.StatusServiceUnavailable, httpio.ErrorBody{Error: errCodeRateLimitUnavailable, Message: err.Error()}
+		return fiber.StatusServiceUnavailable, body(errCodeRateLimitUnavailable, errcode.RateLimitUnavailable, err.Error())
 	case errors.Is(err, appproxy.ErrAmbiguousRequestBody):
-		return fiber.StatusBadRequest, httpio.ErrorBody{Error: errCodeInvalidRequestBody, Message: err.Error()}
+		return fiber.StatusBadRequest, body(errCodeInvalidRequestBody, errcode.InvalidRequestBody, err.Error())
 	case errors.Is(err, appproxy.ErrModelNotChatCapable):
-		return fiber.StatusBadRequest, httpio.ErrorBody{Error: errCodeModelNotChatCapable, Message: err.Error()}
+		return fiber.StatusBadRequest, body(errCodeModelNotChatCapable, errcode.ModelNotChatCapable, err.Error())
 	case errors.Is(err, appproxy.ErrInvalidRequestPayload),
 		errors.Is(err, appproxy.ErrCapabilityNotSupported):
-		return fiber.StatusBadRequest, httpio.ErrorBody{Error: errCodeInvalidRequest, Message: err.Error()}
+		return fiber.StatusBadRequest, body(errCodeInvalidRequest, errcode.InvalidRequest, err.Error())
 	case errors.Is(err, appproxy.ErrContextWindowExceeded):
-		return fiber.StatusBadRequest, httpio.ErrorBody{Error: errCodeContextLengthExceeded, Message: err.Error()}
+		return fiber.StatusBadRequest, body(errCodeContextLengthExceeded, errcode.ContextLengthExceeded, err.Error())
 	case errors.Is(err, routingdomain.ErrInvalidModelRef),
 		errors.Is(err, routingdomain.ErrUnknownPoolAlias):
-		return fiber.StatusBadRequest, httpio.ErrorBody{Error: errCodeInvalidModel, Message: err.Error()}
+		return fiber.StatusBadRequest, body(errCodeInvalidModel, errcode.InvalidModel, err.Error())
 	case errors.Is(err, routingdomain.ErrNoRegistryServesModel):
-		return fiber.StatusNotFound, httpio.ErrorBody{Error: errCodeModelNotSupported, Message: err.Error()}
+		return fiber.StatusNotFound, body(errCodeModelNotSupported, errcode.ModelNotSupported, err.Error())
 	case errors.Is(err, routingdomain.ErrModelDenied),
 		errors.Is(err, appproxy.ErrModelNotAllowed):
-		return fiber.StatusForbidden, httpio.ErrorBody{Error: errCodeModelNotAllowed, Message: modelDeniedMessage(err)}
+		return fiber.StatusForbidden, body(errCodeModelNotAllowed, errcode.ModelNotAllowed, modelDeniedMessage(err))
 	case errors.Is(err, registrydomain.ErrSecretUnavailable):
-		return fiber.StatusServiceUnavailable, httpio.ErrorBody{
-			Error:   errCodeSecretUnavailable,
-			Message: registrydomain.ErrSecretUnavailable.Error(),
-		}
+		return fiber.StatusServiceUnavailable, body(errCodeSecretUnavailable, errcode.SecretUnavailable, registrydomain.ErrSecretUnavailable.Error())
 	case errors.Is(err, registrydomain.ErrCallerCredentialRejected):
-		return fiber.StatusUnauthorized, httpio.ErrorBody{
-			Error:   errCodeCallerCredential,
-			Message: callerCredentialMessage,
-		}
+		return fiber.StatusUnauthorized, body(errCodeCallerCredential, errcode.InvalidProviderCredential, callerCredentialMessage)
 	case errors.Is(err, registrydomain.ErrCredentialAcquisition):
-		return fiber.StatusBadGateway, httpio.ErrorBody{
-			Error:   errCodeProviderCredential,
-			Message: registrydomain.ErrCredentialAcquisition.Error(),
-		}
+		return fiber.StatusBadGateway, body(errCodeProviderCredential, errcode.ProviderCredentialError, registrydomain.ErrCredentialAcquisition.Error())
 	case isUpstreamTimeout(err):
-		return fiber.StatusGatewayTimeout, httpio.ErrorBody{
-			Error:   errCodeUpstreamTimeout,
-			Message: adapter.UpstreamTimeoutMessage,
-		}
+		return fiber.StatusGatewayTimeout, body(errCodeUpstreamTimeout, errcode.UpstreamTimeout, adapter.UpstreamTimeoutMessage)
 	default:
-		return fiber.StatusBadGateway, httpio.ErrorBody{Error: errCodeBackendError}
+		return fiber.StatusBadGateway, body(errCodeBackendError, errcode.BackendError, "")
 	}
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
@@ -259,10 +260,11 @@ func TestSegmentVerdicts(t *testing.T) {
 func wantPolicyBlock(resp GuardResponse) appplugins.SegmentVerdict {
 	message := clientBlockMessage(&resp)
 	return appplugins.SegmentVerdict{
-		Block:   true,
-		Type:    typeBlocked,
-		Message: message,
-		Body:    blockBody(&resp, message, directionOutput),
+		Block:     true,
+		Type:      typeBlocked,
+		Message:   message,
+		Body:      blockBody(&resp, message, directionOutput),
+		ErrorCode: blockErrorCode(&resp),
 	}
 }
 
@@ -571,6 +573,7 @@ func TestInspectSegmentRateLimitMatchesBufferedError(t *testing.T) {
 		assert.Equal(t, want.Message, verdict.Message)
 		assert.Equal(t, want.Body, verdict.Body)
 		assert.Equal(t, want.Headers, verdict.Headers)
+		assert.Equal(t, errcode.GuardRateLimited, verdict.ErrorCode)
 	})
 
 	t.Run("empty body uses the buffered fallback", func(t *testing.T) {

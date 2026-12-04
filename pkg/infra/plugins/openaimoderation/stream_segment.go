@@ -22,6 +22,7 @@ import (
 	"time"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/pluginutil"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
@@ -122,6 +123,7 @@ func (p *Plugin) InspectSegment(
 		Block:        true,
 		Type:         typeContentFlagged,
 		Message:      blockMessage(cfg),
+		ErrorCode:    errcode.ToxicContent,
 		Fingerprints: violationFingerprints(in.Mode, violations),
 	}, nil
 }

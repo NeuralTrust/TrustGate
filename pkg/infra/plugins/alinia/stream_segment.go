@@ -125,6 +125,7 @@ func (p *Plugin) InspectSegment(
 		Block:        true,
 		Type:         typeContentFlagged,
 		Message:      blockMessage(cfg.Message),
+		ErrorCode:    blockErrorCode,
 		Fingerprints: flaggedFingerprints(in.Mode, v.categories),
 	}, nil
 }

@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
@@ -197,6 +198,9 @@ type SegmentVerdict struct {
 	// StatusCode is the HTTP status a head-gate block returns. Zero keeps the
 	// head gate's 403.
 	StatusCode int
+	// ErrorCode is the client-facing code of a head-gate block. Empty falls
+	// back to the code of Type and StatusCode.
+	ErrorCode errcode.Code
 	// Headers are copied onto that response. Nil leaves the headers the head
 	// gate sets itself.
 	Headers              map[string][]string
@@ -323,6 +327,8 @@ type SegmentOutcome struct {
 	Body []byte
 	// StatusCode is the HTTP status of that refusal. Zero is a 403.
 	StatusCode int
+	// ErrorCode is the blocking verdict's client-facing code.
+	ErrorCode errcode.Code
 	// Headers travel with the refusal. Nil leaves the head gate's own headers.
 	Headers              map[string][]string
 	HasTransform         bool

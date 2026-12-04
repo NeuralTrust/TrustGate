@@ -363,6 +363,7 @@ func (p *Plugin) segmentFailure(
 			Message:    pe.Message,
 			Body:       pe.Body,
 			StatusCode: pe.StatusCode,
+			ErrorCode:  pe.ErrorCode,
 			Headers:    pe.Headers,
 		}, nil
 	}
@@ -681,6 +682,7 @@ func segmentPolicyBlock(resp *GuardResponse) *appplugins.SegmentVerdict {
 	message := clientBlockMessage(resp)
 	verdict := segmentBlock(typeBlocked, message)
 	verdict.Body = blockBody(resp, message, directionOutput)
+	verdict.ErrorCode = blockErrorCode(resp)
 	return verdict
 }
 

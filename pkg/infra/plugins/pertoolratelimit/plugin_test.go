@@ -28,6 +28,7 @@ import (
 	"time"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/cache/clustertest"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
@@ -857,6 +858,7 @@ func TestPlugin_PreRequest_RejectWhenOverBudget(t *testing.T) {
 	pe, ok := appplugins.AsPluginError(err)
 	require.True(t, ok)
 	assert.Equal(t, http.StatusTooManyRequests, pe.StatusCode)
+	assert.Equal(t, errcode.ToolRateLimited, pe.ErrorCode)
 	assert.Equal(t, `tool "send_email" rate limit exceeded`, pe.Message)
 }
 

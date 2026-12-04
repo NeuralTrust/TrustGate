@@ -22,7 +22,35 @@ import (
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	ratelimitapp "github.com/NeuralTrust/TrustGate/pkg/app/ratelimit"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 )
+
+// signalCodes maps the TrustGuard signal types with a specific client-facing
+// code. Any other signal, and a gate decision with no signal, falls back to
+// errcode.PolicyBlocked; the raw type still travels in the body's reason.
+var signalCodes = map[string]errcode.Code{
+	"prompt_injection": errcode.PromptInjection,
+	"jailbreak":        errcode.PromptInjection,
+	"pii":              errcode.PIIDetected,
+	"secret":           errcode.SecretDetected,
+	"toxicity":         errcode.ToxicContent,
+}
+
+// blockErrorCode is the code of a block: the one the primary finding's signal
+// names, the same finding the body's reason comes from.
+func blockErrorCode(resp *GuardResponse) errcode.Code {
+	if resp == nil {
+		return errcode.PolicyBlocked
+	}
+	finding := selectPrimaryFinding(resp.Findings)
+	if finding == nil || finding.Signal == nil {
+		return errcode.PolicyBlocked
+	}
+	if code, ok := signalCodes[strings.ToLower(strings.TrimSpace(finding.Signal.Type))]; ok {
+		return code
+	}
+	return errcode.PolicyBlocked
+}
 
 const typeBlocked = "trustguard_blocked"
 const typeRateLimited = "trustguard_rate_limited"
@@ -40,6 +68,7 @@ func blockError(resp *GuardResponse, direction string) *appplugins.PluginError {
 		Type:       typeBlocked,
 		Message:    message,
 		Body:       blockBody(resp, message, direction),
+		ErrorCode:  blockErrorCode(resp),
 	}
 }
 
@@ -50,6 +79,7 @@ func rateLimitError(err *rateLimitedError) *appplugins.PluginError {
 		Message:    rateLimitMessage,
 		Headers:    err.headers,
 		Body:       rateLimitBody(err.body),
+		ErrorCode:  errcode.GuardRateLimited,
 	}
 }
 

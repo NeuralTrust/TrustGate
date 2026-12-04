@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics"
@@ -58,6 +59,18 @@ type StageOutcome struct {
 	StatusCode   int
 	Body         []byte
 	Headers      map[string][]string
+	// ErrorCode is the stopping result's Result.ErrorCode.
+	ErrorCode errcode.Code
+}
+
+// ShortCircuitErrorCode is the code a client receives for a short circuit that
+// answers an error status, and "" for any other outcome. A short circuit has no
+// Type, so unlike ErrorCodeOf an uncoded one falls back to its status alone.
+func (o *StageOutcome) ShortCircuitErrorCode() errcode.Code {
+	if o == nil || !o.ShortCircuit || o.StatusCode < http.StatusBadRequest {
+		return ""
+	}
+	return o.ErrorCode.Or(errcode.ForStatus(o.StatusCode))
 }
 
 var _ Executor = (*executor)(nil)
@@ -431,6 +444,7 @@ func (e *executor) mergeVerdict(outcome *SegmentOutcome, verdict *SegmentVerdict
 		outcome.Message = verdict.Message
 		outcome.Body = verdict.Body
 		outcome.StatusCode = verdict.StatusCode
+		outcome.ErrorCode = verdict.ErrorCode
 		outcome.Headers = verdict.Headers
 		outcome.HasTransform = false
 		outcome.Transformed = ""
@@ -772,6 +786,7 @@ func (e *executor) applyResults(
 		outcome.ShortCircuit = true
 		outcome.StatusCode = res.StatusCode
 		outcome.Body = res.Body
+		outcome.ErrorCode = res.ErrorCode
 		if resp != nil {
 			resp.StatusCode = res.StatusCode
 			resp.Body = res.Body

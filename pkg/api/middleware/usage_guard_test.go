@@ -126,6 +126,34 @@ func TestUsageGuard(t *testing.T) {
 		assert.Equal(t, "error", envelope.Type)
 		assert.NotEmpty(t, envelope.Error.Message)
 	})
+	t.Run("stable code in header and body", func(t *testing.T) {
+		t.Parallel()
+		for path, want := range map[string]string{
+			"/X84Yhsy8/v1/chat/completions": "trustgate_insufficient_funds",
+			"/X84Yhsy8/v1/messages":         "trustgate_insufficient_funds",
+		} {
+			resp, err := guardApp(t, NewUsageGuardMiddleware(checker, on), "broke", nil).Test(httptest.NewRequest(fiber.MethodPost, path, nil))
+			require.NoError(t, err)
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+			assert.Equal(t, want, resp.Header.Get("X-NeuralTrust-Error-Code"), path)
+			assert.Equal(t, want, body["code"], path)
+		}
+	})
+	t.Run("native Bedrock gets the AWS envelope", func(t *testing.T) {
+		t.Parallel()
+		resp, err := guardApp(t, NewUsageGuardMiddleware(checker, on), "free", nil).
+			Test(httptest.NewRequest(fiber.MethodPost, "/X84Yhsy8/model/anthropic.claude-3-haiku-20240307-v1:0/converse", nil))
+		require.NoError(t, err)
+		assert.Equal(t, fiber.StatusPaymentRequired, resp.StatusCode)
+		assert.NotEmpty(t, resp.Header.Get("X-Amzn-Errortype"), "an AWS SDK names the exception from this header")
+		assert.Equal(t, "trustgate_plan_limit_reached", resp.Header.Get("X-NeuralTrust-Error-Code"))
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		assert.Equal(t, resp.Header.Get("X-Amzn-Errortype"), body["__type"])
+		assert.Equal(t, ErrCodePlanLimit, body["error"])
+		assert.Equal(t, "trustgate_plan_limit_reached", body["code"])
+	})
 	t.Run("MCP answers JSON-RPC on HTTP 402", func(t *testing.T) {
 		t.Parallel()
 		status, body := call(t, guardApp(t, NewUsageGuardMiddleware(checker, on).ForMCP(), "broke", nil), "/")
