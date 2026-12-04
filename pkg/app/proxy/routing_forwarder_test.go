@@ -397,6 +397,19 @@ func TestForward_VertexAnthropicPathTakesModelFromPath(t *testing.T) {
 	}
 }
 
+func TestPrecheck_VertexAnthropicPathRequiresAnObject(t *testing.T) {
+	gatewayID := ids.New[ids.GatewayKind]()
+	fwd := newTestForwarder(t, proxymocks.NewProviderInvoker(t))
+	_, err := fwd.Precheck(context.Background(), gatewayID, &infracontext.RequestContext{
+		Path:         "/slug/v1/projects/p/locations/global/publishers/anthropic/models/claude-sonnet-4-5:rawPredict",
+		Body:         []byte(` [] `),
+		SourceFormat: string(adapter.FormatAnthropic),
+	})
+	if !errors.Is(err, appproxy.ErrInvalidRequestPayload) {
+		t.Fatalf("expected invalid request payload, got %v", err)
+	}
+}
+
 func TestForward_PoolAliasBalancesAcrossMembers(t *testing.T) {
 	gatewayID := ids.New[ids.GatewayKind]()
 	memberA := backendFor(gatewayID, "openai")

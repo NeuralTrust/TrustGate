@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers"
@@ -161,11 +162,42 @@ func TestAnthropicRequestBody(t *testing.T) {
 		assert.JSONEq(t, `"vertex-2099-01-01"`, string(decodeBody(t, out)["anthropic_version"]))
 	})
 
+	t.Run("only the exact top-level fields change", func(t *testing.T) {
+		body := []byte(` {"model":"claude-sonnet-4-5","stream":false,"messages": [ {"role":"user", "content":"hello <world>"} ],"metadata": {"model":"example","stream":false}} `)
+		original := append([]byte(nil), body...)
+		out, err := anthropicRequestBody(body, true)
+		require.NoError(t, err)
+		got := decodeBody(t, out)
+		assert.NotContains(t, got, "model")
+		assert.Equal(t, `true`, string(got["stream"]))
+		assert.Equal(t, `[ {"role":"user", "content":"hello <world>"} ]`, string(got["messages"]))
+		assert.Equal(t, `{"model":"example","stream":false}`, string(got["metadata"]))
+		assert.Equal(t, original, body)
+	})
+
 	t.Run("not a JSON object", func(t *testing.T) {
 		for _, body := range []string{`[]`, `null`, `not json`} {
 			_, err := anthropicRequestBody([]byte(body), false)
 			require.Error(t, err, body)
 			assert.True(t, adapter.IsRequestDecodeError(err), body)
+		}
+	})
+}
+
+func BenchmarkAnthropicRequestBody(b *testing.B) {
+	body := []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"` + strings.Repeat("a", 1<<20) + `"}]}`)
+	b.Run("patch", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, err := anthropicRequestBody(body, true)
+			require.NoError(b, err)
+		}
+	})
+	b.Run("reencode", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, err := reencodeAnthropicRequestBody(body, true)
+			require.NoError(b, err)
 		}
 	})
 }
