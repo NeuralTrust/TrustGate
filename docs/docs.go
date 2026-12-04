@@ -5761,7 +5761,7 @@ const docTemplate = `{
         },
         "/v1/gateways/{gateway_id}/store/principal/installs": {
             "post": {
-                "description": "Runs the Store installer as the given user (their live access level applies): installs at once when allowed, records an approval request otherwise. Same outcome the user's own client would get.",
+                "description": "Runs the Store installer as the given user (their live access level applies): installs at once when allowed, records an approval request otherwise. Same outcome the user's own client would get. The signed-in user installing for themselves may send user_header_values (with instance_id): their own values for the headers the instance asks each user for, checked before the install is recorded and stored right after it, never echoed back. user_headers_saved is true once they are stored. It is absent when the install recorded nothing to keep them for, or the write failed after the install; the server then asks the user for them again.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5804,6 +5804,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
                     },
+                    "403": {
+                        "description": "user_header_values sent for someone other than the signed-in caller",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -5817,7 +5823,7 @@ const docTemplate = `{
                         }
                     },
                     "422": {
-                        "description": "Unprocessable Entity",
+                        "description": "Invalid request, or a user_header_values entry the instance refuses; nothing is installed",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
@@ -12429,6 +12435,13 @@ const docTemplate = `{
                 "reason": {
                     "description": "Reason is why the user wants the server, in their own words. Kept only on\na request an approver has to decide, and shown to them there.",
                     "type": "string"
+                },
+                "user_header_values": {
+                    "description": "UserHeaderValues are the installing person's own values for the headers\nthe instance asks each user for (header name to value), so one Connect\ninstalls and enrolls. Only the signed-in person may send them, for\nthemselves, and only with instance_id; they are checked before the\ninstall is recorded and never echoed back.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -12709,6 +12722,10 @@ const docTemplate = `{
                 "pending": {
                     "type": "boolean"
                 },
+                "registry_id": {
+                    "description": "RegistryID is the configured instance the install is pinned to: the one\nthe request named, or the one picked among several. It is absent when\nthe code has a single instance, which the code alone names.",
+                    "type": "string"
+                },
                 "requires_admin_setup": {
                     "type": "boolean"
                 },
@@ -12727,6 +12744,10 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string"
+                },
+                "user_headers_saved": {
+                    "description": "UserHeadersSaved is true once the user_header_values sent with the\ninstall were stored for the installing person, and absent otherwise.",
+                    "type": "boolean"
                 }
             }
         },

@@ -35,6 +35,12 @@ type Install struct {
 	// Reason is why the user wants the server, in their own words. Kept only on
 	// a request an approver has to decide, and shown to them there.
 	Reason string `json:"reason"`
+	// UserHeaderValues are the installing person's own values for the headers
+	// the instance asks each user for (header name to value), so one Connect
+	// installs and enrolls. Only the signed-in person may send them, for
+	// themselves, and only with instance_id; they are checked before the
+	// install is recorded and never echoed back.
+	UserHeaderValues map[string]string `json:"user_header_values,omitempty"`
 }
 
 // ConnectLink asks for the link one user opens to sign in to a Store server

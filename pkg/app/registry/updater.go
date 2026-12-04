@@ -249,6 +249,12 @@ func applyMCPTargetUpdate(
 		return nil
 	}
 	incoming := in.MCPTarget
+	// The shared-header rules apply to what this update changes, so a registry
+	// stored before them can still be renamed, disabled or have its secret
+	// rotated. Read before the merge: canonicalization may change the stored
+	// auth in place.
+	headersSent := incoming.Headers != nil
+	authHeaderBefore := existing.MCPTarget.AuthSetsHeader()
 	if prev := existing.MCPTarget; prev != nil {
 		sourceChanged := incoming.Source != "" && normalizedMCPSource(incoming.Source) != normalizedMCPSource(prev.Source)
 		if incoming.Source == "" {
@@ -284,12 +290,27 @@ func applyMCPTargetUpdate(
 		}
 	}
 	incoming.Normalize()
+	incoming.ResolveSecretsFrom(existing.MCPTarget)
+	// Once masked values are back to the stored ones, and before the spec is
+	// fetched, so a refused header costs nothing.
+	if headersSent {
+		if err := incoming.ValidateSharedHeaders(); err != nil {
+			return err
+		}
+	}
 	if err := compileOpenAPITarget(ctx, incoming, compiler); err != nil {
 		return err
 	}
-	incoming.ResolveSecretsFrom(existing.MCPTarget)
 	if err := CanonicalizeMCPAuthFromCatalog(incoming, catalog); err != nil {
 		return err
+	}
+	// After the catalog, which can still fill the auth mode or header (a new
+	// code alone can turn on a login): an auth that starts writing another
+	// header must not write one the shared headers already send.
+	if headersSent || !strings.EqualFold(incoming.AuthSetsHeader(), authHeaderBefore) {
+		if err := incoming.SharedHeadersClearOfAuth(); err != nil {
+			return err
+		}
 	}
 	if err := RequireAdminBoundURLVariables(incoming, catalog); err != nil {
 		return err

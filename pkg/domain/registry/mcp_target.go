@@ -162,8 +162,8 @@ type MCPTarget struct {
 	// Code is the catalog entry this connection was created from (the MCP
 	// catalog's stable server code, e.g. "com.asana/mcp"). It is the canonical
 	// join key the UI uses to tell whether a catalog server is already
-	// connected, mirroring how an LLM registry stores its provider code. Empty
-	// for custom servers added by raw URL.
+	// connected, mirroring how an LLM registry stores its provider code. A
+	// custom server added by raw URL leaves it empty.
 	Code string `json:"code,omitempty"`
 	// Origin is set by the gateway when it materialises the registry from the
 	// catalog (MCPOriginStore); never accepted from a client and preserved

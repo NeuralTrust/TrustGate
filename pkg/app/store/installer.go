@@ -96,7 +96,7 @@ type InstallResult struct {
 	// InstanceID is the id of the installation row this install recorded or
 	// refreshed, so follow-up operations (configure, connect, approve) can target
 	// this exact instance rather than "whichever row has this code". Empty when no
-	// row was recorded (RequiresConfig / RequiresAdminSetup).
+	// row was recorded (see Recorded).
 	InstanceID string
 	// RegistryID is the configured instance (registry) the install is bound to,
 	// which is what a connect link pins: the account belongs to the server, not
@@ -109,8 +109,11 @@ type InstallResult struct {
 	RequiresAuth     bool
 	AlreadyInstalled bool
 	// RequiresConfig is true when the server declares required per-user URL
-	// variables the caller has not yet supplied. No install is recorded; the
-	// caller collects ConfigVariables and re-invokes with them.
+	// variables the caller has not yet supplied; the caller collects
+	// ConfigVariables. A missing plain variable records no install and the
+	// caller re-invokes with it. A missing secret one is entered at the hosted
+	// form: the install is recorded, with InstanceID set, and its tools stay
+	// dark until then.
 	RequiresConfig  bool
 	ConfigVariables []registrydomain.MCPURLVariable
 	// RequiresAdminSetup is true when the server cannot be self-served: its only
@@ -125,6 +128,12 @@ type InstallResult struct {
 	// and re-invokes with its id.
 	RequiresInstanceChoice bool
 	InstanceChoices        []InstanceChoice
+}
+
+// Recorded reports whether the install wrote an installation row, a request
+// awaiting approval included, that later per-person values can be kept for.
+func (r *InstallResult) Recorded() bool {
+	return r != nil && r.InstanceID != "" && !r.RequiresAdminSetup && !r.RequiresInstanceChoice
 }
 
 // InstanceChoice is one configured instance (registry) of a catalog code the

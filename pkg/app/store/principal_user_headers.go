@@ -16,6 +16,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -50,6 +51,14 @@ type PrincipalUserHeaders interface {
 	// server when header is empty. It needs no live install, so a person who
 	// uninstalled the server can still erase their own value.
 	Remove(ctx context.Context, gatewayID ids.GatewayID, principalSub string, registryID ids.RegistryID, header string) error
+	// InstallWithValues installs for in, a person installing for themselves,
+	// with their own values for the per-user headers of the instance
+	// in.RegistryID. Bad values are refused before the install is recorded, so
+	// nothing is installed. Once it is, the values are stored; saved reports
+	// whether they were. A failed write leaves the install as it stands and the
+	// server asking the person for the values again. An instance that no
+	// longer declares per-user headers is installed without them.
+	InstallWithValues(ctx context.Context, in OnBehalfInstallRequest, values map[string]string) (res *InstallResult, saved bool, err error)
 }
 
 // PrincipalUserHeaderServer is one server the person installed whose upstream
@@ -64,6 +73,7 @@ type PrincipalUserHeaderServer struct {
 }
 
 type principalUserHeaders struct {
+	installer  PrincipalInstaller
 	installs   installationdomain.Repository
 	registries RegistryLister
 	vault      vaultdomain.Repository
@@ -72,7 +82,9 @@ type principalUserHeaders struct {
 
 // NewPrincipalUserHeaders returns the self-service for per-user header values,
 // or ErrUnavailable on a plane without installs, registries or a vault.
+// installer runs InstallWithValues; without one that method is unavailable.
 func NewPrincipalUserHeaders(
+	installer PrincipalInstaller,
 	installs installationdomain.Repository,
 	registries RegistryLister,
 	vault vaultdomain.Repository,
@@ -84,7 +96,7 @@ func NewPrincipalUserHeaders(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &principalUserHeaders{installs: installs, registries: registries, vault: vault, logger: logger}, nil
+	return &principalUserHeaders{installer: installer, installs: installs, registries: registries, vault: vault, logger: logger}, nil
 }
 
 func (s *principalUserHeaders) List(ctx context.Context, gatewayID ids.GatewayID, principalSub string) ([]PrincipalUserHeaderServer, error) {
@@ -138,9 +150,74 @@ func (s *principalUserHeaders) Remove(
 	// server, or whose server an admin disabled, still erases their own key.
 	// Only the caller's values are ever deleted, so no install is needed to
 	// authorise it.
-	regs, err := registriesByIDs(ctx, s.registries, gatewayID, []ids.RegistryID{registryID})
+	reg, err := s.declaringRegistry(ctx, gatewayID, registryID)
 	if err != nil {
 		return err
+	}
+	return appregistry.RemoveUserHeaderValues(ctx, s.vault, s.logger, gatewayID, principalSub, reg, header, "self")
+}
+
+func (s *principalUserHeaders) InstallWithValues(
+	ctx context.Context,
+	in OnBehalfInstallRequest,
+	values map[string]string,
+) (*InstallResult, bool, error) {
+	if s.installer == nil {
+		return nil, false, ErrUnavailable
+	}
+	sub := strings.TrimSpace(in.PrincipalSub)
+	if in.GatewayID.IsNil() || sub == "" || in.RegistryID.IsNil() {
+		return nil, false, fmt.Errorf("gateway, principal and instance are required: %w", commonerrors.ErrValidation)
+	}
+	reg, err := s.declaringRegistry(ctx, in.GatewayID, in.RegistryID)
+	if errors.Is(err, ErrUserHeaderServerNotInstalled) ||
+		(err == nil && (!reg.Enabled || registrydomain.StoreCode(reg) != strings.TrimSpace(in.Code))) {
+		// No instance of this server that takes the values: the install
+		// answers as it would without them, refusing a disabled instance or
+		// one of another server, and nothing is saved.
+		res, err := s.installer.InstallFor(ctx, in)
+		return res, false, err
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	checked, err := appregistry.CheckUserHeaderValues(ctx, s.vault, in.GatewayID, sub, reg, values)
+	if err != nil {
+		return nil, false, err
+	}
+	res, err := s.installer.InstallFor(ctx, in)
+	if err != nil || !res.Recorded() || (!res.RegistryID.IsNil() && res.RegistryID != reg.ID) {
+		return res, false, err
+	}
+	// The install took time: write only what the instance still declares,
+	// read again, so an admin edit in between leaves no value behind.
+	now, err := s.declaringRegistry(ctx, in.GatewayID, reg.ID)
+	if err != nil || !now.Enabled {
+		return res, false, nil
+	}
+	if checked = checked.StillDeclaredBy(now); checked.Empty() {
+		return res, false, nil
+	}
+	if err := appregistry.WriteUserHeaderValues(ctx, s.vault, s.logger, checked, "self"); err != nil {
+		s.logger.WarnContext(ctx, "store: install recorded without the per-user header values",
+			slog.String("gateway_id", in.GatewayID.String()), slog.String("registry_id", reg.ID.String()), slog.Any("error", err))
+		return res, false, nil
+	}
+	return res, true, nil
+}
+
+// declaringRegistry returns the registry registryID of the gateway when it is
+// an MCP server that declares per-user headers, enabled or not and whether or
+// not anyone installed it. Callers that take new values check Enabled
+// themselves; removing a value does not need it.
+func (s *principalUserHeaders) declaringRegistry(
+	ctx context.Context,
+	gatewayID ids.GatewayID,
+	registryID ids.RegistryID,
+) (*registrydomain.Registry, error) {
+	regs, err := registriesByIDs(ctx, s.registries, gatewayID, []ids.RegistryID{registryID})
+	if err != nil {
+		return nil, err
 	}
 	for _, reg := range regs {
 		if reg == nil || reg.ID != registryID || !reg.IsMCP() || !reg.MCPTarget.HasUserHeaders() {
@@ -149,9 +226,9 @@ func (s *principalUserHeaders) Remove(
 		if !reg.GatewayID.IsNil() && reg.GatewayID != gatewayID {
 			continue
 		}
-		return appregistry.RemoveUserHeaderValues(ctx, s.vault, s.logger, gatewayID, principalSub, reg, header, "self")
+		return reg, nil
 	}
-	return ErrUserHeaderServerNotInstalled
+	return nil, ErrUserHeaderServerNotInstalled
 }
 
 func (s *principalUserHeaders) installedRegistry(

@@ -61,6 +61,13 @@ type Install struct {
 	RequiresReason         bool             `json:"requires_reason"`
 	RequiresInstanceChoice bool             `json:"requires_instance_choice"`
 	InstanceChoices        []InstanceChoice `json:"instance_choices,omitempty"`
+	// RegistryID is the configured instance the install is pinned to: the one
+	// the request named, or the one picked among several. It is absent when
+	// the code has a single instance, which the code alone names.
+	RegistryID string `json:"registry_id,omitempty"`
+	// UserHeadersSaved is true once the user_header_values sent with the
+	// install were stored for the installing person, and absent otherwise.
+	UserHeadersSaved bool `json:"user_headers_saved,omitempty"`
 }
 
 type PrincipalInstall struct {

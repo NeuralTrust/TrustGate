@@ -153,12 +153,83 @@ func SaveUserHeaderValues(
 	values map[string]string,
 	actor string,
 ) error {
+	checked, err := CheckUserHeaderValues(ctx, vault, gatewayID, principalSub, reg, values)
+	if err != nil {
+		return err
+	}
+	return WriteUserHeaderValues(ctx, vault, logger, checked, actor)
+}
+
+// CheckedUserHeaderValues are the values CheckUserHeaderValues admitted for one
+// person and one registry. Only it builds them, so what WriteUserHeaderValues
+// stores has always been checked.
+type CheckedUserHeaderValues struct {
+	gatewayID    ids.GatewayID
+	principalSub string
+	reg          *domain.Registry
+	writes       map[string]string
+}
+
+// StillDeclaredBy keeps the values reg, read again after the check, still
+// declares. A write made once the registry may have changed then stores no
+// value under a header an admin removed in between.
+func (c CheckedUserHeaderValues) StillDeclaredBy(reg *domain.Registry) CheckedUserHeaderValues {
+	out := CheckedUserHeaderValues{gatewayID: c.gatewayID, principalSub: c.principalSub, reg: reg, writes: map[string]string{}}
+	if reg == nil || c.reg == nil || reg.ID != c.reg.ID {
+		return out
+	}
+	for name, value := range c.writes {
+		if h, ok := reg.MCPTarget.UserHeader(name); ok {
+			out.writes[h.Name] = value
+		}
+	}
+	return out
+}
+
+// Empty reports whether there is nothing to write.
+func (c CheckedUserHeaderValues) Empty() bool { return len(c.writes) == 0 }
+
+// WriteUserHeaderValues stores checked without checking it again.
+func WriteUserHeaderValues(
+	ctx context.Context,
+	vault vaultdomain.Repository,
+	logger *slog.Logger,
+	checked CheckedUserHeaderValues,
+	actor string,
+) error {
+	gatewayID, principalSub, reg := checked.gatewayID, checked.principalSub, checked.reg
+	for name, value := range checked.writes {
+		cred, err := vaultdomain.NewCredential(gatewayID, principalSub,
+			domain.UserHeaderVaultProvider(reg.ScopeKey(), name), "", value, "", nil, time.Time{})
+		if err != nil {
+			return err
+		}
+		if err := WriteUserHeaderCredential(ctx, vault, cred); err != nil {
+			return err
+		}
+		AuditUserHeader(ctx, logger, UserHeaderAuditSet, gatewayID, reg.ScopeKey(), principalSub, name, actor)
+	}
+	return nil
+}
+
+// CheckUserHeaderValues applies SaveUserHeaderValues' rules without writing
+// anything, and returns the values a save would store. It lets a caller refuse
+// bad values before an action that cannot be undone as cheaply, such as
+// recording an install.
+func CheckUserHeaderValues(
+	ctx context.Context,
+	vault vaultdomain.Repository,
+	gatewayID ids.GatewayID,
+	principalSub string,
+	reg *domain.Registry,
+	values map[string]string,
+) (CheckedUserHeaderValues, error) {
 	if reg == nil || !reg.MCPTarget.HasUserHeaders() {
-		return ErrNoUserHeaders
+		return CheckedUserHeaderValues{}, ErrNoUserHeaders
 	}
 	sent, err := declaredUserHeaderValues(reg, values)
 	if err != nil {
-		return err
+		return CheckedUserHeaderValues{}, err
 	}
 	writes := make(map[string]string, len(sent))
 	for _, h := range reg.MCPTarget.UserHeaders {
@@ -174,27 +245,16 @@ func SaveUserHeaderValues(
 			case err == nil && usableUserHeaderValue(cred):
 				continue
 			case err != nil && !errors.Is(err, vaultdomain.ErrNotFound) && !errors.Is(err, vaultdomain.ErrUndecryptable):
-				return fmt.Errorf("registry: read per-user header: %w", err)
+				return CheckedUserHeaderValues{}, fmt.Errorf("registry: read per-user header: %w", err)
 			}
-			return fmt.Errorf("%w: header %q needs a value", ErrUserHeaderValueInvalid, h.Name)
+			return CheckedUserHeaderValues{}, fmt.Errorf("%w: header %q needs a value", ErrUserHeaderValueInvalid, h.Name)
 		}
 		if err := domain.ValidateUserHeaderValue(h, value); err != nil {
-			return fmt.Errorf("%w: %w", ErrUserHeaderValueInvalid, err)
+			return CheckedUserHeaderValues{}, fmt.Errorf("%w: %w", ErrUserHeaderValueInvalid, err)
 		}
 		writes[h.Name] = value
 	}
-	for name, value := range writes {
-		cred, err := vaultdomain.NewCredential(gatewayID, principalSub,
-			domain.UserHeaderVaultProvider(reg.ScopeKey(), name), "", value, "", nil, time.Time{})
-		if err != nil {
-			return err
-		}
-		if err := WriteUserHeaderCredential(ctx, vault, cred); err != nil {
-			return err
-		}
-		AuditUserHeader(ctx, logger, UserHeaderAuditSet, gatewayID, reg.ScopeKey(), principalSub, name, actor)
-	}
-	return nil
+	return CheckedUserHeaderValues{gatewayID: gatewayID, principalSub: principalSub, reg: reg, writes: writes}, nil
 }
 
 // RemoveUserHeaderValues deletes one person's value for header, or every value

@@ -145,10 +145,18 @@ func (c *creator) build(ctx context.Context, in CreateInput) (*domain.Registry, 
 		b, err = domain.NewA2ARegistry(in.GatewayID, in.Name, in.Description, in.A2ATarget)
 	case domain.TypeMCP:
 		in.MCPTarget.Normalize()
+		// Before the spec is fetched, so a refused header costs nothing.
+		if err := in.MCPTarget.ValidateSharedHeaders(); err != nil {
+			return nil, err
+		}
 		if err := compileOpenAPITarget(ctx, in.MCPTarget, c.openapi); err != nil {
 			return nil, err
 		}
 		if err := CanonicalizeMCPAuthFromCatalog(in.MCPTarget, c.catalog); err != nil {
+			return nil, err
+		}
+		// Again after the catalog, which can still fill the auth mode or header.
+		if err := in.MCPTarget.SharedHeadersClearOfAuth(); err != nil {
 			return nil, err
 		}
 		// The gateway's own first-install shelf is the catalog template. An
