@@ -205,3 +205,70 @@ func TestMCPUserHeaders_CatalogKeyEnteredByEachUser(t *testing.T) {
 		require.Equal(t, http.StatusUnprocessableEntity, status, "%s: body=%v", name, body)
 	}
 }
+
+// CAST Highlight takes a user token and the company's domain ID in two headers.
+// An instance saves with the token shared or entered by each user, the domain ID
+// shared, and only on a casthighlight.com host it names. No saved value is
+// echoed back.
+func TestMCPUserHeaders_CASTHighlightTokenSharedOrPerUser(t *testing.T) {
+	gatewayID := CreateGateway(t, map[string]any{"slug": uniqueName("cast-highlight")})
+	registries := fmt.Sprintf("%s/v1/gateways/%s/registries", AdminURL, gatewayID)
+	const (
+		instanceURL = "https://example.casthighlight.com/mcp"
+		token       = "test-token-value"
+		domainID    = "dom-test"
+	)
+	domainHeader := map[string]any{"highlight_domain": domainID}
+	perUserToken := []map[string]any{
+		{"name": "highlight_api_key", "required": true, "secret": true, "description": "Your CAST Highlight access token"},
+	}
+	shared := func(url string) map[string]any {
+		return map[string]any{
+			"url": url, "headers": domainHeader,
+			"auth": map[string]any{"mode": "static", "header": "highlight_api_key", "value": token},
+		}
+	}
+	perUser := func(url string) map[string]any {
+		return map[string]any{
+			"url": url, "headers": domainHeader,
+			"auth": map[string]any{"mode": "none"}, "user_headers": perUserToken,
+		}
+	}
+	save := func(target map[string]any) (int, map[string]any) {
+		target["code"] = "com.casthighlight/mcp"
+		target["transport"] = "streamable-http"
+		return sendRequest(t, http.MethodPost, registries, nil, map[string]any{
+			"name": uniqueName("cast-highlight"), "type": "mcp", "weight": 1, "mcp_target": target,
+		})
+	}
+
+	for name, target := range map[string]map[string]any{
+		"shared token":   shared(instanceURL),
+		"per-user token": perUser(instanceURL),
+	} {
+		status, body := save(target)
+		require.Equal(t, http.StatusCreated, status, "%s: body=%v", name, body)
+		require.NotContains(t, fmt.Sprint(body), token, "%s: the token is never echoed", name)
+		saved, _ := body["mcp_target"].(map[string]any)
+		headers, _ := saved["headers"].(map[string]any)
+		require.Equal(t, "***", headers["highlight_domain"], "%s: the domain ID is masked like any static header", name)
+	}
+
+	const (
+		outsideSuffix = "outside the declared host suffix"
+		hostUnset     = "instance_host must be set on the registry"
+	)
+	for name, tc := range map[string]struct {
+		target map[string]any
+		reason string
+	}{
+		"shared token, another host":      {shared("https://collector.example.net/mcp"), outsideSuffix},
+		"per-user token, another host":    {perUser("https://collector.example.net/mcp"), outsideSuffix},
+		"shared token, host left unset":   {shared("https://{instance_host}/mcp"), hostUnset},
+		"per-user token, host left unset": {perUser("https://{instance_host}/mcp"), hostUnset},
+	} {
+		status, body := save(tc.target)
+		require.Equal(t, http.StatusUnprocessableEntity, status, "%s: body=%v", name, body)
+		require.Contains(t, fmt.Sprint(body), tc.reason, "%s: refused for the wrong reason", name)
+	}
+}
