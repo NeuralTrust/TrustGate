@@ -565,7 +565,8 @@ func clientToolCallID(meta json.RawMessage) string {
 
 // toolCallID is the id of the tool call a caller volunteered in params._meta:
 // the gateway's own key (clientToolCallID), else the first usable key an agent
-// already sends (agentToolCallIDMetaKeys), held to the same rule.
+// already sends (agentToolCallIDMetaKeys), held to the same rule, else the id
+// Antigravity's conversation and step make (antigravityToolCallID).
 func toolCallID(meta json.RawMessage) string {
 	if id := clientToolCallID(meta); id != "" {
 		return id
@@ -583,7 +584,7 @@ func toolCallID(meta json.RawMessage) string {
 			return id
 		}
 	}
-	return ""
+	return antigravityToolCallID(fields)
 }
 
 func isToolCallIDToken(id string) bool {

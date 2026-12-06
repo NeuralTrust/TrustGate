@@ -195,6 +195,12 @@ func TestRPCDispatcher_CallTool_PropagatesToolCallIDFromMeta(t *testing.T) {
 			params: `{"name":"run_query","arguments":{"q":"select 1"},"_meta":{"claudecode/toolUseId":"toolu_01cc"}}`,
 			want:   "toolu_01cc",
 		},
+		{
+			name: "antigravity meta",
+			params: `{"name":"run_query","arguments":{"q":"select 1"},"_meta":{"antigravity.google/conversation_id":"c-1",` +
+				`"progressToken":"p-1:6"}}`,
+			want: "ag_c-1_6",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
