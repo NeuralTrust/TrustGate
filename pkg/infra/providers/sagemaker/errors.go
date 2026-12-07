@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -157,6 +158,12 @@ func modelBackendError(e *types.ModelError) error {
 	if isOpenAIErrorBody(original) {
 		return registry.NewBackendError(status, []byte(original))
 	}
+	if inner, innerStatus, ok := unwrapLMIError(original); ok {
+		original = inner
+		if innerStatus != 0 {
+			status = containerStatus(innerStatus)
+		}
+	}
 	message := original
 	if message == "" {
 		message = e.ErrorMessage()
@@ -174,6 +181,45 @@ func truncate(s string, n int) string {
 		cut--
 	}
 	return s[:cut] + "…"
+}
+
+// lmiErrorInfo matches the ErrorInfo the DJL LMI container prints for an
+// error vLLM raised: a message, the error type, a param and the status code,
+// as in ErrorInfo(message="...", type='BadRequestError', ...).
+var lmiErrorInfo = regexp.MustCompile(`(?s)ErrorInfo\(message="(.*)", type='[A-Za-z]*', param=[^,]*, code=(\d{3})\)`)
+
+// unwrapLMIError reads an error the DJL LMI container wraps as
+// {"error": "<text>", "code": N}. N is the container's own 500 even when vLLM
+// rejected the request, so a request that can never succeed would be retried
+// and failed over; the status and message vLLM chose are inside the text. It
+// returns the inner message, and the inner status when the text carries one.
+func unwrapLMIError(original string) (message string, status int, ok bool) {
+	var body struct {
+		Error *string         `json:"error"`
+		Code  json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal([]byte(original), &body) != nil || body.Error == nil || *body.Error == "" || len(body.Code) == 0 {
+		return "", 0, false
+	}
+	m := lmiErrorInfo.FindStringSubmatch(*body.Error)
+	if m == nil {
+		return *body.Error, 0, true
+	}
+	code, err := strconv.Atoi(m[2])
+	if err != nil || !isErrorStatus(code) {
+		code = 0
+	}
+	return strings.TrimSuffix(strings.TrimSpace(m[1]), " None"), code, true
+}
+
+// containerStatus is the status relayed for one the container chose: a 401 or
+// 403 is about the container, not the registry's AWS credentials, so it must
+// not make the proxy re-read them.
+func containerStatus(code int) int {
+	if code == http.StatusUnauthorized || code == http.StatusForbidden {
+		return http.StatusBadGateway
+	}
+	return code
 }
 
 func modelErrorStatus(e *types.ModelError, original string) int {

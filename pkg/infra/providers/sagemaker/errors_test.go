@@ -278,3 +278,44 @@ func TestBackendError_TransportFailureIsNotABackendError(t *testing.T) {
 	assert.False(t, ok)
 	assert.ErrorIs(t, err, cause)
 }
+
+// The DJL LMI container wraps an error vLLM raised as {"error": "<text>",
+// "code": 500}, whatever vLLM decided; the shape below is what a real LMI
+// endpoint sends for a max_tokens over the context window.
+const lmiTooManyTokens = `{"error":"error=ErrorInfo(message=\"'max_tokens' or 'max_completion_tokens' is too large: 10000000. This model's maximum context length is 40960 tokens and your request has 9 input tokens (10000000 > 40960 - 9). None\", type='BadRequestError', param=None, code=400)","code":500}`
+
+func TestBackendError_LMIWrappedVLLMErrorKeepsVLLMStatus(t *testing.T) {
+	be, ok := registry.IsBackendError(backendError(modelError(500, lmiTooManyTokens)))
+	require.True(t, ok)
+	assert.Equal(t, http.StatusBadRequest, be.StatusCode, "the request can never succeed: not retryable")
+	msg := decodeOpenAIError(t, be.Body).Error.Message
+	assert.Equal(t, "'max_tokens' or 'max_completion_tokens' is too large: 10000000. This model's maximum context length is 40960 tokens and your request has 9 input tokens (10000000 > 40960 - 9).", msg)
+}
+
+func TestBackendError_LMIWrappedErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body    string
+		status  int
+		message string
+	}{
+		"server error inside stays a server error": {
+			body:   `{"error":"error=ErrorInfo(message=\"engine died\", type='InternalServerError', param=None, code=500)","code":500}`,
+			status: http.StatusInternalServerError, message: "engine died",
+		},
+		"auth error inside is about the container": {
+			body:   `{"error":"error=ErrorInfo(message=\"no\", type='AuthenticationError', param=None, code=401)","code":500}`,
+			status: http.StatusBadGateway, message: "no",
+		},
+		"plain LMI error keeps the container status": {
+			body:   `{"error":"Prediction failed","code":424}`,
+			status: http.StatusInternalServerError, message: "Prediction failed",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			be, ok := registry.IsBackendError(backendError(modelError(500, tc.body)))
+			require.True(t, ok)
+			assert.Equal(t, tc.status, be.StatusCode)
+			assert.Equal(t, tc.message, decodeOpenAIError(t, be.Body).Error.Message)
+		})
+	}
+}
