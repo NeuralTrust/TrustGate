@@ -35,7 +35,7 @@ import (
 var ErrMethodNotFound = errors.New("mcp: method not found")
 
 // The first valid client-supplied ID wins when several keys are present.
-var clientToolCallIDMetaKeys = [...]string{
+var clientToolCallIDMetaKeys = []string{
 	"ai.neuraltrust/toolCallId",
 	"claudecode/toolUseId",
 	"callId",
@@ -526,6 +526,14 @@ func (d *RPCDispatcher) invokeResolved(
 	return result, reached, nil
 }
 
+// toolCallIDs reads a tool call's id from params._meta: the first usable id a
+// caller volunteered (clientToolCallIDMetaKeys), else the one Antigravity's
+// conversation and step make (antigravityToolCallID). Anything that is not a
+// plain short token is dropped rather than rejected: the id only ever
+// suppresses a duplicate count, so a malformed one costs the caller its
+// correlation, not its call. Keeping the character set closed also keeps the
+// value safe to interpolate into a counter key, where a separator smuggled
+// inside the id could otherwise land it in another key's namespace.
 func toolCallIDs(meta json.RawMessage) (clientID, derivedID string) {
 	if len(meta) == 0 {
 		return "", ""

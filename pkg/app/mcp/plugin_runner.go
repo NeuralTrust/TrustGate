@@ -123,7 +123,7 @@ type ToolCall struct {
 	// params._meta, "" when it sent none.
 	ClientToolCallID string
 	// DerivedToolCallID is built from host metadata when the caller supplies no usable call ID.
-	DerivedToolCallID string `json:"-"`
+	DerivedToolCallID string
 }
 
 // PreRequest runs StagePreRequest over a resolved tools/call. The returned
@@ -404,11 +404,11 @@ func (r *PluginRunner) buildRequestContext(
 		Provider:          "",
 		SourceFormat:      "",
 		RequestedModel:    "",
+		MCP:               true,
+		MCPToolCallID:     call.ClientToolCallID,
 		Body:              body,
 		Headers:           headers,
 
-		MCP:                  true,
-		MCPToolCallID:        call.ClientToolCallID,
 		MCPDerivedToolCallID: call.DerivedToolCallID,
 	}
 	reqCtx.SetCaller(appconsumer.CallerFromContext(ctx))
