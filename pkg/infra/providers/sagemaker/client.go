@@ -321,10 +321,15 @@ func streamInput(opts providers.SageMakerOptions, body []byte) *sagemakerruntime
 	}
 }
 
-// isChatCompletion reports whether body is a JSON object whose "choices" is an
-// array of objects. It walks the top level only and stops at "choices", so the generated
-// content, usually most of the body, is not scanned: a full decode costs
-// about a millisecond per MiB.
+// isChatCompletion reports whether body has the shape OpenAI SDKs read: a JSON
+// object whose "choices" is an array that is empty or whose first choice
+// carries a "message". A text completion (choices[].text) or a stream chunk
+// (choices[].delta) has choices too, but nothing for the caller's SDK to read.
+// The shape decides, not the "object" label, which some OpenAI-compatible
+// servers (older TGI Messages API) set to "text_completion" on chat answers.
+// It stops at the first choice's "message" key, so the generated content,
+// usually most of the body, is not scanned: a full decode costs about a
+// millisecond per MiB.
 func isChatCompletion(body []byte) bool {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -337,12 +342,36 @@ func isChatCompletion(body []byte) bool {
 			return false
 		}
 		if key == "choices" {
-			// An array whose first item, if any, is an object.
 			if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
 				return false
 			}
 			tok, err := dec.Token()
-			return err == nil && (tok == json.Delim('{') || tok == json.Delim(']'))
+			if err != nil {
+				return false
+			}
+			if tok == json.Delim(']') {
+				return true
+			}
+			return tok == json.Delim('{') && hasKey(dec, "message")
+		}
+		if err := dec.Decode(&skip); err != nil {
+			return false
+		}
+	}
+	return false
+}
+
+// hasKey reports whether the object dec is inside has key at its top level,
+// stopping as soon as it reads the key, before its value.
+func hasKey(dec *json.Decoder, key string) bool {
+	var skip json.RawMessage
+	for dec.More() {
+		k, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if k == key {
+			return true
 		}
 		if err := dec.Decode(&skip); err != nil {
 			return false

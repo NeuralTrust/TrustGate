@@ -161,6 +161,11 @@ func TestStream_UnsupportedPayload(t *testing.T) {
 	for name, part := range map[string]string{
 		"tgi generate stream": `data:{"token":{"id":1,"text":"hi","special":false},"generated_text":null}` + "\n\n",
 		"not json":            "data: hello\n\n",
+		// A container that ignores stream: true answers with one whole
+		// completion; OpenAI SDKs would read no delta and show nothing.
+		"whole chat completion":              chatCompletion + "\n",
+		"whole completion without an object": `{"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}` + "\n",
+		"text completion chunk":              `data: {"object":"text_completion","choices":[{"index":0,"text":"hi","finish_reason":null}]}` + "\n\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := collect(streamOf(t, newFakeStream(nil, part), nil))
@@ -419,4 +424,26 @@ func TestStream_ChunksNameTheRequestedModel(t *testing.T) {
 		"data: " + strings.Replace(last, `"model":"lmi"`, `"model":"org/example-model"`, 1), "",
 		"data: [DONE]", "",
 	}, lines)
+}
+
+func TestStream_ChunksWithoutAnObjectAreAccepted(t *testing.T) {
+	first := `{"choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}`
+	last := `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`
+	stream := newFakeStream(nil, "data: "+first+"\n\ndata: "+last+"\n\n")
+
+	lines, err := collect(streamOf(t, stream, nil))
+	require.NoError(t, err)
+	assert.Contains(t, lines, "data: "+first)
+}
+
+// Some servers (older TGI Messages API) label real chat chunks "text_completion";
+// the shape, a delta in every choice, decides.
+func TestStream_ChatChunksLabelledTextCompletionAreAccepted(t *testing.T) {
+	first := `{"object":"text_completion","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}`
+	last := `{"object":"text_completion","choices":[{"index":0,"delta":{},"finish_reason":"eos_token"}]}`
+	stream := newFakeStream(nil, "data:"+first+"\n\ndata:"+last+"\n\n")
+
+	lines, err := collect(streamOf(t, stream, nil))
+	require.NoError(t, err)
+	assert.Contains(t, lines, "data: "+first)
 }

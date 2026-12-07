@@ -399,18 +399,25 @@ func TestResponseHeaderTimeout_OutlastsTheInvocationLimit(t *testing.T) {
 
 func TestIsChatCompletion(t *testing.T) {
 	for body, want := range map[string]bool{
-		chatCompletion:                                 true,
-		`{"id":"x","choices":[],"usage":{}}`:           true,
-		`{"id":{"nested":["choices"]},"choices":[{}]}`: true,
-		`{"choi\u0063es":[]}`:                          true,
-		`{"choices":null}`:                             false,
-		`{"choices":{}}`:                               false,
-		`{"embedding":[0.1]}`:                          false,
-		`{"generated_text":"choices"}`:                 false,
-		`[{"choices":[]}]`:                             false,
-		`not json`:                                     false,
-		``:                                             false,
-		`{"id":`:                                       false,
+		chatCompletion:                       true,
+		`{"id":"x","choices":[],"usage":{}}`: true,
+		`{"id":{"nested":["choices"]},"choices":[{"index":0,"message":{}}]}`: true,
+		`{"choi\u0063es":[]}`:          true,
+		`{"choices":null}`:             false,
+		`{"choices":{}}`:               false,
+		`{"choices":[{}]}`:             false,
+		`{"embedding":[0.1]}`:          false,
+		`{"generated_text":"choices"}`: false,
+		`[{"choices":[]}]`:             false,
+		`not json`:                     false,
+		``:                             false,
+		`{"id":`:                       false,
+		// The shape decides, not the label: some servers (older TGI
+		// Messages API) label real chat answers "text_completion".
+		`{"object":"text_completion","choices":[{"index":0,"message":{"role":"assistant","content":"hi"}}]}`: true,
+		`{"object":"text_completion","choices":[{"text":"hi"}]}`:                                             false,
+		`{"choices":[{"text":"hi"}]}`: false,
+		`{"object":"chat.completion.chunk","choices":[{"delta":{"content":"hi"}}]}`: false,
 	} {
 		assert.Equal(t, want, isChatCompletion([]byte(body)), body)
 	}

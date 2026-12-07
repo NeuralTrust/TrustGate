@@ -268,7 +268,7 @@ func (s *streamState) observe(line, payload []byte) ([]byte, error) {
 		return dataLine(nil, adapter.EncodeOpenAIGatewayError(legacyErrorStatus(chunk.Code), "", redact(legacyErrorMessage(chunk.Message)))), nil
 	}
 	if !s.checked {
-		if chunk.Choices == nil {
+		if chunk.Choices == nil || !isChatChunk(chunk.Object, payload) {
 			return nil, errUnsupportedStreamPayload
 		}
 		s.checked = true
@@ -284,6 +284,39 @@ func (s *streamState) observe(line, payload []byte) ([]byte, error) {
 		}
 	}
 	return dataLine(line, payload), nil
+}
+
+const chatCompletionObject = "chat.completion"
+
+// isChatChunk reports whether the first event of a stream has the shape OpenAI
+// SDKs read: every choice carries a delta. A container that ignores stream:
+// true and sends one whole chat.completion (choices[].message), or a text
+// completion (choices[].text), would otherwise be relayed as a stream with no
+// content. The shape decides, not the object label, which some OpenAI-
+// compatible servers (older TGI Messages API) set to "text_completion". Only
+// the first event is decoded again, so later chunks cost nothing extra.
+func isChatChunk(object string, payload []byte) bool {
+	if object == chatCompletionObject {
+		return false
+	}
+	var first struct {
+		Choices []struct {
+			Delta json.RawMessage `json:"delta"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(payload, &first) != nil {
+		return false
+	}
+	for _, choice := range first.Choices {
+		if !present(choice.Delta) {
+			return false
+		}
+	}
+	return true
+}
+
+func present(raw json.RawMessage) bool {
+	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
 }
 
 func dataLine(line, payload []byte) []byte {

@@ -15,6 +15,7 @@
 package sagemaker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,9 +67,10 @@ func backendError(err error) error {
 	var apiErr smithy.APIError
 	if !errors.As(err, &apiErr) {
 		if credentialRetrievalFailed(err) {
-			// The SDK's text names the gateway's credential chain (IMDS, web
-			// identity); like Azure and Vertex, the caller gets a fixed message.
-			return fmt.Errorf("%w: sagemaker: %s", registry.ErrCredentialAcquisition, credentialsFailedMessage)
+			// The cause (IMDS, web identity, STS) is kept for the gateway's
+			// logs, as Azure and Vertex do; the proxy shows callers a fixed
+			// message.
+			return fmt.Errorf("%w: %s: %w", registry.ErrCredentialAcquisition, credentialsFailedMessage, err)
 		}
 		return fmt.Errorf("sagemaker: invoke endpoint: %w", err)
 	}
@@ -143,18 +145,24 @@ func apiErrorMessage(status int, apiErr smithy.APIError) string {
 
 // modelBackendError relays an error the container itself returned, which
 // SageMaker wraps as a 424 ModelError. Only a 4xx or 5xx from the container is
-// kept. SageMaker reports an invocation that timed out as status 0, which
-// becomes a 408: the status the proxy's timeout fallback reads, and the one
-// Bedrock's ModelTimeoutException maps to. Any other non-error status becomes
-// a 502. A 401 or 403 from the container is about the container, not the
-// registry's AWS credentials, so it becomes a 502 and does not make the proxy
-// re-read the credentials.
+// kept, and any other status becomes a 502. A 401 or 403 from the container is
+// about the container, not the registry's AWS credentials, so it becomes a 502
+// and does not make the proxy re-read the credentials.
+//
+// An invocation that timed out (SageMaker says so, with status 0) is returned
+// as a timeout rather than a status: the container ran, and was billed, for the
+// whole invocation timeout, and the proxy sends a 408 or a 5xx to the same
+// endpoint again. A timeout is never retried there; it may still fail over as
+// the consumer's timeout trigger allows.
 func modelBackendError(e *types.ModelError) error {
 	original := ""
 	if e.OriginalMessage != nil {
 		original = strings.TrimSpace(*e.OriginalMessage)
 	}
-	status := modelErrorStatus(e, original)
+	if invocationTimedOut(e, original) {
+		return errInvocationTimedOut
+	}
+	status := modelErrorStatus(e)
 	if isOpenAIErrorBody(original) {
 		return registry.NewBackendError(status, []byte(original))
 	}
@@ -222,18 +230,34 @@ func containerStatus(code int) int {
 	return code
 }
 
-func modelErrorStatus(e *types.ModelError, original string) int {
-	code := -1
-	if e.OriginalStatusCode != nil {
-		code = int(*e.OriginalStatusCode)
+// errInvocationTimedOut wraps context.DeadlineExceeded, so the proxy reports
+// an upstream timeout (504) and does not call the same endpoint again.
+var errInvocationTimedOut = fmt.Errorf("sagemaker: the endpoint did not answer within its invocation timeout: %w", context.DeadlineExceeded)
+
+func originalStatus(e *types.ModelError) int {
+	if e.OriginalStatusCode == nil {
+		return -1
 	}
-	switch {
+	return int(*e.OriginalStatusCode)
+}
+
+// invocationTimedOut reports an invocation SageMaker stopped waiting for: no
+// error status, and a message saying it timed out. A status 0 without that
+// text (a container that crashed or closed the connection) is a 502, which the
+// proxy may retry.
+func invocationTimedOut(e *types.ModelError, original string) bool {
+	if isErrorStatus(originalStatus(e)) {
+		return false
+	}
+	return timedOut(e.ErrorMessage()) || timedOut(original)
+}
+
+func modelErrorStatus(e *types.ModelError) int {
+	switch code := originalStatus(e); {
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		return http.StatusBadGateway
 	case isErrorStatus(code):
 		return code
-	case code == 0 || timedOut(e.ErrorMessage()) || timedOut(original):
-		return http.StatusRequestTimeout
 	default:
 		return http.StatusBadGateway
 	}

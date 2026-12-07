@@ -555,6 +555,7 @@ func TestForward_RetriesSameBackend(t *testing.T) {
 		{name: "a provider 408 is retried", maxRetries: 2, resp: &appproxy.ProviderResponse{StatusCode: 408, Body: []byte("slow")}, wantInvokes: 3},
 		{name: "a network timeout is not retried", maxRetries: 2, err: timeoutErr{}, wantInvokes: 1},
 		{name: "a deadline is not retried", maxRetries: 2, err: context.DeadlineExceeded, wantInvokes: 1},
+		{name: "a provider timeout that wraps a deadline is not retried", maxRetries: 2, err: fmt.Errorf("provider: invocation timed out: %w", context.DeadlineExceeded), wantInvokes: 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

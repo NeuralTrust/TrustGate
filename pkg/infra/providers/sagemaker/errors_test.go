@@ -15,6 +15,7 @@
 package sagemaker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,14 +109,13 @@ func TestBackendError_ModelErrorStatusIsAlwaysAnError(t *testing.T) {
 		message  string
 		want     int
 	}{
-		{name: "invocation timeout reported as 0", original: aws.Int32(0), message: timeoutMessage, want: http.StatusRequestTimeout},
-		{name: "status 0 without a message", original: aws.Int32(0), want: http.StatusRequestTimeout},
+		{name: "status 0 without a timeout message", original: aws.Int32(0), message: "Received server error (0) from primary: could not get a response", want: http.StatusBadGateway},
 		{name: "informational status", original: aws.Int32(100), want: http.StatusBadGateway},
 		{name: "success status", original: aws.Int32(200), want: http.StatusBadGateway},
 		{name: "redirect status", original: aws.Int32(302), want: http.StatusBadGateway},
 		{name: "out of range status", original: aws.Int32(600), want: http.StatusBadGateway},
-		{name: "missing status with a timeout message", message: timeoutMessage, want: http.StatusRequestTimeout},
 		{name: "server error kept", original: aws.Int32(503), want: http.StatusServiceUnavailable},
+		{name: "server error mentioning a timeout kept", original: aws.Int32(504), message: timeoutMessage, want: http.StatusGatewayTimeout},
 		{name: "client error kept", original: aws.Int32(413), want: http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -124,6 +124,28 @@ func TestBackendError_ModelErrorStatusIsAlwaysAnError(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, tc.want, be.StatusCode)
 			assert.True(t, registry.IsHTTPError(be.StatusCode))
+		})
+	}
+}
+
+// An invocation timeout means the container ran, and was billed, for the
+// whole timeout. The proxy retries a 408 or a 5xx on the same endpoint, so the
+// timeout reaches it as a deadline, which it never retries there.
+func TestBackendError_InvocationTimeoutIsATimeout(t *testing.T) {
+	timeoutMessage := "Received server error (0) from primary with message \"Your invocation timed out while waiting for a response from container primary.\""
+	for _, tc := range []struct {
+		name     string
+		original *int32
+		message  string
+	}{
+		{name: "reported as status 0", original: aws.Int32(0), message: timeoutMessage},
+		{name: "no status and a timeout message", message: timeoutMessage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := backendError(&types.ModelError{Message: aws.String(tc.message), OriginalStatusCode: tc.original})
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
+			_, isBackendErr := registry.IsBackendError(err)
+			assert.False(t, isBackendErr, "a status would be retried on the same endpoint")
 		})
 	}
 }
@@ -248,11 +270,12 @@ func TestBackendError_NoCapacityGetsAFixedMessage(t *testing.T) {
 	assert.Equal(t, noCapacityMessage, decodeOpenAIError(t, be.Body).Error.Message)
 }
 
-func TestBackendError_CredentialRetrievalFailureIsNotRelayed(t *testing.T) {
+func TestBackendError_CredentialRetrievalFailureKeepsItsCause(t *testing.T) {
 	cause := errors.New("operation error SageMaker Runtime: InvokeEndpoint, get identity: get credentials: failed to refresh cached credentials, no EC2 IMDS role found")
 	err := backendError(cause)
-	assert.ErrorIs(t, err, registry.ErrCredentialAcquisition)
-	assert.NotContains(t, err.Error(), "IMDS", "the gateway's credential chain stays out of the message")
+	require.ErrorIs(t, err, registry.ErrCredentialAcquisition, "the proxy shows callers a fixed message for it")
+	assert.ErrorIs(t, err, cause, "the gateway's logs say why the credentials could not be obtained")
+	assert.Contains(t, err.Error(), credentialsFailedMessage)
 }
 
 func TestBackendError_LongContainerMessageIsCut(t *testing.T) {
