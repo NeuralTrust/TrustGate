@@ -36,7 +36,7 @@ func NewTestConnectionHandler(tester appregistry.ConnectionTester) *TestConnecti
 
 // Handle godoc
 // @Summary      Test a backend connection
-// @Description  Validates connectivity and credentials against the provider's API with a lightweight, auth-only request. Test either a stored registry (registry_id) or an inline candidate configuration (provider + auth). For an Amazon SageMaker registry whose identity may not describe the endpoint, the test sends a one-token inference instead; set mode to "health" for background checks, which never send a request the provider may bill. Always returns 200; inspect "ok" and "stage" for the outcome.
+// @Description  Validates connectivity and credentials against the provider's API with a lightweight, auth-only request. Test either a stored registry (registry_id) or an inline candidate configuration (provider + auth). For an Amazon SageMaker registry whose identity may not describe the endpoint, the test sends a one-token inference instead; set mode to "health" for background checks, which never send a request the provider may bill and answer stage "unsupported" when that leaves the endpoint unchecked. Always returns 200; inspect "ok" and "stage" for the outcome.
 // @Tags         registries
 // @Accept       json
 // @Produce      json

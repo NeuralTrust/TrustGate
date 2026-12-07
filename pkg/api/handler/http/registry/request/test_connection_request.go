@@ -34,7 +34,8 @@ type TestConnectionRequest struct {
 	// Mode is empty for a test a user asked for, or "health" for a
 	// background health check, which never sends a request the provider may
 	// bill (an Amazon SageMaker test otherwise may send a one-token
-	// inference).
+	// inference). When that leaves the provider unchecked, the result is not
+	// ok and its stage is "unsupported".
 	Mode string `json:"mode,omitempty" enums:"health"`
 }
 

@@ -139,33 +139,31 @@ func httpClientOf(cfg aws.Config) aws.HTTPClient {
 // decodeDescribeError reads an AWS JSON 1.1 error. The code comes from the
 // X-Amzn-ErrorType header or the body's __type, either of which may carry a
 // namespace ("com.amazonaws.sagemaker#ValidationException") or a suffix after
-// a colon. An answer with neither, such as an HTML page from a proxy, is named
-// after its HTTP status.
+// a colon. An answer with neither, or with a code that is not shaped like an
+// AWS one, did not come from AWS (an egress proxy's HTML 403, a load
+// balancer's page): it is returned as a plain error rather than an APIError,
+// so the test does not read a proxy's 403 as AWS rejecting the credentials and
+// checks the endpoint another way.
 func decodeDescribeError(resp *http.Response, body []byte) error {
 	var payload struct {
 		Type         string `json:"__type"`
 		Message      string `json:"message"`
 		MessageUpper string `json:"Message"`
 	}
-	// A body that is not JSON leaves payload empty; the header or the status
-	// still names the error.
+	// A body that is not JSON leaves payload empty; the header may still name
+	// the error.
 	_ = json.Unmarshal(body, &payload)
 	code := resp.Header.Get("X-Amzn-ErrorType")
 	if code == "" {
 		code = payload.Type
 	}
-	if code == "" {
-		code = fmt.Sprintf("HTTP %d", resp.StatusCode)
+	name := errorCodeName(code)
+	if name == "" || !errorCodePattern.MatchString(name) {
+		return describeFailure(fmt.Errorf("HTTP %d without an AWS error code", resp.StatusCode))
 	}
 	message := payload.Message
 	if message == "" {
 		message = payload.MessageUpper
-	}
-	name := errorCodeName(code)
-	if !errorCodePattern.MatchString(name) {
-		// The answer came from something other than AWS (a proxy, an
-		// endpoint override); its "code" is not repeated to the caller.
-		name = fmt.Sprintf("HTTP %d", resp.StatusCode)
 	}
 	return &describeError{status: resp.StatusCode, code: name, message: message}
 }

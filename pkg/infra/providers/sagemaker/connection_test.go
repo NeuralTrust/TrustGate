@@ -17,6 +17,8 @@ package sagemaker
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -213,12 +215,14 @@ func TestConnection_DescribeDeniedFallsBackToInvoke(t *testing.T) {
 		assert.JSONEq(t, `{"model":"org/served-model","messages":[{"role":"user","content":"ping"}],"max_tokens":1}`, string(f.runtime.in.Body))
 	})
 
-	t.Run("container answers with an error", func(t *testing.T) {
-		f := newProbeFixture(t, callerOK, denied)
-		f.runtime.err = modelError(400, `{"error":{"message":"bad request"}}`)
-		res := f.test(nil)
-		assert.True(t, res.OK)
-		assert.Equal(t, reachableWithoutDescribeMessage, res.Message)
+	t.Run("container up but busy or failing on this request", func(t *testing.T) {
+		for _, status := range []int32{408, 429, 500, 503} {
+			f := newProbeFixture(t, callerOK, denied)
+			f.runtime.err = modelError(status, `{"error":{"message":"try again"}}`)
+			res := f.test(nil)
+			assert.True(t, res.OK, "status %d: %s", status, res.Message)
+			assert.Equal(t, reachableWithoutDescribeMessage, res.Message)
+		}
 	})
 
 	t.Run("container rejects the test request", func(t *testing.T) {
@@ -230,6 +234,10 @@ func TestConnection_DescribeDeniedFallsBackToInvoke(t *testing.T) {
 			"unknown served model":   {404, `{"object":"error","message":"The model ` + "`org/typo`" + ` does not exist.","code":404}`, "The model `org/typo` does not exist."},
 			"no Messages API":        {422, `Unprocessable Entity: route not found`, "Unprocessable Entity: route not found"},
 			"unknown model in a 400": {400, `invalid model name: org/typo`, "invalid model name: org/typo"},
+			"no chat route":          {400, `{"error":"\"inputs\" is required"}`, `is required`},
+			"no chat template":       {400, `Cannot use chat template functions because tokenizer.chat_template is not set`, "chat_template is not set"},
+			"any other 400":          {400, `max_tokens is too large for this model`, "max_tokens is too large for this model"},
+			"container credentials":  {401, `unauthorized`, "unauthorized"},
 			"wrapped by LMI":         {500, `{"error":"error=ErrorInfo(message=\"The model ` + "`x`" + ` does not exist.\", type='NotFoundError', param=None, code=404)","code":500}`, "The model `x` does not exist."},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -244,12 +252,15 @@ func TestConnection_DescribeDeniedFallsBackToInvoke(t *testing.T) {
 		}
 	})
 
-	t.Run("a 400 that only mentions the model is the container answering", func(t *testing.T) {
-		f := newProbeFixture(t, callerOK, denied)
-		f.runtime.err = modelError(400, `max_tokens is too large for this model`)
-		res := f.test(nil)
-		assert.True(t, res.OK, res.Message)
-		assert.Equal(t, reachableWithoutDescribeMessage, res.Message)
+	t.Run("throttled or not ready is the endpoint answering", func(t *testing.T) {
+		for _, code := range []string{"ThrottlingException", "ModelNotReadyException", "ServiceUnavailable"} {
+			f := newProbeFixture(t, callerOK, denied)
+			f.runtime.err = &smithy.GenericAPIError{Code: code, Message: "slow down"}
+			res := f.test(nil)
+			assert.True(t, res.OK, "%s: %s", code, res.Message)
+			assert.Equal(t, providers.StageProvider, res.Stage)
+			assert.Contains(t, res.Message, code)
+		}
 	})
 
 	t.Run("runtime validation error keeps its reason", func(t *testing.T) {
@@ -331,12 +342,82 @@ func TestConnection_DescribeRejectsTheSignature(t *testing.T) {
 	assert.Zero(t, f.runtime.hits)
 }
 
-func TestConnection_DescribeAnswersWithoutAnErrorCode(t *testing.T) {
-	f := newProbeFixture(t, callerOK, fakeAnswer{status: http.StatusServiceUnavailable, body: "<html>unavailable</html>"})
-	res := f.test(nil)
-	assert.False(t, res.OK)
-	assert.Equal(t, providers.StageProvider, res.Stage)
-	assert.Equal(t, "AWS error: HTTP 503", res.Message)
+// An answer without an AWS error code came from something else on the way,
+// such as an egress proxy that allows the runtime host but not the API host.
+// Its 403 is not AWS rejecting the credentials STS just accepted.
+func TestConnection_DescribeAnswerNotFromAWS(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusServiceUnavailable} {
+		f := newProbeFixture(t, callerOK, fakeAnswer{status: status, body: "<html>blocked by policy</html>"})
+		f.runtime.out = &sagemakerruntime.InvokeEndpointOutput{Body: []byte(chatCompletion)}
+		res := f.test(nil)
+		assert.True(t, res.OK, "status %d: %s", status, res.Message)
+		assert.Equal(t, reachableAPIUnreachableMessage, res.Message)
+		assert.Equal(t, 1, f.runtime.hits)
+
+		g := newProbeFixture(t, callerOK, fakeAnswer{status: status, body: "<html>blocked by policy</html>"})
+		res = g.testIn(providers.WithPassiveProbe(context.Background()), nil)
+		assert.False(t, res.OK)
+		assert.Equal(t, providers.StageUnsupported, res.Stage, "a health check that saw nothing of the endpoint is unknown")
+		assert.Zero(t, g.runtime.hits)
+	}
+}
+
+func TestConnection_DescribeThrottledOrFailing(t *testing.T) {
+	answers := map[string]fakeAnswer{
+		"throttled":       awsJSONError("ThrottlingException", "Rate exceeded"),
+		"internal error":  {status: http.StatusInternalServerError, body: `{"__type":"InternalFailure","message":"internal error"}`},
+		"service failing": {status: http.StatusServiceUnavailable, body: `{"__type":"ServiceUnavailable","message":"try later"}`},
+	}
+	for name, answer := range answers {
+		t.Run(name, func(t *testing.T) {
+			f := newProbeFixture(t, callerOK, answer)
+			f.runtime.out = &sagemakerruntime.InvokeEndpointOutput{Body: []byte(chatCompletion)}
+			res := f.test(nil)
+			assert.True(t, res.OK, res.Message)
+			assert.Equal(t, reachableDescribeBusyMessage, res.Message)
+
+			g := newProbeFixture(t, callerOK, answer)
+			res = g.testIn(providers.WithPassiveProbe(context.Background()), nil)
+			assert.False(t, res.OK)
+			assert.Equal(t, providers.StageUnsupported, res.Stage)
+			assert.Equal(t, passiveDescribeBusyMessage, res.Message)
+			assert.Zero(t, g.runtime.hits)
+		})
+	}
+}
+
+func TestConnection_STSUnreachable(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+
+	t.Run("static keys go on to the endpoint", func(t *testing.T) {
+		f := newProbeFixture(t, callerOK, inService("AllTraffic"))
+		t.Setenv("AWS_ENDPOINT_URL_STS", closed.URL)
+		t.Setenv("AWS_MAX_ATTEMPTS", "1")
+		res := f.test(nil)
+		assert.True(t, res.OK, res.Message)
+		assert.Equal(t, int32(1), f.describeCalls.Load())
+	})
+
+	t.Run("an assumed role needs STS for traffic too", func(t *testing.T) {
+		f := newProbeFixture(t, callerOK, inService("AllTraffic"))
+		t.Setenv("AWS_ENDPOINT_URL_STS", closed.URL)
+		t.Setenv("AWS_MAX_ATTEMPTS", "1")
+		cfg := testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"})
+		cfg.Credentials.AwsBedrock.UseRole = true
+		cfg.Credentials.AwsBedrock.RoleARN = "arn:aws:iam::000000000000:role/example-role"
+		res := f.client.TestConnection(context.Background(), cfg)
+		assert.False(t, res.OK)
+		assert.Equal(t, providers.StageConnectivity, res.Stage)
+		assert.Zero(t, f.describeCalls.Load())
+	})
+
+	t.Run("STS rejecting static keys still fails", func(t *testing.T) {
+		f := newProbeFixture(t, fakeAnswer{status: http.StatusForbidden, body: stsInvalidToken}, inService("AllTraffic"))
+		res := f.test(nil)
+		assert.False(t, res.OK)
+		assert.Equal(t, providers.StageAuthentication, res.Stage)
+	})
 }
 
 func TestConnection_DescribeValidationErrorIsNotNotFound(t *testing.T) {
@@ -394,11 +475,13 @@ func TestConnection_HealthCheckNeverInvokes(t *testing.T) {
 	denied := awsJSONError("AccessDeniedException", "not authorized to perform sagemaker:DescribeEndpoint")
 	ctx := providers.WithPassiveProbe(context.Background())
 
+	// The identity may lack sagemaker:InvokeEndpoint too, so a check that
+	// never looked at the endpoint is unknown, not OK.
 	t.Run("describe denied", func(t *testing.T) {
 		f := newProbeFixture(t, callerOK, denied)
 		res := f.testIn(ctx, nil)
-		assert.True(t, res.OK)
-		assert.Equal(t, providers.StageAuthentication, res.Stage)
+		assert.False(t, res.OK)
+		assert.Equal(t, providers.StageUnsupported, res.Stage)
 		assert.Equal(t, passiveWithoutDescribeMessage, res.Message)
 		assert.Zero(t, f.runtime.hits)
 	})
@@ -409,7 +492,8 @@ func TestConnection_HealthCheckNeverInvokes(t *testing.T) {
 		cfg := testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"})
 		cfg.Credentials.AwsBedrock.Region = "us-iso-east-1"
 		res := f.client.TestConnection(ctx, cfg)
-		assert.True(t, res.OK)
+		assert.False(t, res.OK)
+		assert.Equal(t, providers.StageUnsupported, res.Stage)
 		assert.Equal(t, passiveUndescribedMessage, res.Message)
 		assert.Zero(t, f.runtime.hits)
 	})
@@ -439,7 +523,8 @@ func TestConnection_UnreachableAPIHostFallsBackToInvoke(t *testing.T) {
 	g := newProbeFixture(t, callerOK, inService("AllTraffic"))
 	t.Setenv("AWS_ENDPOINT_URL_SAGEMAKER", closed.URL)
 	res = g.testIn(providers.WithPassiveProbe(context.Background()), nil)
-	assert.True(t, res.OK)
+	assert.False(t, res.OK)
+	assert.Equal(t, providers.StageUnsupported, res.Stage)
 	assert.Equal(t, passiveAPIUnreachableMessage, res.Message)
 	assert.Zero(t, g.runtime.hits)
 }
@@ -472,9 +557,11 @@ func TestConnection_DescribeWithoutAStatus(t *testing.T) {
 
 func TestConnection_DescribeErrorCodeIsBounded(t *testing.T) {
 	f := newProbeFixture(t, callerOK, fakeAnswer{status: http.StatusBadGateway, body: `{"__type":"proxy says: upstream internal-host.example unavailable"}`})
+	f.runtime.out = &sagemakerruntime.InvokeEndpointOutput{Body: []byte(chatCompletion)}
 	res := f.test(nil)
-	assert.False(t, res.OK)
-	assert.Equal(t, "AWS error: HTTP 502", res.Message, "a code that is not AWS-shaped is not relayed")
+	assert.True(t, res.OK, res.Message)
+	assert.Equal(t, reachableAPIUnreachableMessage, res.Message, "a code that is not AWS-shaped is not from AWS, and not relayed")
+	assert.NotContains(t, res.Message, "internal-host")
 }
 
 func TestConnection_ConfigurationErrorsCallNothing(t *testing.T) {
@@ -519,4 +606,99 @@ func TestDescribeError_IsAnAPIError(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr)
 	assert.Equal(t, "ValidationException", apiErr.ErrorCode())
 	assert.True(t, strings.Contains(err.Error(), "DescribeEndpoint"))
+}
+
+// A proxy or load balancer between the gateway and AWS answers with a page
+// the SDK cannot decode, or with no error code. Its 403 does not judge the
+// credentials and its 503 does not mean the endpoint is busy.
+func TestConnection_InvokeAnswerNotFromAWS(t *testing.T) {
+	denied := awsJSONError("AccessDeniedException", "not authorized to perform sagemaker:DescribeEndpoint")
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"html 403":           {awsResponseError(http.StatusForbidden, &smithy.DeserializationError{Err: errors.New("invalid character '<'")}), http.StatusForbidden},
+		"503 without a code": {awsResponseError(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "UnknownError", Message: "no healthy upstream"}), http.StatusServiceUnavailable},
+		"429 without a code": {awsResponseError(http.StatusTooManyRequests, &smithy.GenericAPIError{Code: "UnknownError"}), http.StatusTooManyRequests},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newProbeFixture(t, callerOK, denied)
+			f.runtime.err = tc.err
+			res := f.test(nil)
+			assert.False(t, res.OK, res.Message)
+			assert.Equal(t, providers.StageConnectivity, res.Stage)
+			assert.Equal(t, fmt.Sprintf(notFromAWSMessageFormat, tc.status), res.Message)
+		})
+	}
+}
+
+const stsThrottled = `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+  <Error><Type>Sender</Type><Code>Throttling</Code><Message>Rate exceeded</Message></Error>
+  <RequestId>test-request</RequestId>
+</ErrorResponse>`
+
+func roleConfig() *providers.Config {
+	cfg := testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"})
+	cfg.Credentials.AwsBedrock.UseRole = true
+	cfg.Credentials.AwsBedrock.RoleARN = "arn:aws:iam::000000000000:role/example-role"
+	return cfg
+}
+
+func TestConnection_STSAnswersThatDoNotJudgeTheCredentials(t *testing.T) {
+	answers := map[string]fakeAnswer{
+		"throttled":       {status: http.StatusBadRequest, body: stsThrottled},
+		"proxy html 403":  {status: http.StatusForbidden, body: "<html>blocked by policy</html>"},
+		"proxy empty 503": {status: http.StatusServiceUnavailable},
+	}
+	for name, answer := range answers {
+		t.Run(name+": static keys go on", func(t *testing.T) {
+			f := newProbeFixture(t, answer, inService("AllTraffic"))
+			t.Setenv("AWS_MAX_ATTEMPTS", "1")
+			res := f.test(nil)
+			assert.True(t, res.OK, res.Message)
+			assert.Equal(t, int32(1), f.describeCalls.Load())
+		})
+		t.Run(name+": an assumed role is not blamed", func(t *testing.T) {
+			f := newProbeFixture(t, answer, inService("AllTraffic"))
+			t.Setenv("AWS_MAX_ATTEMPTS", "1")
+			res := f.client.TestConnection(context.Background(), roleConfig())
+			assert.False(t, res.OK)
+			assert.Equal(t, providers.StageConnectivity, res.Stage, res.Message)
+			assert.Zero(t, f.describeCalls.Load())
+
+			res = f.client.TestConnection(providers.WithPassiveProbe(context.Background()), roleConfig())
+			assert.False(t, res.OK)
+			assert.Equal(t, providers.StageUnsupported, res.Stage, "a health check shows it as unknown")
+		})
+	}
+}
+
+// STS that accepts the connection and never answers must not take the whole
+// test: static keys go on to the endpoint after the identity budget.
+func TestConnection_SilentSTSHasItsOwnBudget(t *testing.T) {
+	done := make(chan struct{})
+	silent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	}))
+	t.Cleanup(silent.Close)
+	t.Cleanup(func() { close(done) })
+
+	f := newProbeFixture(t, callerOK, inService("AllTraffic"))
+	t.Setenv("AWS_ENDPOINT_URL_STS", silent.URL)
+	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), providers.ProbeHTTPTimeout)
+	defer cancel()
+
+	start := time.Now()
+	res := f.testIn(ctx, nil)
+	assert.True(t, res.OK, res.Message)
+	assert.Equal(t, int32(1), f.describeCalls.Load())
+	assert.Less(t, time.Since(start), identityBudget+2*time.Second)
+
+	res = f.client.TestConnection(ctx, roleConfig())
+	assert.False(t, res.OK)
+	assert.Equal(t, stsTimeoutMessage, res.Message)
 }

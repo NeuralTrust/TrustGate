@@ -2123,7 +2123,8 @@ definitions:
           Mode is empty for a test a user asked for, or "health" for a
           background health check, which never sends a request the provider may
           bill (an Amazon SageMaker test otherwise may send a one-token
-          inference).
+          inference). When that leaves the provider unchecked, the result is not
+          ok and its stage is "unsupported".
         enum:
         - health
         type: string
@@ -8794,8 +8795,9 @@ paths:
         or an inline candidate configuration (provider + auth). For an Amazon SageMaker
         registry whose identity may not describe the endpoint, the test sends a one-token
         inference instead; set mode to "health" for background checks, which never
-        send a request the provider may bill. Always returns 200; inspect "ok" and
-        "stage" for the outcome.
+        send a request the provider may bill and answer stage "unsupported" when that
+        leaves the endpoint unchecked. Always returns 200; inspect "ok" and "stage"
+        for the outcome.
       parameters:
       - description: Gateway id
         format: uuid

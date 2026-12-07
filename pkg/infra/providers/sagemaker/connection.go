@@ -37,25 +37,38 @@ import (
 const (
 	reachableWithoutDescribeMessage = "endpoint reachable; DescribeEndpoint not permitted"
 	reachableUndescribedMessage     = "endpoint reachable; its status cannot be described in this region"
-	reachableAPIUnreachableMessage  = "endpoint reachable; the SageMaker API host could not be reached, so its status was not checked"
+	reachableAPIUnreachableMessage  = "endpoint reachable; the SageMaker API host could not be reached, or did not answer as AWS, so its status was not checked"
+	reachableDescribeBusyMessage    = "endpoint reachable; DescribeEndpoint was throttled or unavailable, so its status was not checked"
 	probeTimeoutMessage             = "the endpoint did not answer within the test timeout; it may be starting or scaling up"
 	testTimeoutMessage              = "the connection test timed out while contacting AWS"
 	scalingUpMessage                = "endpoint reachable; the inference component has no capacity yet and is scaling up"
 	noStatusMessage                 = "DescribeEndpoint returned no endpoint status"
+	busyMessageFormat               = "endpoint reachable; SageMaker answered %s (busy or not ready yet), which requests retry"
+	notFromAWSMessageFormat         = "a host between the gateway and AWS answered HTTP %d instead of AWS; check the egress proxy or endpoint settings"
+	stsBusyMessage                  = "STS was throttled or unavailable; the assumed role could not be checked, try again"
+	stsTimeoutMessage               = "STS did not answer in time; the assumed role could not be checked"
+	passiveSTSMessage               = "not checked: STS could not be reached or was busy. Test connection checks the credentials again" // #nosec G101 -- error message, not a credential
 
 	// A background health check never invokes the endpoint, which the
 	// registry page would otherwise do on every load for an identity that
 	// may invoke but not describe it: on a serverless endpoint each test is
-	// billed, and on a scale-to-zero component it brings up capacity.
-	passiveWithoutDescribeMessage = "credentials accepted; DescribeEndpoint not permitted, so the endpoint was not checked. Test connection checks it with one request"
-	passiveUndescribedMessage     = "credentials accepted; the endpoint's status cannot be described here, so it was not checked. Test connection checks it with one request"
-	passiveAPIUnreachableMessage  = "credentials accepted; the SageMaker API host could not be reached, so the endpoint was not checked. Test connection checks it with one request"
+	// billed, and on a scale-to-zero component it brings up capacity. When
+	// it cannot describe the endpoint either, it reports "not checked"
+	// (StageUnsupported), which the console shows as unknown.
+	passiveWithoutDescribeMessage = "not checked: DescribeEndpoint is not permitted. Test connection checks the endpoint with one request"
+	passiveUndescribedMessage     = "not checked: the endpoint's status cannot be described here. Test connection checks the endpoint with one request"
+	passiveAPIUnreachableMessage  = "not checked: the SageMaker API host could not be reached or did not answer as AWS. Test connection checks the endpoint with one request"
+	passiveDescribeBusyMessage    = "not checked: DescribeEndpoint was throttled or unavailable. Test connection checks the endpoint with one request"
 )
 
-// describeBudget bounds DescribeEndpoint inside the test's own deadline, so
-// an API host the gateway cannot reach (a VPC with interface endpoints for
-// the runtime and STS only) leaves time to check the endpoint by invoking it.
-const describeBudget = 3 * time.Second
+// describeBudget and identityBudget bound DescribeEndpoint and STS inside the
+// test's own deadline, so a host the gateway cannot reach (a VPC with an
+// interface endpoint for the runtime only) leaves time to check the endpoint
+// by invoking it.
+const (
+	describeBudget = 3 * time.Second
+	identityBudget = 3 * time.Second
+)
 
 // servingStatuses are the endpoint states in which SageMaker serves requests.
 // An endpoint being updated or rolled back keeps serving its current
@@ -98,8 +111,8 @@ func (c *client) TestConnection(ctx context.Context, cfg *providers.Config) prov
 	if err != nil {
 		return classifyAWSError(ctx, err)
 	}
-	if _, err := sts.NewFromConfig(awsCfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}); err != nil {
-		return classifyAWSError(ctx, err)
+	if res, failed := checkIdentity(ctx, awsCfg, cfg.Credentials); failed {
+		return res
 	}
 
 	baseURL := c.controlPlaneURL(ctx, region, awsCfg)
@@ -116,6 +129,10 @@ func (c *client) TestConnection(ctx context.Context, cfg *providers.Config) prov
 		return c.checkWithoutDescribe(ctx, awsCfg, opts, region, reachableWithoutDescribeMessage, passiveWithoutDescribeMessage)
 	case isDescribedEndpointMissing(err):
 		return endpointNotFound(opts.EndpointName, region)
+	case errors.As(err, &apiErr) && transientStatus(apiErrorStatus(apiErr, err)):
+		// A throttled or failing control plane says nothing about the
+		// endpoint; DescribeEndpoint has no retryer of its own.
+		return c.checkWithoutDescribe(ctx, awsCfg, opts, region, reachableDescribeBusyMessage, passiveDescribeBusyMessage)
 	case errors.As(err, &apiErr):
 		return awsauth.ClassifyProbeError(err)
 	case ctx.Err() != nil:
@@ -146,8 +163,10 @@ func (c *client) TestConnection(ctx context.Context, cfg *providers.Config) prov
 const endpointInService = "InService"
 
 // checkWithoutDescribe checks an endpoint that could not be described: by a
-// one-token invoke, or, in a background health check, not at all, since the
-// credentials already passed STS.
+// one-token invoke, or, in a background health check, not at all. A check
+// that did not look at the endpoint is never OK: it reports StageUnsupported,
+// which callers show as unknown, because the identity may still lack
+// sagemaker:InvokeEndpoint.
 func (c *client) checkWithoutDescribe(
 	ctx context.Context,
 	awsCfg aws.Config,
@@ -155,9 +174,82 @@ func (c *client) checkWithoutDescribe(
 	region, reachable, passive string,
 ) providers.ProbeResult {
 	if providers.IsPassiveProbe(ctx) {
-		return providers.ProbeResult{OK: true, Stage: providers.StageAuthentication, Message: passive}
+		return providers.ProbeResult{Stage: providers.StageUnsupported, Message: passive}
 	}
 	return c.probeByInvoking(ctx, awsCfg, opts, region, reachable)
+}
+
+// checkIdentity asks STS whether AWS accepts the credentials, within its own
+// budget. Static keys need no STS call to reach the endpoint, so when STS
+// cannot be reached, answers as something other than AWS, or is throttled
+// or failing, the test goes on: DescribeEndpoint and InvokeEndpoint reject
+// bad keys themselves. Credentials obtained through STS (an assumed role)
+// need it for real traffic too, so for them the test stops, without blaming
+// the credentials for an answer that does not judge them.
+func checkIdentity(ctx context.Context, awsCfg aws.Config, creds providers.Credentials) (providers.ProbeResult, bool) {
+	identityCtx, cancel := context.WithTimeout(ctx, identityBudget)
+	defer cancel()
+	_, err := sts.NewFromConfig(awsCfg).GetCallerIdentity(identityCtx, &sts.GetCallerIdentityInput{})
+	if err == nil {
+		return providers.ProbeResult{}, false
+	}
+	if ctx.Err() != nil {
+		return testTimedOut(), true
+	}
+	var apiErr smithy.APIError
+	transient := fromAWS(err) && errors.As(err, &apiErr) && transientStatus(apiErrorStatus(apiErr, err))
+	if !fromAWS(err) || transient {
+		if usesStaticKeys(creds) {
+			return providers.ProbeResult{}, false
+		}
+		if providers.IsPassiveProbe(ctx) {
+			return providers.ProbeResult{Stage: providers.StageUnsupported, Message: passiveSTSMessage}, true
+		}
+		switch {
+		case transient:
+			return providers.ProbeResult{Stage: providers.StageConnectivity, Message: stsBusyMessage}, true
+		case identityCtx.Err() != nil:
+			return providers.ProbeResult{Stage: providers.StageConnectivity, Message: stsTimeoutMessage}, true
+		}
+		return notFromAWS(err), true
+	}
+	return awsauth.ClassifyProbeError(err), true
+}
+
+// fromAWS reports whether err is an answer AWS itself gave: an APIError with
+// an AWS-shaped code. A proxy or load balancer on the way answers with a page
+// the SDK cannot decode (a DeserializationError carrying only the status) or
+// with no error code ("UnknownError"); its 403 does not judge the credentials
+// and its 503 does not mean the endpoint is busy.
+func fromAWS(err error) bool {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	code := apiErr.ErrorCode()
+	return code != "" && code != "UnknownError" && errorCodePattern.MatchString(code)
+}
+
+// notFromAWS reports a call that did not get an answer from AWS: it failed on
+// the way, or something other than AWS answered.
+func notFromAWS(err error) providers.ProbeResult {
+	var statusErr interface{ HTTPStatusCode() int }
+	if errors.As(err, &statusErr) && statusErr.HTTPStatusCode() != 0 {
+		return providers.ProbeResult{Stage: providers.StageConnectivity, Message: fmt.Sprintf(notFromAWSMessageFormat, statusErr.HTTPStatusCode())}
+	}
+	return awsauth.ClassifyProbeError(err)
+}
+
+func usesStaticKeys(creds providers.Credentials) bool {
+	a := creds.AwsBedrock
+	return a != nil && a.AccessKey != "" && a.SecretKey != "" && !a.UseRole
+}
+
+// transientStatus reports a status the request path retries (apiErrorStatus):
+// the endpoint, or AWS, is busy or not ready yet, which says nothing about
+// the registry's configuration.
+func transientStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 }
 
 // probeByInvoking sends a one-token request with a throwaway runtime client
@@ -201,18 +293,30 @@ func (c *client) probeByInvoking(
 	case errors.Is(err, context.DeadlineExceeded):
 		return providerFailure(probeTimeoutMessage)
 	}
+	if !fromAWS(err) {
+		return notFromAWS(err)
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		// Judged as the request path judges it: throttling and a model that
+		// is not ready yet are retried there, so the endpoint is reachable.
+		if status := apiErrorStatus(apiErr, err); status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+			return providers.ProbeResult{OK: true, Stage: providers.StageProvider, Message: fmt.Sprintf(busyMessageFormat, apiErr.ErrorCode())}
+		}
+	}
 	if msg, ok := validationMessage(err); ok {
 		return providerFailure("SageMaker rejected the test request: " + truncate(redact(msg), maxRelayedMessage))
 	}
 	return awsauth.ClassifyProbeError(err)
 }
 
-// rejectedTestRequest reports a container error about the request the test
-// sent rather than one showing the container is up: an unknown served model
-// (vLLM answers 404), a payload the container does not accept (TGI without
-// the Messages API answers 422), or a 400 saying the model does not exist or
-// is invalid. Real traffic would fail the same way. Any other container error
-// shows the container is up. The reason is redacted and cut to size.
+// rejectedTestRequest reports a container that refused the test's chat
+// request: any 4xx except 408 and 429, such as an unknown served model (vLLM
+// answers 404), no chat route (TGI without the Messages API answers 422, the
+// default inference handler a 400 asking for "inputs") or no chat template.
+// Real chat traffic would fail the same way. A 408, a 429 or a 5xx shows the
+// container is up but busy or failing on this one request. The reason is
+// redacted and cut to size.
 func rejectedTestRequest(e *types.ModelError) (string, bool) {
 	original := strings.TrimSpace(aws.ToString(e.OriginalMessage))
 	status := 0
@@ -225,32 +329,14 @@ func rejectedTestRequest(e *types.ModelError) (string, bool) {
 			status = innerStatus
 		}
 	}
-	switch {
-	case status == http.StatusNotFound, status == http.StatusUnprocessableEntity:
-	case status == http.StatusBadRequest && aboutUnknownModel(original):
-	default:
+	if status < http.StatusBadRequest || status >= http.StatusInternalServerError ||
+		status == http.StatusRequestTimeout || status == http.StatusTooManyRequests {
 		return "", false
 	}
 	if original == "" {
 		original = e.ErrorMessage()
 	}
 	return truncate(redact(original), maxRelayedMessage), true
-}
-
-// aboutUnknownModel reports a message saying the requested model is unknown,
-// not one that merely mentions the model ("max_tokens is too large for this
-// model").
-func aboutUnknownModel(message string) bool {
-	m := strings.ToLower(message)
-	if !strings.Contains(m, "model") {
-		return false
-	}
-	for _, phrase := range []string{"does not exist", "not found", "unknown", "invalid model"} {
-		if strings.Contains(m, phrase) {
-			return true
-		}
-	}
-	return false
 }
 
 // classifyAWSError classifies a failed AWS call, naming the test's own
