@@ -67,12 +67,13 @@ func TestClientToolCallID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, clientToolCallID(json.RawMessage(tt.meta)))
+			clientID, derivedID := toolCallIDs(json.RawMessage(tt.meta))
+			assert.Equal(t, tt.want, clientID)
+			assert.Empty(t, derivedID)
 		})
 	}
 }
 
-// toolCallID reads the gateway's own key first, then the keys agents already send, each held to clientToolCallID's rule.
 func TestToolCallID_AgentKeys(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -102,7 +103,9 @@ func TestToolCallID_AgentKeys(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, toolCallID(json.RawMessage(tt.meta)))
+			clientID, derivedID := toolCallIDs(json.RawMessage(tt.meta))
+			assert.Equal(t, tt.want, clientID)
+			assert.Empty(t, derivedID)
 		})
 	}
 }
@@ -133,9 +136,10 @@ func TestPluginRunner_ToolCallID_ReachesPlugins(t *testing.T) {
 func TestPluginRunner_ToolCallID_StaysOutOfToolCallBody(t *testing.T) {
 	t.Parallel()
 	call := ToolCall{
-		Exposed:          "send_email",
-		Arguments:        json.RawMessage(testToolArgs),
-		ClientToolCallID: "call_abc123",
+		Exposed:           "send_email",
+		Arguments:         json.RawMessage(testToolArgs),
+		ClientToolCallID:  "call_abc123",
+		DerivedToolCallID: "ag_c1_4",
 	}
 
 	exec := pluginmocks.NewExecutor(t)
@@ -166,40 +170,45 @@ func (c *capturingExecutor) RunStage(
 // id on the request context every stage sees out.
 func TestRPCDispatcher_CallTool_PropagatesToolCallIDFromMeta(t *testing.T) {
 	tests := []struct {
-		name   string
-		params string
-		want   string
+		name        string
+		params      string
+		wantClient  string
+		wantDerived string
 	}{
 		{
-			name:   "with meta",
-			params: `{"name":"run_query","arguments":{"q":"select 1"},"_meta":{"ai.neuraltrust/toolCallId":"call_abc123"}}`,
-			want:   "call_abc123",
+			name:       "with meta",
+			params:     `{"name":"run_query","arguments":{"q":"select 1"},"_meta":{"ai.neuraltrust/toolCallId":"call_abc123"}}`,
+			wantClient: "call_abc123",
 		},
 		{
 			name:   "without meta",
 			params: `{"name":"run_query","arguments":{"q":"select 1"}}`,
-			want:   "",
 		},
 		{
 			name:   "unusable id",
 			params: `{"name":"run_query","arguments":{"q":"select 1"},"_meta":{"ai.neuraltrust/toolCallId":"a:b"}}`,
-			want:   "",
 		},
 		{
-			name:   "codex meta",
-			params: `{"name":"run_query","arguments":{"q":"select 1"},"_meta":{"callId":"call_codex1"}}`,
-			want:   "call_codex1",
+			name:       "codex meta",
+			params:     `{"name":"run_query","arguments":{"q":"select 1"},"_meta":{"callId":"call_codex1"}}`,
+			wantClient: "call_codex1",
 		},
 		{
-			name:   "claude code meta",
-			params: `{"name":"run_query","arguments":{"q":"select 1"},"_meta":{"claudecode/toolUseId":"toolu_01cc"}}`,
-			want:   "toolu_01cc",
+			name:       "claude code meta",
+			params:     `{"name":"run_query","arguments":{"q":"select 1"},"_meta":{"claudecode/toolUseId":"toolu_01cc"}}`,
+			wantClient: "toolu_01cc",
 		},
 		{
 			name: "antigravity meta",
 			params: `{"name":"run_query","arguments":{"q":"select 1"},"_meta":{"antigravity.google/conversation_id":"c-1",` +
 				`"progressToken":"p-1:6"}}`,
-			want: "ag_c-1_6",
+			wantDerived: "ag_c-1_6",
+		},
+		{
+			name: "explicit ID identical to the Antigravity fallback",
+			params: `{"name":"run_query","arguments":{"q":"select 1"},"_meta":{"callId":"ag_c-1_6",` +
+				`"antigravity.google/conversation_id":"c-1","progressToken":"p-1:6"}}`,
+			wantClient: "ag_c-1_6",
 		},
 	}
 	for _, tt := range tests {
@@ -218,7 +227,8 @@ func TestRPCDispatcher_CallTool_PropagatesToolCallIDFromMeta(t *testing.T) {
 			require.Len(t, exec.inputs, 2)
 			for _, in := range exec.inputs {
 				require.NotNil(t, in.Request)
-				assert.Equal(t, tt.want, in.Request.MCPToolCallID, "stage %s", in.Stage)
+				assert.Equal(t, tt.wantClient, in.Request.MCPToolCallID, "stage %s", in.Stage)
+				assert.Equal(t, tt.wantDerived, in.Request.MCPDerivedToolCallID, "stage %s", in.Stage)
 			}
 		})
 	}

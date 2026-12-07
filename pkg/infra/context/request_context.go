@@ -245,6 +245,9 @@ type RequestContext struct {
 	// nothing stops a client from repeating or inventing one, so it may only
 	// suppress a duplicate count, never a charge no other path makes.
 	MCPToolCallID string
+	// MCPDerivedToolCallID correlates the host hook with this MCP call when the
+	// client supplies no usable call ID. Model messages can carry a different ID.
+	MCPDerivedToolCallID string `json:"-"`
 	// MCPServerID is the stored registry a resolved tools/call goes to: the
 	// shelf registry for a Store instance, whose own id is per install. Empty
 	// on any other request.

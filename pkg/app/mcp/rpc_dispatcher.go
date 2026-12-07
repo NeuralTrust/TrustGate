@@ -34,19 +34,11 @@ import (
 
 var ErrMethodNotFound = errors.New("mcp: method not found")
 
-// toolCallIDMetaKey is the params._meta key an agent uses to tell the gateway
-// which LLM tool_call_id a tools/call is executing, so a policy watching both
-// protocols counts the execution once (ENG-1579). The reverse-DNS prefix keeps
-// it out of the way of the keys the MCP spec reserves.
-const toolCallIDMetaKey = "ai.neuraltrust/toolCallId"
-
-// agentToolCallIDMetaKeys are the params._meta keys under which agents already
-// send the id of the tool call they are executing, read after toolCallIDMetaKey.
-// It is the id the agent's hook reports as tool_use_id, so TrustGuard can count
-// a call checked by both the hook and the gateway once.
-var agentToolCallIDMetaKeys = []string{
-	"claudecode/toolUseId", // Claude Code: the Anthropic tool_use id, "toolu_…"
-	"callId",               // Codex: the model's call id, "call_…"
+// The first valid client-supplied ID wins when several keys are present.
+var clientToolCallIDMetaKeys = [...]string{
+	"ai.neuraltrust/toolCallId",
+	"claudecode/toolUseId",
+	"callId",
 }
 
 // maxToolCallIDLen bounds what a caller can put in a Redis key derived from the
@@ -491,13 +483,13 @@ func (d *RPCDispatcher) invokeResolved(
 		span.SetLatency(0)
 	}
 	call := ToolCall{
-		Exposed:          target.Exposed,
-		Registry:         target.Registry,
-		NativeTool:       target.Tool.Name,
-		Arguments:        arguments,
-		Plan:             planFor(ctx, req.consumer, target),
-		ClientToolCallID: toolCallID(meta),
+		Exposed:    target.Exposed,
+		Registry:   target.Registry,
+		NativeTool: target.Tool.Name,
+		Arguments:  arguments,
+		Plan:       planFor(ctx, req.consumer, target),
 	}
+	call.ClientToolCallID, call.DerivedToolCallID = toolCallIDs(meta)
 	pre, err := d.plugins.PreRequest(ctx, req.consumer, call)
 	if err != nil {
 		return nil, reached, err
@@ -534,57 +526,25 @@ func (d *RPCDispatcher) invokeResolved(
 	return result, reached, nil
 }
 
-// clientToolCallID reads the tool_call_id a caller volunteered in
-// params._meta. Anything that is not a plain short token is dropped rather
-// than rejected: the id only ever suppresses a duplicate count, so a malformed
-// one costs the caller its correlation, not its call. Keeping the character set
-// closed also keeps the value safe to interpolate into a counter key, where a
-// separator smuggled inside the id could otherwise land it in another key's
-// namespace.
-func clientToolCallID(meta json.RawMessage) string {
+func toolCallIDs(meta json.RawMessage) (clientID, derivedID string) {
 	if len(meta) == 0 {
-		return ""
+		return "", ""
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(meta, &fields); err != nil {
-		return ""
+		return "", ""
 	}
-	raw, ok := fields[toolCallIDMetaKey]
-	if !ok {
-		return ""
-	}
-	var id string
-	if err := json.Unmarshal(raw, &id); err != nil {
-		return ""
-	}
-	if id == "" || len(id) > maxToolCallIDLen || !isToolCallIDToken(id) {
-		return ""
-	}
-	return id
-}
-
-// toolCallID is the id of the tool call a caller volunteered in params._meta:
-// the gateway's own key (clientToolCallID), else the first usable key an agent
-// already sends (agentToolCallIDMetaKeys), held to the same rule, else the id
-// Antigravity's conversation and step make (antigravityToolCallID).
-func toolCallID(meta json.RawMessage) string {
-	if id := clientToolCallID(meta); id != "" {
-		return id
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(meta, &fields); err != nil {
-		return ""
-	}
-	for _, key := range agentToolCallIDMetaKeys {
+	for _, key := range clientToolCallIDMetaKeys {
+		raw, ok := fields[key]
 		var id string
-		if err := json.Unmarshal(fields[key], &id); err != nil {
+		if !ok || json.Unmarshal(raw, &id) != nil {
 			continue
 		}
 		if id != "" && len(id) <= maxToolCallIDLen && isToolCallIDToken(id) {
-			return id
+			return id, ""
 		}
 	}
-	return antigravityToolCallID(fields)
+	return "", antigravityToolCallID(fields)
 }
 
 func isToolCallIDToken(id string) bool {
