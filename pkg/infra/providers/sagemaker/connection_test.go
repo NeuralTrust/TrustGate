@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -76,6 +77,7 @@ func awsJSONError(code, message string) fakeAnswer {
 type probeFixture struct {
 	client        *client
 	runtime       *fakeRuntime
+	stsCalls      atomic.Int32
 	describeCalls atomic.Int32
 	describeReq   atomic.Pointer[http.Request]
 	describeBody  atomic.Pointer[string]
@@ -87,6 +89,7 @@ func newProbeFixture(t *testing.T, sts fakeAnswer, describe fakeAnswer) *probeFi
 	f := &probeFixture{runtime: &fakeRuntime{}}
 
 	stsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		f.stsCalls.Add(1)
 		w.Header().Set("Content-Type", "text/xml")
 		w.WriteHeader(sts.status)
 		_, _ = io.WriteString(w, sts.body)
@@ -105,16 +108,25 @@ func newProbeFixture(t *testing.T, sts fakeAnswer, describe fakeAnswer) *probeFi
 	}))
 	t.Cleanup(describeSrv.Close)
 
+	// The fakes are reached the way an operator points the SDK elsewhere, so
+	// the production endpoint lookup is what the tests exercise.
+	t.Setenv("AWS_ENDPOINT_URL_STS", stsSrv.URL)
+	t.Setenv("AWS_ENDPOINT_URL_SAGEMAKER", describeSrv.URL)
+
 	f.client = newTestClient(f.runtime)
-	f.client.probe = probeHooks{stsBaseURL: stsSrv.URL, controlPlaneBaseURL: describeSrv.URL, runtime: f.runtime}
+	f.client.probeRuntimeForTest = f.runtime
 	return f
 }
 
 func (f *probeFixture) test(options map[string]any) providers.ProbeResult {
+	return f.testIn(context.Background(), options)
+}
+
+func (f *probeFixture) testIn(ctx context.Context, options map[string]any) providers.ProbeResult {
 	if options == nil {
 		options = map[string]any{"endpoint_name": "example-chat-endpoint"}
 	}
-	return f.client.TestConnection(context.Background(), testConfig(options))
+	return f.client.TestConnection(ctx, testConfig(options))
 }
 
 var callerOK = fakeAnswer{status: http.StatusOK, body: callerIdentity}
@@ -209,6 +221,45 @@ func TestConnection_DescribeDeniedFallsBackToInvoke(t *testing.T) {
 		assert.Equal(t, reachableWithoutDescribeMessage, res.Message)
 	})
 
+	t.Run("container rejects the test request", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			status  int32
+			body    string
+			message string
+		}{
+			"unknown served model":   {404, `{"object":"error","message":"The model ` + "`org/typo`" + ` does not exist.","code":404}`, "The model `org/typo` does not exist."},
+			"no Messages API":        {422, `Unprocessable Entity: route not found`, "Unprocessable Entity: route not found"},
+			"unknown model in a 400": {400, `invalid model name: org/typo`, "invalid model name: org/typo"},
+			"wrapped by LMI":         {500, `{"error":"error=ErrorInfo(message=\"The model ` + "`x`" + ` does not exist.\", type='NotFoundError', param=None, code=404)","code":500}`, "The model `x` does not exist."},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := newProbeFixture(t, callerOK, denied)
+				f.runtime.err = modelError(tc.status, tc.body)
+				res := f.test(nil)
+				assert.False(t, res.OK)
+				assert.Equal(t, providers.StageProvider, res.Stage)
+				assert.Contains(t, res.Message, "the container rejected the test request: ")
+				assert.Contains(t, res.Message, tc.message)
+			})
+		}
+	})
+
+	t.Run("a 400 that only mentions the model is the container answering", func(t *testing.T) {
+		f := newProbeFixture(t, callerOK, denied)
+		f.runtime.err = modelError(400, `max_tokens is too large for this model`)
+		res := f.test(nil)
+		assert.True(t, res.OK, res.Message)
+		assert.Equal(t, reachableWithoutDescribeMessage, res.Message)
+	})
+
+	t.Run("runtime validation error keeps its reason", func(t *testing.T) {
+		f := newProbeFixture(t, callerOK, denied)
+		f.runtime.err = &smithy.GenericAPIError{Code: "ValidationError", Message: "Inference Component Name header is required when the endpoint uses inference components."}
+		res := f.test(nil)
+		assert.False(t, res.OK)
+		assert.Equal(t, "SageMaker rejected the test request: Inference Component Name header is required when the endpoint uses inference components.", res.Message)
+	})
+
 	t.Run("invoke denied too", func(t *testing.T) {
 		f := newProbeFixture(t, callerOK, denied)
 		f.runtime.err = &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "User: arn:aws:sts::000000000000:assumed-role/x is not authorized"}
@@ -268,6 +319,7 @@ func TestConnection_STSRejectsTheCredentials(t *testing.T) {
 	res := f.test(nil)
 	assert.False(t, res.OK)
 	assert.Equal(t, providers.StageAuthentication, res.Stage)
+	assert.Equal(t, int32(1), f.stsCalls.Load())
 	assert.Zero(t, f.describeCalls.Load(), "nothing is described with refused credentials")
 }
 
@@ -296,7 +348,7 @@ func TestConnection_DescribeValidationErrorIsNotNotFound(t *testing.T) {
 
 func TestConnection_RegionWithoutAKnownControlPlaneInvokes(t *testing.T) {
 	f := newProbeFixture(t, callerOK, inService("AllTraffic"))
-	f.client.probe.controlPlaneBaseURL = ""
+	t.Setenv("AWS_ENDPOINT_URL_SAGEMAKER", "")
 	f.runtime.out = &sagemakerruntime.InvokeEndpointOutput{Body: []byte(chatCompletion)}
 	cfg := testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"})
 	cfg.Credentials.AwsBedrock.Region = "us-iso-east-1"
@@ -306,23 +358,123 @@ func TestConnection_RegionWithoutAKnownControlPlaneInvokes(t *testing.T) {
 	assert.True(t, res.OK, res.Message)
 	assert.Equal(t, reachableUndescribedMessage, res.Message)
 	assert.Zero(t, f.describeCalls.Load())
-	isolateAWSEnv(t)
-	assert.Equal(t, "", (&client{}).controlPlaneURL("us-iso-east-1", aws.Config{}))
-	assert.Equal(t, "https://api.sagemaker.eu-west-1.amazonaws.com", (&client{}).controlPlaneURL("eu-west-1", aws.Config{}))
 }
 
-func TestControlPlaneURL_HonoursConfiguredEndpoints(t *testing.T) {
+func TestControlPlaneURL(t *testing.T) {
 	isolateAWSEnv(t)
+	ctx := context.Background()
 	c := &client{}
 
+	assert.Equal(t, "https://api.sagemaker.eu-west-1.amazonaws.com", c.controlPlaneURL(ctx, "eu-west-1", aws.Config{}))
+	assert.Equal(t, "", c.controlPlaneURL(ctx, "us-iso-east-1", aws.Config{}), "no known host in the isolated partitions")
+
 	global := aws.Config{BaseEndpoint: aws.String("http://global.example:4566/")}
-	assert.Equal(t, "http://global.example:4566", c.controlPlaneURL("eu-west-1", global), "the endpoint the AWS config resolved")
+	assert.Equal(t, "http://global.example:4566", c.controlPlaneURL(ctx, "eu-west-1", global), "the endpoint the AWS config resolved")
 
 	t.Setenv("AWS_ENDPOINT_URL_SAGEMAKER", "http://sagemaker.example:9000")
-	assert.Equal(t, "http://sagemaker.example:9000", c.controlPlaneURL("eu-west-1", global), "the service variable wins")
+	assert.Equal(t, "http://sagemaker.example:9000", c.controlPlaneURL(ctx, "eu-west-1", global), "the service variable wins")
 
 	t.Setenv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true")
-	assert.Equal(t, "https://api.sagemaker.eu-west-1.amazonaws.com", c.controlPlaneURL("eu-west-1", aws.Config{}))
+	assert.Equal(t, "https://api.sagemaker.eu-west-1.amazonaws.com", c.controlPlaneURL(ctx, "eu-west-1", aws.Config{}))
+}
+
+func TestControlPlaneURL_LeavesFIPSAndDualStackToTheSDK(t *testing.T) {
+	for _, env := range []string{"AWS_USE_FIPS_ENDPOINT", "AWS_USE_DUALSTACK_ENDPOINT"} {
+		t.Run(env, func(t *testing.T) {
+			isolateAWSEnv(t)
+			t.Setenv(env, "true")
+			cfg, err := awsConfig(context.Background(), testConfig(nil).Credentials)
+			require.NoError(t, err)
+			assert.Equal(t, "", (&client{}).controlPlaneURL(context.Background(), "us-gov-west-1", cfg))
+		})
+	}
+}
+
+func TestConnection_HealthCheckNeverInvokes(t *testing.T) {
+	denied := awsJSONError("AccessDeniedException", "not authorized to perform sagemaker:DescribeEndpoint")
+	ctx := providers.WithPassiveProbe(context.Background())
+
+	t.Run("describe denied", func(t *testing.T) {
+		f := newProbeFixture(t, callerOK, denied)
+		res := f.testIn(ctx, nil)
+		assert.True(t, res.OK)
+		assert.Equal(t, providers.StageAuthentication, res.Stage)
+		assert.Equal(t, passiveWithoutDescribeMessage, res.Message)
+		assert.Zero(t, f.runtime.hits)
+	})
+
+	t.Run("no known control plane", func(t *testing.T) {
+		f := newProbeFixture(t, callerOK, inService("AllTraffic"))
+		t.Setenv("AWS_ENDPOINT_URL_SAGEMAKER", "")
+		cfg := testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"})
+		cfg.Credentials.AwsBedrock.Region = "us-iso-east-1"
+		res := f.client.TestConnection(ctx, cfg)
+		assert.True(t, res.OK)
+		assert.Equal(t, passiveUndescribedMessage, res.Message)
+		assert.Zero(t, f.runtime.hits)
+	})
+
+	t.Run("described endpoint is still checked", func(t *testing.T) {
+		f := newProbeFixture(t, callerOK, describeAnswer("Creating", ""))
+		res := f.testIn(ctx, nil)
+		assert.False(t, res.OK)
+		assert.Equal(t, `endpoint "example-chat-endpoint" is Creating`, res.Message)
+		assert.Zero(t, f.runtime.hits)
+	})
+}
+
+func TestConnection_UnreachableAPIHostFallsBackToInvoke(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+
+	f := newProbeFixture(t, callerOK, inService("AllTraffic"))
+	t.Setenv("AWS_ENDPOINT_URL_SAGEMAKER", closed.URL)
+	f.runtime.out = &sagemakerruntime.InvokeEndpointOutput{Body: []byte(chatCompletion)}
+
+	res := f.test(nil)
+	assert.True(t, res.OK, res.Message)
+	assert.Equal(t, reachableAPIUnreachableMessage, res.Message)
+	assert.Equal(t, 1, f.runtime.hits)
+
+	g := newProbeFixture(t, callerOK, inService("AllTraffic"))
+	t.Setenv("AWS_ENDPOINT_URL_SAGEMAKER", closed.URL)
+	res = g.testIn(providers.WithPassiveProbe(context.Background()), nil)
+	assert.True(t, res.OK)
+	assert.Equal(t, passiveAPIUnreachableMessage, res.Message)
+	assert.Zero(t, g.runtime.hits)
+}
+
+func TestConnection_RunningOutOfTimeIsATimeout(t *testing.T) {
+	isolateAWSEnv(t)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(300 * time.Millisecond):
+		}
+	}))
+	t.Cleanup(slow.Close)
+	t.Setenv("AWS_ENDPOINT_URL_STS", slow.URL)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	res := newTestClient(&fakeRuntime{}).TestConnection(ctx, testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"}))
+
+	assert.False(t, res.OK)
+	assert.Equal(t, testTimeoutMessage, res.Message, "a slow call is not reported as AWS being unreachable")
+}
+
+func TestConnection_DescribeWithoutAStatus(t *testing.T) {
+	f := newProbeFixture(t, callerOK, fakeAnswer{status: http.StatusOK, body: `{}`})
+	res := f.test(nil)
+	assert.False(t, res.OK)
+	assert.Equal(t, noStatusMessage, res.Message)
+}
+
+func TestConnection_DescribeErrorCodeIsBounded(t *testing.T) {
+	f := newProbeFixture(t, callerOK, fakeAnswer{status: http.StatusBadGateway, body: `{"__type":"proxy says: upstream internal-host.example unavailable"}`})
+	res := f.test(nil)
+	assert.False(t, res.OK)
+	assert.Equal(t, "AWS error: HTTP 502", res.Message, "a code that is not AWS-shaped is not relayed")
 }
 
 func TestConnection_ConfigurationErrorsCallNothing(t *testing.T) {
@@ -345,6 +497,7 @@ func TestConnection_ConfigurationErrorsCallNothing(t *testing.T) {
 	assert.False(t, res.OK)
 	assert.Equal(t, providers.StageProvider, res.Stage)
 
+	assert.Zero(t, f.stsCalls.Load(), "a configuration error never reaches STS")
 	assert.Zero(t, f.describeCalls.Load())
 	assert.Zero(t, f.runtime.hits)
 }

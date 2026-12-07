@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -36,7 +37,9 @@ const (
 	describeEndpointTarget = "SageMaker.DescribeEndpoint"
 	awsJSONContentType     = "application/x-amz-json-1.1"
 	sageMakerSigningName   = "sagemaker"
-	maxDescribeBody        = 1 << 20
+	// maxDescribeBody bounds the answer read: a real DescribeEndpoint answer
+	// is a few KiB, even with several variants.
+	maxDescribeBody = 64 << 10
 )
 
 type endpointDescription struct {
@@ -101,7 +104,7 @@ func describeEndpoint(ctx context.Context, cfg aws.Config, baseURL, endpointName
 		return endpointDescription{}, describeFailure(err)
 	}
 
-	resp, err := httpClientOf(cfg).Do(req) // #nosec G704 -- host is derived from a validated AWS region
+	resp, err := httpClientOf(cfg).Do(req) // #nosec G704 -- URL is the SageMaker API host of a validated AWS region, or an AWS endpoint override the operator configured
 	if err != nil {
 		return endpointDescription{}, describeFailure(err)
 	}
@@ -158,8 +161,18 @@ func decodeDescribeError(resp *http.Response, body []byte) error {
 	if message == "" {
 		message = payload.MessageUpper
 	}
-	return &describeError{status: resp.StatusCode, code: errorCodeName(code), message: message}
+	name := errorCodeName(code)
+	if !errorCodePattern.MatchString(name) {
+		// The answer came from something other than AWS (a proxy, an
+		// endpoint override); its "code" is not repeated to the caller.
+		name = fmt.Sprintf("HTTP %d", resp.StatusCode)
+	}
+	return &describeError{status: resp.StatusCode, code: name, message: message}
 }
+
+// errorCodePattern is the shape of an AWS error code, such as
+// ValidationException; the code is relayed to the caller of the test.
+var errorCodePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,63}$`)
 
 func errorCodeName(code string) string {
 	if i := strings.Index(code, ":"); i >= 0 {

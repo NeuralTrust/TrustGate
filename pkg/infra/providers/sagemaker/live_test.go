@@ -14,18 +14,6 @@
 
 //go:build sagemaker_live
 
-// Live tests against a real SageMaker endpoint serving an OpenAI-compatible
-// chat container. Everything comes from the environment:
-//
-//	SAGEMAKER_LIVE_ENDPOINT            endpoint name (required)
-//	SAGEMAKER_LIVE_INFERENCE_COMPONENT inference component, if the endpoint uses them
-//	SAGEMAKER_LIVE_SERVED_MODEL        model name the container expects, if any
-//	AWS_REGION                         endpoint region (required)
-//	SAGEMAKER_LIVE_ROLE_ARN            role to assume, if any
-//
-// Credentials come from the SDK's default chain (AWS_* variables, then the
-// default profile), so nothing secret is passed on the command line. Run them
-// with the sagemaker_live build tag and -run TestLive on this package.
 package sagemaker
 
 import (
@@ -43,6 +31,19 @@ import (
 
 const liveRequest = `{"messages":[{"role":"user","content":"Reply with the single word: pong"}],"max_tokens":16,"temperature":0}`
 
+// liveConfig configures the live tests, which run against a real SageMaker
+// endpoint serving an OpenAI-compatible chat container. Everything comes from
+// the environment:
+//
+//	SAGEMAKER_LIVE_ENDPOINT            endpoint name (required)
+//	SAGEMAKER_LIVE_INFERENCE_COMPONENT inference component, if the endpoint uses them
+//	SAGEMAKER_LIVE_SERVED_MODEL        model name the container expects, if any
+//	AWS_REGION                         endpoint region (required)
+//	SAGEMAKER_LIVE_ROLE_ARN            role to assume, if any
+//
+// Credentials come from the SDK's default chain (AWS_* variables, then the
+// default profile), so nothing secret is passed on the command line. Run them
+// with the sagemaker_live build tag and -run TestLive on this package.
 func liveConfig(t *testing.T) *providers.Config {
 	t.Helper()
 	endpoint := os.Getenv("SAGEMAKER_LIVE_ENDPOINT")

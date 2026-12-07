@@ -45,7 +45,9 @@ type sageMakerRuntimeStub struct {
 	mu     sync.Mutex
 	calls  []sageMakerCall
 
-	streamEvents []string
+	// streamFrames are the stream's PayloadPart frames, encoded on the test
+	// goroutine: the handler goroutine must not fail the test.
+	streamFrames [][]byte
 	streamGap    time.Duration
 }
 
@@ -76,7 +78,10 @@ func payloadPartFrame(t *testing.T, payload string) []byte {
 
 func newSageMakerRuntimeStub(t *testing.T, streamEvents []string, gap time.Duration) *sageMakerRuntimeStub {
 	t.Helper()
-	s := &sageMakerRuntimeStub{streamEvents: streamEvents, streamGap: gap}
+	s := &sageMakerRuntimeStub{streamGap: gap}
+	for _, event := range streamEvents {
+		s.streamFrames = append(s.streamFrames, payloadPartFrame(t, event))
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -92,8 +97,8 @@ func newSageMakerRuntimeStub(t *testing.T, streamEvents []string, gap time.Durat
 			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
 			w.WriteHeader(http.StatusOK)
 			flusher, _ := w.(http.Flusher)
-			for _, event := range s.streamEvents {
-				if _, err := w.Write(payloadPartFrame(t, event)); err != nil {
+			for _, frame := range s.streamFrames {
+				if _, err := w.Write(frame); err != nil {
 					return
 				}
 				if flusher != nil {

@@ -141,7 +141,7 @@ func TestSageMakerCredentialHosts(t *testing.T) {
 		ProviderOptions: map[string]any{"endpoint_name": "example-chat-endpoint", "base_url": "https://ignored.example"},
 		Auth:            &registry.TargetAuth{AWS: &registry.AWSAuth{Region: "eu-west-1"}},
 	}
-	if got := llmHosts(keys, path); !slices.Equal(got, []string{"runtime.sagemaker.eu-west-1.amazonaws.com", "api.sagemaker.eu-west-1.amazonaws.com", "sts.eu-west-1.amazonaws.com"}) {
+	if got := llmHosts(keys, path); !slices.Equal(got, []string{"runtime.sagemaker.eu-west-1.amazonaws.com", "sts.eu-west-1.amazonaws.com", "api.sagemaker.eu-west-1.amazonaws.com"}) {
 		t.Errorf("sagemaker key hosts = %v, want the runtime and control-plane hosts and the STS host the connection test calls", got)
 	}
 	role := &registry.LLMTarget{
