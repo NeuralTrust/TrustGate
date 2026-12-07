@@ -67,7 +67,7 @@ func BenchmarkNormalizeStream(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		n := 0
-		for _, err := range normalizeStream(seqOf(upstream)) {
+		for _, err := range normalizeStream(seqOf(upstream), nil) {
 			if err != nil {
 				b.Fatal(err)
 			}

@@ -123,7 +123,7 @@ func (c *client) Completions(
 	cfg *providers.Config,
 	reqBody []byte,
 ) ([]byte, error) {
-	opts, body, err := prepare(cfg, reqBody)
+	opts, body, rename, err := prepare(cfg, reqBody)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +143,7 @@ func (c *client) Completions(
 			nil,
 		)
 	}
-	return out.Body, nil
+	return rename.apply(out.Body), nil
 }
 
 func (c *client) CompletionsStream(
@@ -151,7 +151,7 @@ func (c *client) CompletionsStream(
 	cfg *providers.Config,
 	reqBody []byte,
 ) (iter.Seq2[[]byte, error], error) {
-	opts, body, err := prepare(cfg, reqBody)
+	opts, body, rename, err := prepare(cfg, reqBody)
 	if err != nil {
 		return nil, err
 	}
@@ -164,22 +164,91 @@ func (c *client) CompletionsStream(
 	if err != nil {
 		return nil, backendError(err)
 	}
-	return normalizeStream(providers.StreamResponse(ctx, payloadBody(ctx, es))), nil
+	return normalizeStream(providers.StreamResponse(ctx, payloadBody(ctx, es)), rename), nil
 }
 
-func prepare(cfg *providers.Config, reqBody []byte) (providers.SageMakerOptions, []byte, error) {
+func prepare(cfg *providers.Config, reqBody []byte) (providers.SageMakerOptions, []byte, *modelRename, error) {
 	opts, err := providers.DecodeSageMakerOptions(cfg.Options)
 	if err != nil {
-		return providers.SageMakerOptions{}, nil, err
+		return providers.SageMakerOptions{}, nil, nil, err
 	}
 	if err := checkCredentials(cfg.Credentials); err != nil {
-		return providers.SageMakerOptions{}, nil, err
+		return providers.SageMakerOptions{}, nil, nil, err
 	}
 	body, err := withServedModel(reqBody, opts.ServedModelName)
 	if err != nil {
-		return providers.SageMakerOptions{}, nil, err
+		return providers.SageMakerOptions{}, nil, nil, err
 	}
-	return opts, body, nil
+	return opts, body, renameFor(reqBody, opts.ServedModelName), nil
+}
+
+// modelRename puts the model the caller asked for back in the container's
+// answers, which name the served model the request was sent with instead. The
+// gateway records the answer's model on traces and in the activity log, where
+// a served name such as "lmi" means nothing to the caller. Both names are
+// JSON strings, quotes included.
+type modelRename struct {
+	served, requested []byte
+}
+
+// renameFor is the rename for a request sent with the served model name in
+// place of its own, or nil when nothing was replaced.
+func renameFor(reqBody []byte, served string) *modelRename {
+	if served == "" {
+		return nil
+	}
+	var probe struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(reqBody, &probe) != nil || probe.Model == "" || probe.Model == served {
+		return nil
+	}
+	from, err := json.Marshal(served)
+	if err != nil {
+		return nil
+	}
+	to, err := json.Marshal(probe.Model)
+	if err != nil {
+		return nil
+	}
+	return &modelRename{served: from, requested: to}
+}
+
+var modelKey = []byte(`"model"`)
+
+// apply replaces the served model with the requested one in the first
+// "model" member whose value is the served name. A quote inside a JSON string
+// is escaped, so that byte sequence only occurs as a member. b is not
+// modified; it is returned as is when there is nothing to replace.
+func (r *modelRename) apply(b []byte) []byte {
+	if r == nil {
+		return b
+	}
+	for from := 0; ; {
+		k := bytes.Index(b[from:], modelKey)
+		if k < 0 {
+			return b
+		}
+		next := from + k + len(modelKey)
+		at := skipJSONSpace(b, next)
+		if at < len(b) && b[at] == ':' {
+			at = skipJSONSpace(b, at+1)
+			if bytes.HasPrefix(b[at:], r.served) {
+				out := make([]byte, 0, len(b)-len(r.served)+len(r.requested))
+				out = append(out, b[:at]...)
+				out = append(out, r.requested...)
+				return append(out, b[at+len(r.served):]...)
+			}
+		}
+		from = next
+	}
+}
+
+func skipJSONSpace(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	return i
 }
 
 func checkCredentials(credentials providers.Credentials) error {

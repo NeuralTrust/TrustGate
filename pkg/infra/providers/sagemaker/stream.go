@@ -126,7 +126,7 @@ func (r *partReader) shutdown() {
 // dropped. A missing [DONE] is added only once every choice the stream carried
 // has had a finish_reason; otherwise the stream ends with errStreamUnterminated
 // rather than look complete.
-func normalizeStream(upstream iter.Seq2[[]byte, error]) iter.Seq2[[]byte, error] {
+func normalizeStream(upstream iter.Seq2[[]byte, error], rename *modelRename) iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
 		var s streamState
 		for line, err := range upstream {
@@ -148,7 +148,7 @@ func normalizeStream(upstream iter.Seq2[[]byte, error]) iter.Seq2[[]byte, error]
 				yield(nil, err)
 				return
 			}
-			if !yield(out, nil) || !yield([]byte{}, nil) {
+			if !yield(rename.apply(out), nil) || !yield([]byte{}, nil) {
 				return
 			}
 		}

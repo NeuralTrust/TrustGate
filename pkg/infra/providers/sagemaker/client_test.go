@@ -17,6 +17,7 @@ package sagemaker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -497,4 +498,51 @@ func TestRuntimeClient_KeepsConnectionsAcrossBursts(t *testing.T) {
 	first := opened.Load()
 	burst()
 	assert.Equal(t, first, opened.Load(), "the second burst reuses the first burst's connections")
+}
+
+func TestCompletions_AnswerNamesTheRequestedModel(t *testing.T) {
+	answer := `{"id":"cmpl-1","object":"chat.completion","model":"lmi","choices":[{"index":0,"message":{"role":"assistant","content":"the \"model\":\"lmi\" text stays"},"finish_reason":"stop"}]}`
+	rt := &fakeRuntime{out: &sagemakerruntime.InvokeEndpointOutput{Body: []byte(answer)}}
+	cfg := testConfig(map[string]any{"endpoint_name": "example-chat-endpoint", "served_model_name": "lmi"})
+
+	got, err := newTestClient(rt).Completions(context.Background(), cfg, []byte(`{"model":"org/example-model","messages":[]}`))
+	require.NoError(t, err)
+
+	assert.JSONEq(t, `"lmi"`, string(mustField(t, rt.in.Body, "model")), "the endpoint still receives the served name")
+	assert.JSONEq(t, `"org/example-model"`, string(mustField(t, got, "model")), "the caller sees the model it asked for")
+	assert.Contains(t, string(got), `the \"model\":\"lmi\" text stays`, "content is never rewritten")
+}
+
+func TestCompletions_AnswerIsUntouchedWithoutAServedModel(t *testing.T) {
+	answer := []byte(`{"object":"chat.completion","model":"container-model","choices":[]}`)
+	rt := &fakeRuntime{out: &sagemakerruntime.InvokeEndpointOutput{Body: answer}}
+	got, err := newTestClient(rt).Completions(context.Background(), testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"}), []byte(`{"model":"org/example-model","messages":[]}`))
+	require.NoError(t, err)
+	assert.Same(t, &answer[0], &got[0], "relayed as received")
+}
+
+func TestModelRename(t *testing.T) {
+	assert.Nil(t, renameFor([]byte(`{"model":"x"}`), ""), "no served model")
+	assert.Nil(t, renameFor([]byte(`{"messages":[]}`), "lmi"), "no requested model")
+	assert.Nil(t, renameFor([]byte(`{"model":"lmi"}`), "lmi"), "nothing was replaced")
+
+	r := renameFor([]byte(`{"model":"org/model \"quoted\""}`), "lmi")
+	require.NotNil(t, r)
+	for in, want := range map[string]string{
+		`{"model":"lmi","x":1}`:            `{"model":"org/model \"quoted\"","x":1}`,
+		`{"model" : "lmi"}`:                `{"model" : "org/model \"quoted\""}`,
+		`{"object":"model","model":"lmi"}`: `{"object":"model","model":"org/model \"quoted\""}`,
+		`{"model":"lmi-2"}`:                `{"model":"lmi-2"}`,
+		`{"model":"other"}`:                `{"model":"other"}`,
+		`{"content":"\"model\":\"lmi\""}`:  `{"content":"\"model\":\"lmi\""}`,
+	} {
+		assert.Equal(t, want, string(r.apply([]byte(in))), in)
+	}
+}
+
+func mustField(t *testing.T, body []byte, key string) json.RawMessage {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(body, &fields), "body: %s", body)
+	return fields[key]
 }

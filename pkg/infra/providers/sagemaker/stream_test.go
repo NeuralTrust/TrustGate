@@ -403,3 +403,20 @@ func TestStream_EmptyErrorFieldsAreNotErrors(t *testing.T) {
 		assert.Equal(t, []string{"data: " + chunk, ""}, lines)
 	}
 }
+
+func TestStream_ChunksNameTheRequestedModel(t *testing.T) {
+	chunk := `{"id":"c1","object":"chat.completion.chunk","model":"lmi","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}`
+	last := `{"id":"c1","object":"chat.completion.chunk","model":"lmi","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`
+	rt := &fakeRuntime{stream: newFakeStream(nil, chunk+"\n"+last+"\n")}
+	cfg := testConfig(map[string]any{"endpoint_name": "example-chat-endpoint", "served_model_name": "lmi"})
+	seq, err := newTestClient(rt).CompletionsStream(context.Background(), cfg, []byte(`{"model":"org/example-model","stream":true,"messages":[]}`))
+	require.NoError(t, err)
+
+	lines, err := collect(seq)
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"data: " + strings.Replace(chunk, `"model":"lmi"`, `"model":"org/example-model"`, 1), "",
+		"data: " + strings.Replace(last, `"model":"lmi"`, `"model":"org/example-model"`, 1), "",
+		"data: [DONE]", "",
+	}, lines)
+}
