@@ -42,7 +42,7 @@ const (
 	redactedAccount           = "[account]"
 	redactedLink              = "[link]"
 	notFoundMessage           = "sagemaker: the endpoint or inference component was not found"
-	credentialsRefusedMessage = "sagemaker: AWS rejected the registry's credentials"
+	credentialsRefusedMessage = "sagemaker: AWS rejected the registry's credentials" // #nosec G101 -- error message, not a credential
 	accessDeniedMessage       = "sagemaker: the registry's AWS identity is not allowed to invoke this endpoint"
 	credentialsFailedMessage  = "sagemaker: could not obtain the registry's AWS credentials"
 	noCapacityMessage         = "sagemaker: the inference component has no capacity yet; retry once it scales up"
