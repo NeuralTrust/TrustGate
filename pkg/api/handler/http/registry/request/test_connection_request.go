@@ -22,11 +22,25 @@ import (
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 )
 
+// TestConnectionModeHealth marks a background health check: the test only
+// makes free, read-only calls to the provider.
+const TestConnectionModeHealth = "health"
+
 type TestConnectionRequest struct {
 	RegistryID      string             `json:"registry_id,omitempty"`
 	Provider        string             `json:"provider,omitempty"`
 	ProviderOptions map[string]any     `json:"provider_options,omitempty"`
 	Auth            *TargetAuthRequest `json:"auth,omitempty"`
+	// Mode is empty for a test a user asked for, or "health" for a
+	// background health check, which never sends a request the provider may
+	// bill (an Amazon SageMaker test otherwise may send a one-token
+	// inference).
+	Mode string `json:"mode,omitempty" enums:"health"`
+}
+
+// IsHealthCheck reports a background health check.
+func (r TestConnectionRequest) IsHealthCheck() bool {
+	return r.Mode == TestConnectionModeHealth
 }
 
 func (r TestConnectionRequest) IsByID() bool {
@@ -41,6 +55,9 @@ func (r *TestConnectionRequest) Normalize() {
 }
 
 func (r TestConnectionRequest) Validate() error {
+	if r.Mode != "" && r.Mode != TestConnectionModeHealth {
+		return fmt.Errorf("mode must be empty or %q: %w", TestConnectionModeHealth, commonerrors.ErrValidation)
+	}
 	if r.IsByID() {
 		if r.Provider != "" || r.Auth != nil {
 			return fmt.Errorf("registry_id cannot be combined with provider/auth: %w", commonerrors.ErrValidation)
