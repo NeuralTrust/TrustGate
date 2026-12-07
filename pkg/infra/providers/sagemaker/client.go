@@ -103,6 +103,15 @@ type client struct {
 	clientPool sync.Map
 	buildMu    sync.Mutex
 	runtimeFor func(ctx context.Context, credentials providers.Credentials) (runtimeAPI, error)
+
+	// probe holds test hooks for TestConnection; it is empty in production.
+	probe probeHooks
+}
+
+type probeHooks struct {
+	stsBaseURL          string
+	controlPlaneBaseURL string
+	runtime             runtimeAPI
 }
 
 // NewSageMakerClient returns the Amazon SageMaker client.

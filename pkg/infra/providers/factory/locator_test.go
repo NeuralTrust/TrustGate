@@ -167,6 +167,11 @@ func TestProviderLocator_SageMakerHasNoModelListing(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestProviderLocator_SageMakerTestsConnections(t *testing.T) {
+	_, err := NewProviderLocator().GetTester(ProviderSageMaker)
+	require.NoError(t, err)
+}
+
 func TestProviderLocator_GetUnknown(t *testing.T) {
 	_, err := NewProviderLocator().Get("does-not-exist")
 	require.Error(t, err)
