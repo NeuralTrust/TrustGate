@@ -290,7 +290,7 @@ func DecodeSageMakerOptions(options map[string]any) (SageMakerOptions, error) {
 	} {
 		if f.value != "" && (len(f.value) > sageMakerNameMaxLen || !sageMakerNamePattern.MatchString(f.value)) {
 			return SageMakerOptions{}, fmt.Errorf(
-				"sagemaker: provider_options.%s must be a SageMaker name: up to 63 letters, digits and hyphens, starting and ending with a letter or digit", f.key,
+				"sagemaker: provider_options.%s must be a SageMaker name: up to %d letters, digits and hyphens, starting and ending with a letter or digit", f.key, sageMakerNameMaxLen,
 			)
 		}
 	}

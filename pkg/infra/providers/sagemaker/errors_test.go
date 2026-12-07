@@ -19,7 +19,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -190,6 +192,8 @@ func TestBackendError_ServiceErrors(t *testing.T) {
 		{name: "access denied", err: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform sagemaker:InvokeEndpoint"}, status: http.StatusForbidden, code: "AccessDeniedException"},
 		{name: "endpoint not found", err: &types.ValidationError{Message: aws.String("Endpoint example-chat-endpoint of account 000000000000 not found.")}, status: http.StatusNotFound, code: "ValidationError"},
 		{name: "bad request", err: &types.ValidationError{Message: aws.String("Body exceeds the maximum size")}, status: http.StatusBadRequest, code: "ValidationError"},
+		{name: "control-plane wording of not found", err: &types.ValidationError{Message: aws.String("Could not find inference component example-component.")}, status: http.StatusNotFound, code: "ValidationError"},
+		{name: "scaled to zero", err: &types.ValidationError{Message: aws.String("Inference Component has no capacity to process this request. ApplicationAutoScaling may be in-progress (if configured) or try to increase the capacity by invoking UpdateInferenceComponentRuntimeConfig API.")}, status: http.StatusServiceUnavailable, code: "ValidationError"},
 		{name: "model not ready", err: &types.ModelNotReadyException{Message: aws.String("not ready")}, status: http.StatusTooManyRequests, code: "ModelNotReadyException"},
 		{name: "throttled", err: &smithy.GenericAPIError{Code: "ThrottlingException", Message: "slow down"}, status: http.StatusTooManyRequests, code: "ThrottlingException"},
 		{name: "query-protocol throttling", err: &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exceeded"}, status: http.StatusTooManyRequests, code: "Throttling"},
@@ -236,6 +240,35 @@ func TestBackendError_DropsConsoleLinks(t *testing.T) {
 	assert.NotContains(t, msg, "console.aws.amazon.com")
 	assert.NotContains(t, msg, "/aws/sagemaker/Endpoints")
 	assert.Contains(t, msg, "See [link] in account [account]")
+}
+
+func TestBackendError_NoCapacityGetsAFixedMessage(t *testing.T) {
+	be, ok := registry.IsBackendError(backendError(&types.ValidationError{Message: aws.String("Inference Component has no capacity to process this request.")}))
+	require.True(t, ok)
+	assert.Equal(t, noCapacityMessage, decodeOpenAIError(t, be.Body).Error.Message)
+}
+
+func TestBackendError_CredentialRetrievalFailureIsNotRelayed(t *testing.T) {
+	cause := errors.New("operation error SageMaker Runtime: InvokeEndpoint, get identity: get credentials: failed to refresh cached credentials, no EC2 IMDS role found")
+	err := backendError(cause)
+	assert.ErrorIs(t, err, registry.ErrCredentialAcquisition)
+	assert.NotContains(t, err.Error(), "IMDS", "the gateway's credential chain stays out of the message")
+}
+
+func TestBackendError_LongContainerMessageIsCut(t *testing.T) {
+	trace := "Traceback (most recent call last):\n" + strings.Repeat("  File \"/opt/ml/model/code/inference.py\", line 1, in handler\n", 100) + "RuntimeError: é"
+	be, ok := registry.IsBackendError(backendError(&types.ModelError{Message: aws.String("model error"), OriginalStatusCode: aws.Int32(500), OriginalMessage: aws.String(trace)}))
+	require.True(t, ok)
+	msg := decodeOpenAIError(t, be.Body).Error.Message
+	assert.LessOrEqual(t, len(msg), maxRelayedMessage+len("…"))
+	assert.True(t, strings.HasPrefix(msg, "Traceback"))
+	assert.True(t, utf8.ValidString(msg))
+}
+
+func TestTruncate_KeepsRunes(t *testing.T) {
+	assert.Equal(t, "abc", truncate("abc", 3))
+	assert.Equal(t, "ab…", truncate("abc", 2))
+	assert.Equal(t, "…", truncate("é", 1), "a rune is never split")
 }
 
 func TestBackendError_TransportFailureIsNotABackendError(t *testing.T) {

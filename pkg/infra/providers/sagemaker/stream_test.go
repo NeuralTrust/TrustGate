@@ -16,11 +16,13 @@ package sagemaker
 
 import (
 	"context"
+	"io"
 	"iter"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -142,7 +144,7 @@ func TestStream_EndWithoutFinishIsAnError(t *testing.T) {
 	stream := newFakeStream(nil, "data: "+firstChunk+"\n\n")
 
 	lines, err := collect(streamOf(t, stream, nil))
-	require.ErrorIs(t, err, ErrStreamUnterminated)
+	require.ErrorIs(t, err, errStreamUnterminated)
 	assert.Equal(t, []string{"data: " + firstChunk, ""}, lines, "the answer so far is relayed, then the failure")
 }
 
@@ -162,7 +164,7 @@ func TestStream_UnsupportedPayload(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := collect(streamOf(t, newFakeStream(nil, part), nil))
-			require.ErrorIs(t, err, ErrUnsupportedStreamPayload)
+			require.ErrorIs(t, err, errUnsupportedStreamPayload)
 		})
 	}
 }
@@ -256,7 +258,7 @@ func TestStream_EveryChoiceMustFinish(t *testing.T) {
 
 	t.Run("one of two choices finished", func(t *testing.T) {
 		_, err := collect(streamOf(t, newFakeStream(nil, choice0+"\n"+done0+"\n"), nil))
-		require.ErrorIs(t, err, ErrStreamUnterminated)
+		require.ErrorIs(t, err, errStreamUnterminated)
 	})
 	t.Run("both choices finished", func(t *testing.T) {
 		lines, err := collect(streamOf(t, newFakeStream(nil, choice0+"\n"+done0+"\n"+done1+"\n"), nil))
@@ -267,7 +269,7 @@ func TestStream_EveryChoiceMustFinish(t *testing.T) {
 
 func TestStream_ChoicesMustBeObjects(t *testing.T) {
 	_, err := collect(streamOf(t, newFakeStream(nil, `data: {"choices":["hi"]}`+"\n\n"), nil))
-	require.ErrorIs(t, err, ErrUnsupportedStreamPayload)
+	require.ErrorIs(t, err, errUnsupportedStreamPayload)
 }
 
 func TestStream_LegacyVLLMErrorIsRelayedAsAnOpenAIError(t *testing.T) {
@@ -342,5 +344,62 @@ func TestStream_ErrorChunksWithLooselyTypedFields(t *testing.T) {
 			assert.Equal(t, tc.message, e.Error.Message)
 			assert.Equal(t, tc.status, e.Error.Type)
 		})
+	}
+}
+
+func TestPayloadBody_BlockedReadEndsOnCloseOrCancel(t *testing.T) {
+	read := func(body io.Reader) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := body.Read(make([]byte, 8))
+			done <- err
+		}()
+		return done
+	}
+
+	t.Run("close", func(t *testing.T) {
+		stream := newOpenFakeStream()
+		body := payloadBody(context.Background(), stream)
+		done := read(body)
+		require.NoError(t, body.Close())
+		select {
+		case err := <-done:
+			assert.ErrorIs(t, err, io.ErrClosedPipe)
+		case <-time.After(5 * time.Second):
+			t.Fatal("a read blocked on an idle stream survived Close")
+		}
+		assert.True(t, stream.isClosed())
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		stream := newOpenFakeStream()
+		ctx, cancel := context.WithCancel(context.Background())
+		body := payloadBody(ctx, stream)
+		done := read(body)
+		cancel()
+		select {
+		case err := <-done:
+			assert.ErrorIs(t, err, context.Canceled)
+		case <-time.After(5 * time.Second):
+			t.Fatal("a read blocked on an idle stream survived the end of the context")
+		}
+		assert.Eventually(t, stream.isClosed, 5*time.Second, time.Millisecond)
+	})
+}
+
+func TestPayloadBody_PartLargerThanTheReadBuffer(t *testing.T) {
+	part := strings.Repeat("x", 100)
+	body := payloadBody(context.Background(), newFakeStream(nil, part, "", "tail"))
+	got, err := io.ReadAll(iotest.OneByteReader(body))
+	require.NoError(t, err)
+	assert.Equal(t, part+"tail", string(got), "empty parts are skipped and no byte is lost")
+}
+
+func TestStream_EmptyErrorFieldsAreNotErrors(t *testing.T) {
+	for _, empty := range []string{`""`, `{}`, `false`, `0`} {
+		chunk := `{"id":"c1","object":"chat.completion.chunk","error":` + empty + `,"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}`
+		lines, err := collect(streamOf(t, newFakeStream(nil, "data: "+chunk+"\n\n"), nil))
+		require.ErrorIs(t, err, errStreamUnterminated, "error=%s: a chunk with an empty error is an ordinary chunk, so a cut stream is still caught", empty)
+		assert.Equal(t, []string{"data: " + chunk, ""}, lines)
 	}
 }

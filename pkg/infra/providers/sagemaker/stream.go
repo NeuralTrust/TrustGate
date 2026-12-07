@@ -31,14 +31,14 @@ import (
 	smithy "github.com/aws/smithy-go"
 )
 
-// ErrStreamUnterminated ends a stream whose container stopped before it sent
+// errStreamUnterminated ends a stream whose container stopped before it sent
 // [DONE] or a finish_reason for every choice it streamed, so the answer may be
 // cut off.
-var ErrStreamUnterminated = errors.New("sagemaker: the endpoint stream ended before the answer finished")
+var errStreamUnterminated = errors.New("sagemaker: the endpoint stream ended before the answer finished")
 
-// ErrUnsupportedStreamPayload ends a stream whose container does not send
+// errUnsupportedStreamPayload ends a stream whose container does not send
 // OpenAI chat completion chunks.
-var ErrUnsupportedStreamPayload = errors.New(UnsupportedPayloadMessage)
+var errUnsupportedStreamPayload = errors.New(unsupportedPayloadMessage)
 
 var (
 	dataPrefix      = []byte("data:")
@@ -57,59 +57,66 @@ type eventStream interface {
 // only cut once the bytes are joined again. A stream error, or the end of
 // ctx, fails the next read. Closing the body, or the end of ctx, closes es,
 // even while nothing reads the body.
+//
+// The body reads the SDK's event channel directly, without a pipe or a
+// goroutine of its own: the reader is the scanner of StreamResponse, which
+// already runs on its own goroutine.
 func payloadBody(ctx context.Context, es eventStream) io.ReadCloser {
-	pr, pw := io.Pipe()
-	body := &streamBody{PipeReader: pr, es: es, closed: make(chan struct{})}
+	body := &partReader{ctx: ctx, es: es, events: es.Events(), closed: make(chan struct{})}
 	body.stop = context.AfterFunc(ctx, body.shutdown)
-	go func() {
-		events := es.Events()
-		for {
-			select {
-			case <-ctx.Done():
-				_ = pw.CloseWithError(ctx.Err())
-				return
-			case <-body.closed:
-				return
-			case ev, ok := <-events:
-				if !ok {
-					_ = pw.CloseWithError(es.Err())
-					return
-				}
-				part, isPart := ev.(*types.ResponseStreamMemberPayloadPart)
-				if !isPart || len(part.Value.Bytes) == 0 {
-					continue
-				}
-				if _, err := pw.Write(part.Value.Bytes); err != nil {
-					return
-				}
-			}
-		}
-	}()
 	return body
 }
 
-type streamBody struct {
-	*io.PipeReader
+type partReader struct {
+	ctx       context.Context
 	es        eventStream
+	events    <-chan types.ResponseStream
+	pending   []byte
 	closed    chan struct{}
 	closeOnce sync.Once
 	stop      func() bool
 }
 
+// Read is called by one goroutine at a time, as io.Reader requires; Close and
+// the end of ctx may run concurrently with it.
+func (r *partReader) Read(p []byte) (int, error) {
+	for len(r.pending) == 0 {
+		select {
+		case <-r.closed:
+			if err := r.ctx.Err(); err != nil {
+				return 0, err
+			}
+			return 0, io.ErrClosedPipe
+		case ev, ok := <-r.events:
+			if !ok {
+				if err := r.es.Err(); err != nil {
+					return 0, err
+				}
+				return 0, io.EOF
+			}
+			if part, isPart := ev.(*types.ResponseStreamMemberPayloadPart); isPart {
+				r.pending = part.Value.Bytes
+			}
+		}
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
+	return n, nil
+}
+
 // Close is only reachable once payloadBody has returned, so stop is set. The
 // AfterFunc callback may run before that assignment, which is why it calls
 // shutdown and never touches stop.
-func (b *streamBody) Close() error {
-	b.stop()
-	b.shutdown()
+func (r *partReader) Close() error {
+	r.stop()
+	r.shutdown()
 	return nil
 }
 
-func (b *streamBody) shutdown() {
-	b.closeOnce.Do(func() {
-		close(b.closed)
-		_ = b.PipeReader.Close()
-		_ = b.es.Close()
+func (r *partReader) shutdown() {
+	r.closeOnce.Do(func() {
+		close(r.closed)
+		_ = r.es.Close()
 	})
 }
 
@@ -117,7 +124,7 @@ func (b *streamBody) shutdown() {
 // data line and its blank separator per chunk. Containers that stream bare
 // JSON lines get the data prefix, and event, id, retry and comment lines are
 // dropped. A missing [DONE] is added only once every choice the stream carried
-// has had a finish_reason; otherwise the stream ends with ErrStreamUnterminated
+// has had a finish_reason; otherwise the stream ends with errStreamUnterminated
 // rather than look complete.
 func normalizeStream(upstream iter.Seq2[[]byte, error]) iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
@@ -150,7 +157,7 @@ func normalizeStream(upstream iter.Seq2[[]byte, error]) iter.Seq2[[]byte, error]
 		case s.finished():
 			yieldDone(yield)
 		default:
-			yield(nil, ErrStreamUnterminated)
+			yield(nil, errStreamUnterminated)
 		}
 	}
 }
@@ -184,6 +191,8 @@ type streamState struct {
 	checked       bool
 	upstreamError bool
 	open          map[int]bool
+	// chunk is decoded into for every chunk, so a stream allocates it once.
+	chunk streamChunk
 }
 
 type streamChunk struct {
@@ -245,11 +254,12 @@ func (s *streamState) finished() bool {
 // the payload; other chunks get the prefix. An older vLLM error object is
 // relayed in OpenAI's error envelope.
 func (s *streamState) observe(line, payload []byte) ([]byte, error) {
-	var chunk streamChunk
-	if err := json.Unmarshal(payload, &chunk); err != nil {
-		return nil, ErrUnsupportedStreamPayload
+	s.chunk = streamChunk{}
+	chunk := &s.chunk
+	if err := json.Unmarshal(payload, chunk); err != nil {
+		return nil, errUnsupportedStreamPayload
 	}
-	if len(chunk.Error) > 0 && !bytes.Equal(chunk.Error, []byte("null")) {
+	if adapter.HasStreamError(chunk.Error) {
 		s.upstreamError = true
 		return dataLine(line, payload), nil
 	}
@@ -259,7 +269,7 @@ func (s *streamState) observe(line, payload []byte) ([]byte, error) {
 	}
 	if !s.checked {
 		if chunk.Choices == nil {
-			return nil, ErrUnsupportedStreamPayload
+			return nil, errUnsupportedStreamPayload
 		}
 		s.checked = true
 	}

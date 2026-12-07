@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
@@ -33,9 +34,9 @@ import (
 // registry owner's, not the caller's, so it never reaches the client.
 var accountIDPattern = regexp.MustCompile(`\b[0-9]{12}\b`)
 
-// linkPattern matches the console links AWS appends to messages, which point
-// at the registry account's CloudWatch log group for the endpoint.
-var linkPattern = regexp.MustCompile(`https?://\S+`)
+// linkPattern matches the URIs AWS writes into messages: console links to the
+// registry account's CloudWatch log group, and s3:// locations of model data.
+var linkPattern = regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://\S+`)
 
 const (
 	redactedAccount           = "[account]"
@@ -44,7 +45,12 @@ const (
 	credentialsRefusedMessage = "sagemaker: AWS rejected the registry's credentials"
 	accessDeniedMessage       = "sagemaker: the registry's AWS identity is not allowed to invoke this endpoint"
 	credentialsFailedMessage  = "sagemaker: could not obtain the registry's AWS credentials"
+	noCapacityMessage         = "sagemaker: the inference component has no capacity yet; retry once it scales up"
 	stsServiceID              = "STS"
+
+	// maxRelayedMessage bounds a container's own error text, which can be a
+	// multi-kilobyte stack trace, before it reaches the caller.
+	maxRelayedMessage = 1024
 )
 
 // backendError maps an InvokeEndpoint error to the BackendError the proxy
@@ -58,6 +64,11 @@ func backendError(err error) error {
 
 	var apiErr smithy.APIError
 	if !errors.As(err, &apiErr) {
+		if credentialRetrievalFailed(err) {
+			// The SDK's text names the gateway's credential chain (IMDS, web
+			// identity); like Azure and Vertex, the caller gets a fixed message.
+			return fmt.Errorf("%w: sagemaker: %s", registry.ErrCredentialAcquisition, credentialsFailedMessage)
+		}
 		return fmt.Errorf("sagemaker: invoke endpoint: %w", err)
 	}
 	status := apiErrorStatus(apiErr, err)
@@ -66,6 +77,13 @@ func backendError(err error) error {
 		return registry.NewBackendError(status, adapter.EncodeOpenAIGatewayError(status, apiErr.ErrorCode(), stsErrorMessage(status)))
 	}
 	return registry.NewBackendError(status, adapter.EncodeOpenAIGatewayError(status, apiErr.ErrorCode(), apiErrorMessage(status, apiErr)))
+}
+
+// credentialRetrievalFailed reports whether the SDK failed to obtain the
+// registry's credentials before it sent anything: the request signer's
+// identity lookup fails with "get identity".
+func credentialRetrievalFailed(err error) bool {
+	return strings.Contains(err.Error(), "get identity:")
 }
 
 // fromSTS reports whether err came from fetching the registry's credentials
@@ -116,6 +134,9 @@ func apiErrorMessage(status int, apiErr smithy.APIError) string {
 	case http.StatusNotFound:
 		return notFoundMessage
 	}
+	if noCapacityText(apiErr.ErrorMessage()) {
+		return noCapacityMessage
+	}
 	return redact(apiErr.ErrorMessage())
 }
 
@@ -140,7 +161,19 @@ func modelBackendError(e *types.ModelError) error {
 	if message == "" {
 		message = e.ErrorMessage()
 	}
-	return registry.NewBackendError(status, adapter.EncodeOpenAIGatewayError(status, e.ErrorCode(), redact(message)))
+	return registry.NewBackendError(status, adapter.EncodeOpenAIGatewayError(status, e.ErrorCode(), truncate(redact(message), maxRelayedMessage)))
+}
+
+// truncate cuts s to at most n bytes on a rune boundary.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 func modelErrorStatus(e *types.ModelError, original string) int {
@@ -176,8 +209,13 @@ func apiErrorStatus(apiErr smithy.APIError, err error) int {
 	case "AccessDenied", "AccessDeniedException":
 		return http.StatusForbidden
 	case "ValidationError":
-		if strings.Contains(strings.ToLower(apiErr.ErrorMessage()), "not found") {
+		switch message := apiErr.ErrorMessage(); {
+		case notFoundText(message):
 			return http.StatusNotFound
+		case noCapacityText(message):
+			// A scaled-to-zero inference component answers this while it
+			// scales out: retryable, so the proxy may retry or fail over.
+			return http.StatusServiceUnavailable
 		}
 		return http.StatusBadRequest
 	case "ModelNotReadyException", "ThrottlingException", "Throttling":
@@ -192,6 +230,18 @@ func apiErrorStatus(apiErr smithy.APIError, err error) int {
 		return statusErr.HTTPStatusCode()
 	}
 	return http.StatusBadGateway
+}
+
+// notFoundText recognises SageMaker's "not found" answers: the runtime's
+// "Endpoint x of account y not found" and the control plane's "Could not find
+// endpoint". They may name an inference component as well as an endpoint.
+func notFoundText(message string) bool {
+	m := strings.ToLower(message)
+	return strings.Contains(m, "not found") || strings.Contains(m, "could not find")
+}
+
+func noCapacityText(message string) bool {
+	return strings.Contains(strings.ToLower(message), "no capacity")
 }
 
 func isOpenAIErrorBody(body string) bool {

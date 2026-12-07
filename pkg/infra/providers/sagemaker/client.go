@@ -19,6 +19,7 @@
 package sagemaker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -42,12 +43,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/sagemakerruntime"
+	"github.com/aws/aws-sdk-go-v2/service/sagemakerruntime/schemas"
+	"github.com/aws/smithy-go/transport/http/protocol/restjson1"
 )
 
-// SessionName is the RoleSessionName SageMaker clients use when they assume a
+// sessionName is the RoleSessionName SageMaker clients use when they assume a
 // role.
-const SessionName = "SageMakerClientSession"
+const sessionName = "SageMakerClientSession"
 
 const notSentRetryBackoff = 250 * time.Millisecond
 
@@ -56,9 +60,9 @@ const (
 	eventStreamContentType = "text/event-stream"
 )
 
-// UnsupportedPayloadMessage is the error a caller gets when the endpoint
+// unsupportedPayloadMessage is the error a caller gets when the endpoint
 // answers with something other than an OpenAI chat completion.
-const UnsupportedPayloadMessage = "sagemaker: the endpoint returned an unsupported payload format; an OpenAI-compatible chat container (LMI, vLLM or TGI Messages API) is required"
+const unsupportedPayloadMessage = "sagemaker: the endpoint returned an unsupported payload format; an OpenAI-compatible chat container (LMI, vLLM or TGI Messages API) is required"
 
 var errCredentialsRequired = errors.New("sagemaker: aws credentials are required")
 
@@ -81,11 +85,18 @@ func (r sdkRuntime) InvokeEndpointStream(
 	ctx context.Context,
 	params *sagemakerruntime.InvokeEndpointWithResponseStreamInput,
 ) (eventStream, error) {
-	out, err := r.InvokeEndpointWithResponseStream(ctx, params)
+	out, err := r.InvokeEndpointWithResponseStream(ctx, params, ownProtocol)
 	if err != nil {
 		return nil, err
 	}
 	return out.GetStream(), nil
+}
+
+// ownProtocol gives a stream its own protocol. The client's protocol holds
+// one event-stream codec whose buffer every stream's reader goroutine writes,
+// a data race between concurrent streams on one pooled client.
+func ownProtocol(o *sagemakerruntime.Options) {
+	o.Protocol = restjson1.New(schemas.AmazonSageMakerRuntime)
 }
 
 type client struct {
@@ -128,7 +139,7 @@ func (c *client) Completions(
 	if !isChatCompletion(out.Body) {
 		return nil, registry.NewBackendHTTPError(
 			http.StatusBadGateway,
-			adapter.EncodeOpenAIGatewayError(http.StatusBadGateway, "unsupported_payload_format", UnsupportedPayloadMessage),
+			adapter.EncodeOpenAIGatewayError(http.StatusBadGateway, "unsupported_payload_format", unsupportedPayloadMessage),
 			nil,
 		)
 	}
@@ -196,43 +207,79 @@ func withServedModel(body []byte, served string) ([]byte, error) {
 	return out, nil
 }
 
+// routing holds the request fields both invocations take from the options,
+// so a new routing option reaches streamed and buffered calls alike.
+type routing struct {
+	endpoint, component, variant *string
+}
+
+func routingOf(opts providers.SageMakerOptions) routing {
+	return routing{
+		endpoint:  aws.String(opts.EndpointName),
+		component: optional(opts.InferenceComponent),
+		variant:   optional(opts.TargetVariant),
+	}
+}
+
+func optional(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return aws.String(v)
+}
+
 func invokeInput(opts providers.SageMakerOptions, body []byte) *sagemakerruntime.InvokeEndpointInput {
-	in := &sagemakerruntime.InvokeEndpointInput{
-		EndpointName: aws.String(opts.EndpointName),
-		Body:         body,
-		ContentType:  aws.String(jsonContentType),
-		Accept:       aws.String(jsonContentType),
+	r := routingOf(opts)
+	return &sagemakerruntime.InvokeEndpointInput{
+		EndpointName:           r.endpoint,
+		InferenceComponentName: r.component,
+		TargetVariant:          r.variant,
+		Body:                   body,
+		ContentType:            aws.String(jsonContentType),
+		Accept:                 aws.String(jsonContentType),
 	}
-	if opts.InferenceComponent != "" {
-		in.InferenceComponentName = aws.String(opts.InferenceComponent)
-	}
-	if opts.TargetVariant != "" {
-		in.TargetVariant = aws.String(opts.TargetVariant)
-	}
-	return in
 }
 
 func streamInput(opts providers.SageMakerOptions, body []byte) *sagemakerruntime.InvokeEndpointWithResponseStreamInput {
-	in := &sagemakerruntime.InvokeEndpointWithResponseStreamInput{
-		EndpointName: aws.String(opts.EndpointName),
-		Body:         body,
-		ContentType:  aws.String(jsonContentType),
-		Accept:       aws.String(eventStreamContentType),
+	r := routingOf(opts)
+	return &sagemakerruntime.InvokeEndpointWithResponseStreamInput{
+		EndpointName:           r.endpoint,
+		InferenceComponentName: r.component,
+		TargetVariant:          r.variant,
+		Body:                   body,
+		ContentType:            aws.String(jsonContentType),
+		Accept:                 aws.String(eventStreamContentType),
 	}
-	if opts.InferenceComponent != "" {
-		in.InferenceComponentName = aws.String(opts.InferenceComponent)
-	}
-	if opts.TargetVariant != "" {
-		in.TargetVariant = aws.String(opts.TargetVariant)
-	}
-	return in
 }
 
+// isChatCompletion reports whether body is a JSON object whose "choices" is an
+// array of objects. It walks the top level only and stops at "choices", so the generated
+// content, usually most of the body, is not scanned: a full decode costs
+// about a millisecond per MiB.
 func isChatCompletion(body []byte) bool {
-	var probe struct {
-		Choices []struct{} `json:"choices"`
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return false
 	}
-	return json.Unmarshal(body, &probe) == nil && probe.Choices != nil
+	var skip json.RawMessage
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if key == "choices" {
+			// An array whose first item, if any, is an object.
+			if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+				return false
+			}
+			tok, err := dec.Token()
+			return err == nil && (tok == json.Delim('{') || tok == json.Delim(']'))
+		}
+		if err := dec.Decode(&skip); err != nil {
+			return false
+		}
+	}
+	return false
 }
 
 func (c *client) loadClient(key string) (*sagemakerruntime.Client, bool) {
@@ -245,12 +292,17 @@ func (c *client) loadClient(key string) (*sagemakerruntime.Client, bool) {
 }
 
 func (c *client) getOrCreateClient(ctx context.Context, credentials providers.Credentials) (*sagemakerruntime.Client, error) {
-	if err := checkCredentials(credentials); err != nil {
-		return nil, err
+	if credentials.AwsBedrock == nil {
+		return nil, errCredentialsRequired
 	}
 	key := clientKey(credentials)
 	if cl, ok := c.loadClient(key); ok {
 		return cl, nil
+	}
+	// Only a client about to be built needs the region checked again;
+	// prepare has already checked it for every request.
+	if err := checkCredentials(credentials); err != nil {
+		return nil, err
 	}
 
 	c.buildMu.Lock()
@@ -323,6 +375,47 @@ func (c *client) storeClient(key string, credentials providers.Credentials, cl *
 	c.clientPool.Store(key, cl)
 }
 
+// runtimeHTTPClient is the one HTTP client every SageMaker config uses, so
+// registries in a region share warm connections to its runtime host. The SDK
+// default keeps 10 idle connections per host and builds a pool per
+// credentials; past 10 requests in flight, every burst would pay new TCP and
+// TLS handshakes. It is built on first use so a response-header timeout set
+// at startup applies.
+//
+// The client is frozen: given a BuildableClient, the SDK clones its transport
+// per client in any defaults mode other than legacy (AWS_DEFAULTS_MODE), which
+// would quietly end the sharing.
+var runtimeHTTPClient = sync.OnceValue(func() aws.HTTPClient {
+	return awshttp.NewBuildableClient().WithTransportOptions(tuneTransport).Freeze()
+})
+
+func tuneTransport(tr *http.Transport) {
+	tr.MaxIdleConns = maxIdleConns
+	tr.MaxIdleConnsPerHost = maxIdleConns
+	tr.IdleConnTimeout = idleConnTimeout
+	tr.ResponseHeaderTimeout = responseHeaderTimeout(providers.DefaultResponseHeaderTimeout)
+}
+
+const (
+	maxIdleConns    = 100
+	idleConnTimeout = 90 * time.Second
+	// invocationLimit is how long SageMaker lets a real-time invocation run.
+	invocationLimit = 60 * time.Second
+	// minHeaderTimeout leaves SageMaker time to report its own timeout, a 408
+	// on a connection that stays open, before the gateway's timer fires.
+	minHeaderTimeout = invocationLimit + 5*time.Second
+)
+
+// responseHeaderTimeout is the gateway's timeout, raised to minHeaderTimeout
+// when it would expire with SageMaker's own limit. A timeout an operator set
+// below the limit is kept.
+func responseHeaderTimeout(configured time.Duration) time.Duration {
+	if configured >= invocationLimit && configured < minHeaderTimeout {
+		return minHeaderTimeout
+	}
+	return configured
+}
+
 func awsConfig(ctx context.Context, credentials providers.Credentials) (aws.Config, error) {
 	a := credentials.AwsBedrock
 	roleARN := ""
@@ -335,23 +428,27 @@ func awsConfig(ctx context.Context, credentials providers.Credentials) (aws.Conf
 		SecretAccessKey: a.SecretKey,
 		SessionToken:    a.SessionToken,
 		RoleARN:         roleARN,
-		SessionName:     SessionName,
+		SessionName:     sessionName,
+		HTTPClient:      runtimeHTTPClient(),
 	})
 }
 
-// clientKey identifies the pooled client for credentials. Every field that
-// changes how requests are signed is part of it, hashed so that no secret is
-// kept as a map key.
+// clientKey digests every field that changes how requests are signed into the
+// pool key, so no secret is held as a map key. It hashes one stack buffer: it
+// runs on every request.
 func clientKey(credentials providers.Credentials) string {
 	a := credentials.AwsBedrock
-	h := sha256.New()
-	for _, part := range []string{a.Region, strconv.FormatBool(a.UseRole), a.RoleARN, a.AccessKey, a.SecretKey, a.SessionToken} {
-		h.Write([]byte(part))
-		h.Write([]byte{0})
+	var stack [2048]byte
+	buf := stack[:0]
+	for _, part := range [...]string{a.Region, strconv.FormatBool(a.UseRole), a.RoleARN, a.AccessKey, a.SecretKey, a.SessionToken} {
+		buf = append(buf, part...)
+		buf = append(buf, 0)
 	}
-	digest := hex.EncodeToString(h.Sum(nil))
+	sum := sha256.Sum256(buf)
+	var digest [sha256.Size * 2]byte
+	hex.Encode(digest[:], sum[:])
 	if credentials.PoolKey != "" {
-		return credentials.PoolKey + ":" + digest
+		return credentials.PoolKey + ":" + string(digest[:])
 	}
-	return digest
+	return string(digest[:])
 }

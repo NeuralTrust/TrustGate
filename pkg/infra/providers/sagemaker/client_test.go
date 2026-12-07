@@ -15,22 +15,30 @@
 package sagemaker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/sagemakerruntime"
 	smithy "github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
@@ -213,6 +221,9 @@ func isolateAWSEnv(t *testing.T) {
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", missing)
 	t.Setenv("AWS_PROFILE", "")
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	for _, key := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_SAGEMAKER", "AWS_ENDPOINT_URL_STS", "AWS_ENDPOINT_URL_SAGEMAKER_RUNTIME", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"} {
+		t.Setenv(key, "")
+	}
 }
 
 func TestClientKey_ChangesWithEveryCredentialField(t *testing.T) {
@@ -329,4 +340,161 @@ func TestServerClosedIdleMatchesNetHTTP(t *testing.T) {
 		t.Skip("Go sources not available")
 	}
 	assert.Contains(t, string(src), `errors.New("`+serverClosedIdle+`")`)
+}
+
+func TestAWSConfig_SharesOneTunedHTTPClient(t *testing.T) {
+	isolateAWSEnv(t)
+	first, err := awsConfig(context.Background(), testConfig(nil).Credentials)
+	require.NoError(t, err)
+	other := testConfig(nil).Credentials
+	other.AwsBedrock.AccessKey = "another-access-key"
+	second, err := awsConfig(context.Background(), other)
+	require.NoError(t, err)
+
+	require.Same(t, first.HTTPClient, second.HTTPClient, "registries share one connection pool")
+	_, buildable := first.HTTPClient.(*awshttp.BuildableClient)
+	assert.False(t, buildable, "a BuildableClient would be cloned per SDK client")
+
+	var tr http.Transport
+	tuneTransport(&tr)
+	assert.Equal(t, maxIdleConns, tr.MaxIdleConnsPerHost)
+	assert.Equal(t, idleConnTimeout, tr.IdleConnTimeout)
+	assert.Equal(t, responseHeaderTimeout(providers.DefaultResponseHeaderTimeout), tr.ResponseHeaderTimeout)
+}
+
+// Outside the legacy defaults mode the SDK clones a BuildableClient's
+// transport per client; the frozen client must reach every client as is.
+func TestRuntimeClients_ShareTheTransportInEveryDefaultsMode(t *testing.T) {
+	for _, mode := range []string{"", "legacy", "standard", "in-region", "cross-region"} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			isolateAWSEnv(t)
+			t.Setenv("AWS_DEFAULTS_MODE", mode)
+			first, err := awsConfig(context.Background(), testConfig(nil).Credentials)
+			require.NoError(t, err)
+			other := testConfig(nil).Credentials
+			other.AwsBedrock.AccessKey = "another-access-key"
+			second, err := awsConfig(context.Background(), other)
+			require.NoError(t, err)
+
+			a := sagemakerruntime.NewFromConfig(first, retryUnsentOnce).Options().HTTPClient
+			b := sagemakerruntime.NewFromConfig(second, retryUnsentOnce).Options().HTTPClient
+			require.Same(t, runtimeHTTPClient(), a, "the SDK keeps the shared client")
+			require.Same(t, a, b)
+		})
+	}
+}
+
+func TestResponseHeaderTimeout_OutlastsTheInvocationLimit(t *testing.T) {
+	for configured, want := range map[time.Duration]time.Duration{
+		30 * time.Second:  30 * time.Second,
+		60 * time.Second:  65 * time.Second,
+		62 * time.Second:  65 * time.Second,
+		120 * time.Second: 120 * time.Second,
+		300 * time.Second: 300 * time.Second,
+	} {
+		assert.Equal(t, want, responseHeaderTimeout(configured), configured)
+	}
+}
+
+func TestIsChatCompletion(t *testing.T) {
+	for body, want := range map[string]bool{
+		chatCompletion:                                 true,
+		`{"id":"x","choices":[],"usage":{}}`:           true,
+		`{"id":{"nested":["choices"]},"choices":[{}]}`: true,
+		`{"choi\u0063es":[]}`:                          true,
+		`{"choices":null}`:                             false,
+		`{"choices":{}}`:                               false,
+		`{"embedding":[0.1]}`:                          false,
+		`{"generated_text":"choices"}`:                 false,
+		`[{"choices":[]}]`:                             false,
+		`not json`:                                     false,
+		``:                                             false,
+		`{"id":`:                                       false,
+	} {
+		assert.Equal(t, want, isChatCompletion([]byte(body)), body)
+	}
+}
+
+// Concurrent streams on one pooled client must not share the SDK's
+// event-stream decoder state.
+func TestRuntime_ConcurrentStreamsThroughTheSDK(t *testing.T) {
+	isolateAWSEnv(t)
+	var frames bytes.Buffer
+	for _, part := range []string{"data: " + firstChunk + "\n\n", "data: " + lastChunk + "\n\n", "data: [DONE]\n\n"} {
+		var headers eventstream.Headers
+		headers.Set(":message-type", eventstream.StringValue("event"))
+		headers.Set(":event-type", eventstream.StringValue("PayloadPart"))
+		headers.Set(":content-type", eventstream.StringValue("application/octet-stream"))
+		require.NoError(t, eventstream.NewEncoder().Encode(&frames, eventstream.Message{Headers: headers, Payload: []byte(part)}))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+		_, _ = w.Write(frames.Bytes())
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg, err := awsConfig(context.Background(), testConfig(nil).Credentials)
+	require.NoError(t, err)
+	sdk := sagemakerruntime.NewFromConfig(cfg, retryUnsentOnce, func(o *sagemakerruntime.Options) {
+		o.BaseEndpoint = aws.String(srv.URL)
+	})
+	c := &client{runtimeFor: func(context.Context, providers.Credentials) (runtimeAPI, error) { return sdkRuntime{Client: sdk}, nil }}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			seq, err := c.CompletionsStream(context.Background(), testConfig(map[string]any{"endpoint_name": "example-chat-endpoint"}), []byte(`{"messages":[],"stream":true}`))
+			if !assert.NoError(t, err) {
+				return
+			}
+			lines, err := collect(seq)
+			assert.NoError(t, err)
+			assert.Contains(t, lines, "data: [DONE]")
+		})
+	}
+	wg.Wait()
+}
+
+// A burst wider than the SDK's default of 10 idle connections per host must
+// find its connections still open on the next burst.
+func TestRuntimeClient_KeepsConnectionsAcrossBursts(t *testing.T) {
+	isolateAWSEnv(t)
+	var opened atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(30 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, chatCompletion)
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	cfg, err := awsConfig(context.Background(), testConfig(nil).Credentials)
+	require.NoError(t, err)
+	rt := sagemakerruntime.NewFromConfig(cfg, retryUnsentOnce, func(o *sagemakerruntime.Options) {
+		o.BaseEndpoint = aws.String(srv.URL)
+	})
+	burst := func() {
+		var wg sync.WaitGroup
+		for range 30 {
+			wg.Go(func() {
+				_, err := rt.InvokeEndpoint(context.Background(), &sagemakerruntime.InvokeEndpointInput{
+					EndpointName: aws.String("example-chat-endpoint"),
+					Body:         []byte(`{"messages":[]}`),
+				})
+				assert.NoError(t, err)
+			})
+		}
+		wg.Wait()
+	}
+
+	burst()
+	first := opened.Load()
+	burst()
+	assert.Equal(t, first, opened.Load(), "the second burst reuses the first burst's connections")
 }
