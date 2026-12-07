@@ -1,10 +1,22 @@
 # GCPBackendPolicy for agentgateway backends on the external Gateway.
 #
-# Cloudflare-only Cloud Armor is commented out while public hostnames are
-# DNS-only (grey cloud). Do NOT set securityPolicy: "" — GKE treats that as a
-# malformed policy URL and fails HTTPRoute reconciliation. Detach Armor with:
+# The public MCP, LLM and agent hosts are DNS-only (no Cloudflare proxy: their
+# callers are programs, and bot and challenge controls would break them), so
+# Cloudflare's rules never see this traffic. Their backends carry
+# neuraltrust-prod-us-gateway-blocklist instead: a Cloud Armor policy that
+# allows by default and denies Sentinel's block list, which Sentinel keeps in
+# step every minute (AUT-1500). Terraform owns the policy.
+# The policy must exist in this project before this applies: a
+# securityPolicy GKE cannot resolve fails HTTPRoute reconciliation. Never set
+# securityPolicy: "" for the same reason.
+# To stop it blocking, switch its enforcement point off in Sentinel: its rules
+# come out and the policy allows everything. Removing the line does not
+# detach the policy (GKE leaves it); detach it with
 #   gcloud compute backend-services update <bs> --global --security-policy=''
-# Uncomment securityPolicy when those records are proxied again.
+# then codify that.
+#
+# The Cloudflare-only policy stays off these backends while the hosts are
+# DNS-only: it would refuse every direct caller.
 #
 # timeoutSec lives here because it is a GCPBackendPolicy field. Omitting it
 # yields the GCP default of 30s, which cuts LLM completions mid-generation; the
@@ -30,7 +42,7 @@ metadata:
   name: cloudflare-only-agentgateway-proxy
 spec:
   default:
-    # securityPolicy: neuraltrust-prod-us-cloudflare-only
+    securityPolicy: neuraltrust-prod-us-gateway-blocklist
     timeoutSec: 300
   targetRef:
     group: ""
@@ -43,7 +55,7 @@ metadata:
   name: cloudflare-only-agentgateway-mcp
 spec:
   default:
-    # securityPolicy: neuraltrust-prod-us-cloudflare-only
+    securityPolicy: neuraltrust-prod-us-gateway-blocklist
     timeoutSec: 300
   targetRef:
     group: ""
@@ -56,7 +68,7 @@ metadata:
   name: cloudflare-only-agentgateway-agent
 spec:
   default:
-    # securityPolicy: neuraltrust-prod-us-cloudflare-only
+    securityPolicy: neuraltrust-prod-us-gateway-blocklist
     timeoutSec: 3600
   targetRef:
     group: ""
