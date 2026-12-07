@@ -17,6 +17,7 @@ package catalog
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers"
@@ -107,11 +108,32 @@ func TestProviderAuthOptions_BedrockVariants(t *testing.T) {
 	}
 }
 
-func TestProviderAuthOptions_SageMakerMatchesBedrock(t *testing.T) {
+func TestProviderAuthOptions_SageMakerMatchesBedrockButTheRegionText(t *testing.T) {
 	t.Parallel()
 
-	if got, want := ProviderAuthOptions(providers.ProviderSageMaker), ProviderAuthOptions(providers.ProviderBedrock); !reflect.DeepEqual(got, want) {
-		t.Fatalf("sagemaker auth options = %+v, want the Bedrock AWS options %+v", got, want)
+	sagemaker := ProviderAuthOptions(providers.ProviderSageMaker)
+	bedrock := ProviderAuthOptions(providers.ProviderBedrock)
+	if len(sagemaker) != len(bedrock) {
+		t.Fatalf("sagemaker has %d auth options, bedrock %d", len(sagemaker), len(bedrock))
+	}
+	for i := range sagemaker {
+		got, want := sagemaker[i], bedrock[i]
+		got.Fields = slices.Clone(got.Fields)
+		for j := range got.Fields {
+			if got.Fields[j].Key != "region" {
+				continue
+			}
+			if got.Fields[j].Description != "AWS region of the SageMaker endpoint." {
+				t.Fatalf("sagemaker region description = %q", got.Fields[j].Description)
+			}
+			if want.Fields[j].Description != "AWS region hosting the Bedrock models." {
+				t.Fatalf("bedrock region description changed to %q", want.Fields[j].Description)
+			}
+			got.Fields[j].Description = want.Fields[j].Description
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("sagemaker auth option %d = %+v, want the Bedrock AWS option %+v", i, got, want)
+		}
 	}
 }
 

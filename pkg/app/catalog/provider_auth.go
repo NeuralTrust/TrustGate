@@ -286,7 +286,25 @@ var providerAuthCatalog = map[string][]AuthTypeOption{
 	providerdomain.Moonshot:         {apiKeyAuthOption},
 	providerdomain.DigitalOcean:     {apiKeyAuthOption},
 	providerdomain.Watsonx:          {watsonxAuthOption},
-	providerdomain.SageMaker:        awsAuthOptions,
+	providerdomain.SageMaker:        sageMakerAuthOptions,
+}
+
+// sageMakerAuthOptions are the AWS options with a region description that
+// names the endpoint, not Bedrock models.
+var sageMakerAuthOptions = withAWSRegionDescription("AWS region of the SageMaker endpoint.")
+
+func withAWSRegionDescription(description string) []AuthTypeOption {
+	out := make([]AuthTypeOption, len(awsAuthOptions))
+	for i, option := range awsAuthOptions {
+		option.Fields = slices.Clone(option.Fields)
+		for j := range option.Fields {
+			if option.Fields[j].Key == awsRegionField.Key {
+				option.Fields[j].Description = description
+			}
+		}
+		out[i] = option
+	}
+	return out
 }
 
 func ProviderAuthOptions(code string) []AuthTypeOption {

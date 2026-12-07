@@ -109,9 +109,6 @@ func llmHosts(t *registry.LLMTarget, path []string) []string {
 		if t.Provider == provider.Bedrock && t.Auth.AWS.Region != "" {
 			hosts = append(hosts, "bedrock."+t.Auth.AWS.Region+".amazonaws.com")
 		}
-		if t.Provider == provider.SageMaker {
-			hosts = append(hosts, provider.SageMakerAPIHost(t.Auth.AWS.Region))
-		}
 		return allOrNone(hosts...)
 	case "azure":
 		if len(path) > 3 && path[3] == "client_secret" {

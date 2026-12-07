@@ -141,21 +141,21 @@ func TestSageMakerCredentialHosts(t *testing.T) {
 		ProviderOptions: map[string]any{"endpoint_name": "example-chat-endpoint", "base_url": "https://ignored.example"},
 		Auth:            &registry.TargetAuth{AWS: &registry.AWSAuth{Region: "eu-west-1"}},
 	}
-	if got := llmHosts(keys, path); !slices.Equal(got, []string{"runtime.sagemaker.eu-west-1.amazonaws.com", "api.sagemaker.eu-west-1.amazonaws.com"}) {
-		t.Errorf("sagemaker key hosts = %v, want the runtime and control-plane hosts", got)
+	if got := llmHosts(keys, path); !slices.Equal(got, []string{"runtime.sagemaker.eu-west-1.amazonaws.com"}) {
+		t.Errorf("sagemaker key hosts = %v, want the runtime host only", got)
 	}
 	role := &registry.LLMTarget{
 		Provider: "sagemaker",
 		Auth:     &registry.TargetAuth{AWS: &registry.AWSAuth{Region: "eu-west-1", UseRole: true, Role: "test-role"}},
 	}
-	if got := llmHosts(role, path); !slices.Equal(got, []string{"runtime.sagemaker.eu-west-1.amazonaws.com", "sts.eu-west-1.amazonaws.com", "api.sagemaker.eu-west-1.amazonaws.com"}) {
+	if got := llmHosts(role, path); !slices.Equal(got, []string{"runtime.sagemaker.eu-west-1.amazonaws.com", "sts.eu-west-1.amazonaws.com"}) {
 		t.Errorf("sagemaker assume-role hosts = %v, want STS too", got)
 	}
 	china := &registry.LLMTarget{
 		Provider: "sagemaker",
 		Auth:     &registry.TargetAuth{AWS: &registry.AWSAuth{Region: "cn-north-1", UseRole: true, Role: "test-role"}},
 	}
-	if got := llmHosts(china, path); !slices.Equal(got, []string{"runtime.sagemaker.cn-north-1.amazonaws.com.cn", "sts.cn-north-1.amazonaws.com.cn", "api.sagemaker.cn-north-1.amazonaws.com.cn"}) {
+	if got := llmHosts(china, path); !slices.Equal(got, []string{"runtime.sagemaker.cn-north-1.amazonaws.com.cn", "sts.cn-north-1.amazonaws.com.cn"}) {
 		t.Errorf("sagemaker china hosts = %v, want every host in .amazonaws.com.cn", got)
 	}
 	bad := &registry.LLMTarget{

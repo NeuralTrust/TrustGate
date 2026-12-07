@@ -48,27 +48,21 @@ func TestWatsonxHost(t *testing.T) {
 }
 
 func TestSageMakerHosts(t *testing.T) {
-	for region, want := range map[string][2]string{
-		"eu-west-1":     {"runtime.sagemaker.eu-west-1.amazonaws.com", "api.sagemaker.eu-west-1.amazonaws.com"},
-		"us-gov-west-1": {"runtime.sagemaker.us-gov-west-1.amazonaws.com", "api.sagemaker.us-gov-west-1.amazonaws.com"},
-		"cn-north-1":    {"runtime.sagemaker.cn-north-1.amazonaws.com.cn", "api.sagemaker.cn-north-1.amazonaws.com.cn"},
+	for region, want := range map[string]string{
+		"eu-west-1":     "runtime.sagemaker.eu-west-1.amazonaws.com",
+		"us-gov-west-1": "runtime.sagemaker.us-gov-west-1.amazonaws.com",
+		"cn-north-1":    "runtime.sagemaker.cn-north-1.amazonaws.com.cn",
 	} {
-		if got := SageMakerRuntimeHost(region); got != want[0] {
-			t.Errorf("SageMakerRuntimeHost(%q) = %q, want %q", region, got, want[0])
+		if got := SageMakerRuntimeHost(region); got != want {
+			t.Errorf("SageMakerRuntimeHost(%q) = %q, want %q", region, got, want)
 		}
-		if got, wantSTS := STSHost(region), "sts."+strings.TrimPrefix(want[0], "runtime.sagemaker."); got != wantSTS {
+		if got, wantSTS := STSHost(region), "sts."+strings.TrimPrefix(want, "runtime.sagemaker."); got != wantSTS {
 			t.Errorf("STSHost(%q) = %q, want %q", region, got, wantSTS)
-		}
-		if got := SageMakerAPIHost(region); got != want[1] {
-			t.Errorf("SageMakerAPIHost(%q) = %q, want %q", region, got, want[1])
 		}
 	}
 	for _, region := range []string{"", "EU-WEST-1", "eu-west-1.attacker.example", "eu-west", "eu-west-1/x", "us-iso-east-1", "us-isob-east-1", "eu-isoe-west-1"} {
 		if got := SageMakerRuntimeHost(region); got != "" {
 			t.Errorf("SageMakerRuntimeHost(%q) = %q, want no host", region, got)
-		}
-		if got := SageMakerAPIHost(region); got != "" {
-			t.Errorf("SageMakerAPIHost(%q) = %q, want no host", region, got)
 		}
 	}
 	if HonorsBaseURL(SageMaker) {

@@ -137,9 +137,3 @@ func STSHost(region string) string {
 func SageMakerRuntimeHost(region string) string {
 	return awsHost("runtime.sagemaker", region)
 }
-
-// SageMakerAPIHost is the SageMaker control-plane host of an AWS region, the
-// host DescribeEndpoint calls go to, or "" for a malformed region.
-func SageMakerAPIHost(region string) string {
-	return awsHost("api.sagemaker", region)
-}
