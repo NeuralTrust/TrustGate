@@ -162,3 +162,25 @@ func TestEventToRecord_MCPProgramWithoutCalls(t *testing.T) {
 	assert.Equal(t, int64(0), attrs[attrMCPProgramBytesRead].AsInt64())
 	assert.Equal(t, int64(2), attrs[attrMCPProgramBytesRet].AsInt64())
 }
+
+func TestEventToRecord_MCPMetaTool(t *testing.T) {
+	t.Parallel()
+	for _, meta := range []bool{true, false} {
+		evt := &events.Event{
+			SchemaVersion: events.SchemaVersion,
+			Kind:          events.KindMCP,
+			TraceID:       "trace-meta",
+			Status:        events.Status{Code: 200},
+			Response:      events.Response{StatusCode: 200},
+			MCP:           &events.MCP{Method: "tools/call", Tool: "trustgate_search", MetaTool: meta},
+		}
+
+		attrs := attrsOf(eventToRecord(evt))
+
+		v, ok := attrs[attrMCPMetaTool]
+		assert.Equal(t, meta, ok, "meta_tool is emitted only when set")
+		if meta {
+			assert.True(t, v.AsBool())
+		}
+	}
+}

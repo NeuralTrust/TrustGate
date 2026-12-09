@@ -411,6 +411,7 @@ func (b *Builder) buildMCP(
 	mcp, upstreamMs := b.foldMCPSpans(requestTrace)
 	if mcp != nil {
 		mcp.UpstreamLatencyMs = upstreamMs
+		mcp.MetaTool = requestTrace != nil && requestTrace.IsMetaTool()
 	}
 	evt.MCP = mcp
 	if evt.PrincipalEmail == "" && mcp != nil {
