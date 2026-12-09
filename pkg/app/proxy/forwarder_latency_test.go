@@ -102,7 +102,7 @@ func TestForward_LowestLatencyRecordsBufferedCalls(t *testing.T) {
 		Run(func(context.Context, *registrydomain.Registry, *infracontext.RequestContext) {
 			time.Sleep(5 * time.Millisecond)
 		}).
-		Return(&appproxy.ProviderResponse{StatusCode: 200, Body: []byte("ok"), SentModel: latencyModel,
+		Return(&appproxy.ProviderResponse{StatusCode: 200, Body: []byte("ok"), SentModel: "client-named-model",
 			Usage: &adapter.CanonicalUsage{OutputTokens: 10}}, nil).Once()
 
 	res, err := setup.forwarder(invoker).Forward(context.Background(), appproxy.ForwardInput{
@@ -112,8 +112,9 @@ func TestForward_LowestLatencyRecordsBufferedCalls(t *testing.T) {
 	require.Equal(t, 200, res.StatusCode)
 
 	est, ok := setup.estimate(bk, latencydomain.MetricE2E)
-	require.True(t, ok, "the sample is kept under the key the strategy selects by")
+	require.True(t, ok, "the sample is kept under the route's model, whatever model was sent")
 	assert.GreaterOrEqual(t, est.Value, 5.0)
+	assert.Equal(t, 1, setup.store.Len(), "the model sent upstream never adds a key")
 }
 
 func TestForward_LowestLatencyDoesNotRecordFailures(t *testing.T) {

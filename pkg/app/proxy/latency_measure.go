@@ -23,15 +23,17 @@ import (
 )
 
 // measureStream calls done with the time from startedAt to the end of the
-// provider stream, once the stream has been read to its end without an error,
-// and calls timedOut once if the stream stalls into a timeout midway. The time
-// spent handing each chunk downstream (plugins, the client socket) is left
-// out, so a slow client does not make the provider look slow. It wraps the
+// provider stream, once the stream has been read to its end without an error.
+// The time spent handing each chunk downstream (plugins, the client socket) is
+// left out, so a slow client does not make the provider look slow. It wraps the
 // provider stream itself, so a stream drained after a plugin stopped the
 // response is still measured, while a stream the client abandoned or that
-// failed for another reason yields no measurement. A native Bedrock stream
-// (rawFrames) fails with an exception frame and a nil error, so its frames are
-// checked too.
+// failed yields no measurement.
+//
+// A stream that times out midway calls timedOut once, unless most of its time
+// went downstream: the stream deadline counts the client's time too. A native
+// Bedrock stream (rawFrames) fails with an exception frame and a nil error, and
+// that frame is the last one, so only the last frame is checked.
 func measureStream(
 	stream iter.Seq2[[]byte, error],
 	rawFrames bool,
@@ -45,25 +47,25 @@ func measureStream(
 	return func(yield func([]byte, error) bool) {
 		failed := false
 		var downstream time.Duration
+		var last []byte
 		for line, err := range stream {
 			if err != nil && !failed {
 				failed = true
-				if isTimeoutError(err) {
+				if isTimeoutError(err) && downstream < time.Since(startedAt)-downstream {
 					timedOut()
 				}
 			}
-			if err == nil && rawFrames && !failed && adapter.IsBedrockExceptionFrame(line) {
-				failed = true
-			}
+			last = line
 			handedAt := time.Now()
 			if !yield(line, err) {
 				return
 			}
 			downstream += time.Since(handedAt)
 		}
-		if !failed {
-			done(time.Since(startedAt) - downstream)
+		if failed || (rawFrames && adapter.IsBedrockExceptionFrame(last)) {
+			return
 		}
+		done(time.Since(startedAt) - downstream)
 	}
 }
 

@@ -15,6 +15,7 @@
 package proxy
 
 import (
+	"context"
 	"iter"
 	"testing"
 	"time"
@@ -61,4 +62,33 @@ func TestMeasureStream_BedrockExceptionFrameIsAFailure(t *testing.T) {
 
 	assert.False(t, recorded)
 	assert.False(t, timedOut)
+}
+
+func TestMeasureStream_TimeoutAfterASlowClientIsNotPenalised(t *testing.T) {
+	t.Parallel()
+	timedOut := false
+	stream := func(yield func([]byte, error) bool) {
+		if !yield([]byte("a"), nil) {
+			return
+		}
+		yield(nil, context.DeadlineExceeded)
+	}
+	measured := measureStream(stream, false, time.Now(), func(time.Duration) {}, func() { timedOut = true })
+
+	for _, err := range measured {
+		if err == nil {
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
+
+	assert.False(t, timedOut, "the deadline was spent on the client, not the provider")
+}
+
+func TestMeasureStream_Allocations(t *testing.T) {
+	stream := frames([]byte("a"), []byte("b"), []byte("c"))
+	allocs := testing.AllocsPerRun(100, func() {
+		for range measureStream(stream, false, time.Now(), func(time.Duration) {}, func() {}) {
+		}
+	})
+	assert.LessOrEqual(t, allocs, 3.0)
 }
