@@ -147,6 +147,29 @@ func TestCreator_Create_GroupRegions(t *testing.T) {
 	}
 }
 
+func TestCreator_Create_RefusesAGroupedMemberThatIsNotABedrockModelID(t *testing.T) {
+	t.Parallel()
+	f := newGroupRegionsFixture()
+	all := []ids.RegistryID{f.west, f.central}
+	f.policies[f.central] = domain.ModelPolicy{Allowed: []string{"claude sonnet"}}
+	repo := repomocks.NewRepository(t)
+	registryRepo := registrymocks.NewRepository(t)
+	registryRepo.EXPECT().FindByIDs(mock.Anything, f.gwID, all).Return(f.registries, nil).Once()
+	creator := appconsumer.NewCreator(repo, registryRepo, gatewaymocks.NewRepository(t), newCacheManager(),
+		cachemocks.NewEventPublisher(t), newTestLogger(), nil)
+
+	_, err := creator.Create(context.Background(), appconsumer.CreateInput{
+		GatewayID:     f.gwID,
+		Name:          "grouped",
+		Type:          domain.TypeLLM,
+		RegistryIDs:   all,
+		ModelPolicies: f.policies,
+		LBConfig:      f.pool(f.central, "claude sonnet"),
+	})
+	require.ErrorIs(t, err, domain.ErrInvalidLBConfig)
+	assert.Contains(t, err.Error(), "members[1].model")
+}
+
 func TestCreator_Create_GroupRegionsSkipsLookupWithoutARNs(t *testing.T) {
 	t.Parallel()
 	gwID := ids.New[ids.GatewayKind]()

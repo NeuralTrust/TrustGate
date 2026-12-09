@@ -76,6 +76,21 @@ func (l *LBConfig) validateGroups(name string) error {
 	return nil
 }
 
+// GroupOf is the equivalence group of the members pinned to model, or "" when
+// model is not grouped. validateGroups guarantees a model is in at most one
+// group, so the first grouped member that names it answers.
+func (l *LBConfig) GroupOf(model string) string {
+	if l == nil || model == "" {
+		return ""
+	}
+	for _, member := range l.Members {
+		if member.Group != "" && member.RouteModel() == model {
+			return member.Group
+		}
+	}
+	return ""
+}
+
 type groupedARNMember struct {
 	index  int
 	member LBPoolMember
@@ -100,19 +115,44 @@ func (l *LBConfig) groupedARNMembers() []groupedARNMember {
 	return out
 }
 
-// GroupedBedrockARNRegistries lists the registries of the grouped members whose
-// model is a Bedrock ARN, the members ValidateGroupRegions checks.
-func (l *LBConfig) GroupedBedrockARNRegistries() []ids.RegistryID {
+// GroupedRegistries lists the registries of the grouped members of an enabled
+// pool, the members ValidateGroupRegions and ValidateGroupBedrockModels check.
+func (l *LBConfig) GroupedRegistries() []ids.RegistryID {
+	if l == nil || !l.Enabled {
+		return nil
+	}
 	var out []ids.RegistryID
 	seen := make(map[ids.RegistryID]struct{})
-	for _, g := range l.groupedARNMembers() {
-		if _, dup := seen[g.member.RegistryID]; dup {
+	for _, member := range l.Members {
+		if member.Group == "" {
 			continue
 		}
-		seen[g.member.RegistryID] = struct{}{}
-		out = append(out, g.member.RegistryID)
+		if _, dup := seen[member.RegistryID]; dup {
+			continue
+		}
+		seen[member.RegistryID] = struct{}{}
+		out = append(out, member.RegistryID)
 	}
 	return out
+}
+
+// ValidateGroupBedrockModels rejects a grouped member of a Bedrock registry
+// whose model is not a Bedrock model identifier. Group routing sends that model
+// in the upstream path in place of the client's, so it is checked as the path
+// a client sends is. isBedrock reports whether a registry is a Bedrock one.
+func (l *LBConfig) ValidateGroupBedrockModels(isBedrock func(ids.RegistryID) bool) error {
+	if l == nil || !l.Enabled {
+		return nil
+	}
+	for i, member := range l.Members {
+		if member.Group == "" || !isBedrock(member.RegistryID) {
+			continue
+		}
+		if err := bedrocknative.ValidateModelID(member.RouteModel()); err != nil {
+			return fmt.Errorf("%w: members[%d].model: %w", ErrInvalidLBConfig, i, err)
+		}
+	}
+	return nil
 }
 
 // ValidateGroupRegions rejects a grouped member whose model is a Bedrock ARN of

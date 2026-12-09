@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/NeuralTrust/TrustGate/pkg/domain/bedrocknative"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -104,7 +105,7 @@ func TestParseBedrockNativePath_RejectsUnsafeModelIDs(t *testing.T) {
 		"plus sign":                    "/model/model+x/converse",
 		"bad percent encoding":         "/model/model%zz/converse",
 		"non ascii":                    "/model/mod%C3%A9l/converse",
-		"too long":                     "/model/" + repeat('a', bedrockModelIDMaxBytes+1) + "/converse",
+		"too long":                     "/model/" + repeat('a', bedrocknative.ModelIDMaxBytes+1) + "/converse",
 		"backslash":                    "/model/a%5Cb/converse",
 		"encoded null":                 "/model/a%00b/converse",
 		"semicolon":                    "/model/a;b/converse",
