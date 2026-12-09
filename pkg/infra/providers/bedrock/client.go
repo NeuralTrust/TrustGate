@@ -23,23 +23,19 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/modelmatch"
 	bedrockClient "github.com/NeuralTrust/TrustGate/pkg/infra/bedrock"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/awsauth"
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
-	awscredentials "github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
-	"github.com/aws/aws-sdk-go-v2/service/sts"
 	smithy "github.com/aws/smithy-go"
 )
 
-const credentialsExpiryWindow = 5 * time.Minute
+const sessionName = "BedrockClientSession"
 
 var (
 	_ providers.Client           = (*client)(nil)
@@ -423,7 +419,11 @@ func buildAwsConfig(ctx context.Context, credentials providers.Credentials) (aws
 	const defaultRegion = "us-east-1"
 
 	if credentials.AwsBedrock == nil {
-		return loadAWSConfig(ctx, credentials.ApiKey, credentials.ApiKey, "", defaultRegion)
+		return awsauth.LoadConfig(ctx, awsauth.Settings{
+			Region:          defaultRegion,
+			AccessKeyID:     credentials.ApiKey,
+			SecretAccessKey: credentials.ApiKey,
+		})
 	}
 
 	region := credentials.AwsBedrock.Region
@@ -431,48 +431,18 @@ func buildAwsConfig(ctx context.Context, credentials providers.Credentials) (aws
 		region = defaultRegion
 	}
 
-	accessKey := credentials.AwsBedrock.AccessKey
-	secretKey := credentials.AwsBedrock.SecretKey
-	sessionToken := credentials.AwsBedrock.SessionToken
-
 	roleARN := ""
 	if credentials.AwsBedrock.UseRole {
 		roleARN = credentials.AwsBedrock.RoleARN
 	}
-	return LoadAWSConfig(ctx, accessKey, secretKey, sessionToken, region, roleARN, "")
-}
-
-// LoadAWSConfig loads the AWS config of region with static keys, or with the
-// default chain when they are empty. With roleARN it then assumes that role,
-// passing externalID to sts:AssumeRole when it is not empty.
-func LoadAWSConfig(ctx context.Context, accessKey, secretKey, sessionToken, region, roleARN, externalID string) (aws.Config, error) {
-	awsCfg, err := loadAWSConfig(ctx, accessKey, secretKey, sessionToken, region)
-	if err != nil || roleARN == "" {
-		return awsCfg, err
-	}
-	stsClient := sts.NewFromConfig(awsCfg)
-	provider := stscreds.NewAssumeRoleProvider(stsClient, roleARN, func(o *stscreds.AssumeRoleOptions) {
-		o.RoleSessionName = "BedrockClientSession"
-		if externalID != "" {
-			o.ExternalID = aws.String(externalID)
-		}
+	return awsauth.LoadConfig(ctx, awsauth.Settings{
+		Region:          region,
+		AccessKeyID:     credentials.AwsBedrock.AccessKey,
+		SecretAccessKey: credentials.AwsBedrock.SecretKey,
+		SessionToken:    credentials.AwsBedrock.SessionToken,
+		RoleARN:         roleARN,
+		SessionName:     sessionName,
 	})
-	awsCfg.Credentials = aws.NewCredentialsCache(provider, func(o *aws.CredentialsCacheOptions) {
-		o.ExpiryWindow = credentialsExpiryWindow
-	})
-	return awsCfg, nil
-}
-
-func loadAWSConfig(ctx context.Context, accessKey, secretKey, sessionToken, region string) (aws.Config, error) {
-	opts := []func(*config.LoadOptions) error{
-		config.WithRegion(region),
-	}
-	if accessKey != "" && secretKey != "" {
-		opts = append(opts, config.WithCredentialsProvider(
-			awscredentials.NewStaticCredentialsProvider(accessKey, secretKey, sessionToken),
-		))
-	}
-	return config.LoadDefaultConfig(ctx, opts...)
 }
 
 func (c *client) requireModel(reqBody []byte, cfg *providers.Config) (string, error) {
