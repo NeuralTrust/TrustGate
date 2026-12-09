@@ -15,6 +15,7 @@
 package trustguard
 
 import (
+	"cmp"
 	"encoding/json"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
@@ -70,22 +71,21 @@ type GuardAttributes struct {
 	ToolCall    *GuardToolCall  `json:"tool,omitempty"`
 }
 
-// GuardToolCall identifies the agent's tool call a tools/call executes: the
-// correlation id read from params._meta (toolCallID): the gateway's own key
-// when the caller sent a usable one, else the id the agent sent under its own
-// key, which is the one its hook reports. TrustGuard reads it as attributes.tool.call_id to
-// count a call checked by both the hook and the gateway once. Absent when the
-// caller sent no usable id.
+// GuardToolCall identifies the tool call checked by the host hook and the gateway.
 type GuardToolCall struct {
 	CallID string `json:"call_id"`
 }
 
 // toolCallOf is the tool call attribute of an MCP request, nil without an id.
 func toolCallOf(req *infracontext.RequestContext) *GuardToolCall {
-	if req == nil || !req.MCP || req.MCPToolCallID == "" {
+	if req == nil || !req.MCP {
 		return nil
 	}
-	return &GuardToolCall{CallID: req.MCPToolCallID}
+	id := cmp.Or(req.MCPToolCallID, req.MCPDerivedToolCallID)
+	if id == "" {
+		return nil
+	}
+	return &GuardToolCall{CallID: id}
 }
 
 // GuardMCPServer names the MCP server a tools/call goes to: the registry id,

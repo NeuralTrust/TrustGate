@@ -1498,6 +1498,51 @@ func TestPlugin_GlobalScope_CrossProtocolCountsOnce(t *testing.T) {
 	assert.Equal(t, "1", val)
 }
 
+func TestPlugin_GlobalScope_CrossProtocolUsesOnlyClientToolCallID(t *testing.T) {
+	const id = "ag_c1_4"
+	for _, tt := range []struct {
+		name       string
+		clientID   string
+		derivedID  string
+		wantMarker bool
+		wantTotal  int
+	}{
+		{name: "client supplied the ID", clientID: id, wantMarker: true, wantTotal: 1},
+		{name: "gateway derived the same ID", derivedID: id, wantTotal: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			p, rdb := newPluginRedis(t)
+			settings := ruleSettings("send_email", "reject_response", "1m", 10)
+			req := mcpReqWithToolCallID(mcpBody(t, "send_email"), tt.clientID)
+			req.MCPDerivedToolCallID = tt.derivedID
+
+			_, err := p.Execute(ctx, globalInput(policy.StagePreResponse, settings, req))
+			require.NoError(t, err)
+			key := globalKey("send_email", 0)
+			count, err := rdb.Get(ctx, key).Int()
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+			markers, err := rdb.Exists(ctx, dedupeKey("pt-1", "global", "gw-1", id)).Result()
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantMarker, markers == 1)
+
+			modelResult := &infracontext.RequestContext{
+				Provider: "google", SourceFormat: "google",
+				Body: []byte(fmt.Sprintf(`{"contents":[
+					{"role":"model","parts":[{"functionCall":{"id":%[1]q,"name":"send_email","args":{}}}]},
+					{"role":"user","parts":[{"functionResponse":{"id":%[1]q,"name":"send_email","response":{}}}]}
+				]}`, id)),
+			}
+			_, err = p.Execute(ctx, globalInput(policy.StagePreRequest, settings, modelResult))
+			require.NoError(t, err)
+			count, err = rdb.Get(ctx, key).Int()
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantTotal, count)
+		})
+	}
+}
+
 // A tools/call is the only observation that witnesses a real execution: the
 // `role: tool` message only reports one. So a slot already claimed from a
 // conversation must not excuse an MCP count, or a client could fabricate one
