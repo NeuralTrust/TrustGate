@@ -15,6 +15,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -410,7 +411,7 @@ func (p *providerInvoker) prepare(
 	capability := capabilityFromRequest(req)
 	targetFormat := adapter.ResolveTargetFormatForModel(
 		bk.Provider(), capability, sourceFormat, bk.ProviderOptions(),
-		func() string { return requestedModel(req) })
+		func() string { return cmp.Or(req.UpstreamModel, requestedModel(req)) })
 
 	req.Provider = bk.Provider()
 	req.SourceFormat = string(sourceFormat)
@@ -448,9 +449,16 @@ func (p *providerInvoker) prepare(
 		}
 	}
 
-	body := req.Body
+	// The attempt's model goes into the copy before any model-dependent shaping
+	// (adaptation, provider normalisation), so every step judges the model that
+	// is actually sent; req.Body keeps the client's.
+	source := req.Body
+	if req.UpstreamModel != "" {
+		source = adapter.OverrideModel(req.Body, req.UpstreamModel)
+	}
+	body := source
 	if crossFormat {
-		body, err = p.adaptRequestBody(req.Body, sourceFormat, targetFormat, bk.Provider(), req.DefaultModel, capability)
+		body, err = p.adaptRequestBody(source, sourceFormat, targetFormat, bk.Provider(), req.DefaultModel, capability)
 		if err != nil {
 			var contentErr *adapter.UnsupportedContentError
 			if errors.As(err, &contentErr) {
@@ -467,7 +475,7 @@ func (p *providerInvoker) prepare(
 
 	body = adapter.NormalizeRequestForProvider(bk.Provider(), targetFormat, body)
 	if crossFormat {
-		body = adapter.CarryModel(req.Body, body)
+		body = adapter.CarryModel(source, body)
 	}
 
 	body, err = p.applyModelEnforcement(body, req.AllowedModels, req.DefaultModel)
