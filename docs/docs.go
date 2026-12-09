@@ -14157,6 +14157,10 @@ const docTemplate = `{
                 "host": {
                     "type": "string"
                 },
+                "meta_tool": {
+                    "description": "MetaTool marks a tools/call the gateway answered with its own tool, such as\ntrustgate_search, rather than one a registered server runs. Absent otherwise.",
+                    "type": "boolean"
+                },
                 "method": {
                     "type": "string"
                 },
