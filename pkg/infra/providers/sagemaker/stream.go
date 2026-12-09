@@ -23,6 +23,7 @@ import (
 	"io"
 	"iter"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -323,9 +324,7 @@ func dataLine(line, payload []byte) []byte {
 	if len(line) == len(dataSpacePrefix)+len(payload) && bytes.HasPrefix(line, dataSpacePrefix) {
 		return line
 	}
-	out := make([]byte, 0, len(dataSpacePrefix)+len(payload))
-	out = append(out, dataSpacePrefix...)
-	return append(out, payload...)
+	return slices.Concat(dataSpacePrefix, payload)
 }
 
 // streamError names the failure SageMaker reported mid-stream, without the

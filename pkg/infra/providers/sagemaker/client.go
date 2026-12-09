@@ -21,14 +21,13 @@ package sagemaker
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -97,6 +96,20 @@ func (r sdkRuntime) InvokeEndpointStream(
 // a data race between concurrent streams on one pooled client.
 func ownProtocol(o *sagemakerruntime.Options) {
 	o.Protocol = restjson1.New(schemas.AmazonSageMakerRuntime)
+}
+
+// pooledClient is a pooled runtime client with the secrets it was built
+// from. The pool is keyed by what identifies the credentials, never by a
+// secret or a digest of one, so a request whose secrets differ (a rotated
+// secret key or session token) gets a new client that replaces this one.
+type pooledClient struct {
+	runtime      *sagemakerruntime.Client
+	secretKey    string
+	sessionToken string
+}
+
+func (p *pooledClient) builtFrom(a *providers.AwsBedrock) bool {
+	return p.secretKey == a.SecretKey && p.sessionToken == a.SessionToken
 }
 
 type client struct {
@@ -238,10 +251,7 @@ func (r *modelRename) apply(b []byte) []byte {
 		if at < len(b) && b[at] == ':' {
 			at = skipJSONSpace(b, at+1)
 			if bytes.HasPrefix(b[at:], r.served) {
-				out := make([]byte, 0, len(b)-len(r.served)+len(r.requested))
-				out = append(out, b[:at]...)
-				out = append(out, r.requested...)
-				return append(out, b[at+len(r.served):]...)
+				return slices.Concat(b[:at], r.requested, b[at+len(r.served):])
 			}
 		}
 		from = next
@@ -384,13 +394,18 @@ func hasKey(dec *json.Decoder, key string) bool {
 	return false
 }
 
-func (c *client) loadClient(key string) (*sagemakerruntime.Client, bool) {
+// loadClient returns the pooled client for key when it was built from the
+// same secrets as credentials.
+func (c *client) loadClient(key string, credentials providers.Credentials) (*sagemakerruntime.Client, bool) {
 	v, ok := c.clientPool.Load(key)
 	if !ok {
 		return nil, false
 	}
-	cl, ok := v.(*sagemakerruntime.Client)
-	return cl, ok
+	p, ok := v.(*pooledClient)
+	if !ok || !p.builtFrom(credentials.AwsBedrock) {
+		return nil, false
+	}
+	return p.runtime, true
 }
 
 func (c *client) getOrCreateClient(ctx context.Context, credentials providers.Credentials) (*sagemakerruntime.Client, error) {
@@ -398,7 +413,7 @@ func (c *client) getOrCreateClient(ctx context.Context, credentials providers.Cr
 		return nil, errCredentialsRequired
 	}
 	key := clientKey(credentials)
-	if cl, ok := c.loadClient(key); ok {
+	if cl, ok := c.loadClient(key, credentials); ok {
 		return cl, nil
 	}
 	// Only a client about to be built needs the region checked again;
@@ -409,7 +424,7 @@ func (c *client) getOrCreateClient(ctx context.Context, credentials providers.Cr
 
 	c.buildMu.Lock()
 	defer c.buildMu.Unlock()
-	if cl, ok := c.loadClient(key); ok {
+	if cl, ok := c.loadClient(key, credentials); ok {
 		return cl, nil
 	}
 
@@ -461,9 +476,10 @@ func notSent(err error) aws.Ternary {
 // returned for a POST written to a pooled connection the server had closed.
 const serverClosedIdle = "http: server closed idle connection"
 
-// storeClient pools cl. A client built from referenced credentials replaces
-// every earlier one of the same registry, so rotating a referenced value
-// never grows the pool.
+// storeClient pools cl, replacing a client of the same key built from other
+// secrets. A client built from referenced credentials also replaces every
+// earlier one of the same registry, so rotating a referenced value never
+// grows the pool.
 func (c *client) storeClient(key string, credentials providers.Credentials, cl *sagemakerruntime.Client) {
 	if credentials.PoolKey != "" {
 		prefix := providers.RefPoolKeyPrefix(credentials.PoolKey)
@@ -474,7 +490,8 @@ func (c *client) storeClient(key string, credentials providers.Credentials, cl *
 			return true
 		})
 	}
-	c.clientPool.Store(key, cl)
+	a := credentials.AwsBedrock
+	c.clientPool.Store(key, &pooledClient{runtime: cl, secretKey: a.SecretKey, sessionToken: a.SessionToken})
 }
 
 // runtimeHTTPClient is the one HTTP client every SageMaker config uses, so
@@ -535,22 +552,15 @@ func awsConfig(ctx context.Context, credentials providers.Credentials) (aws.Conf
 	})
 }
 
-// clientKey digests every field that changes how requests are signed into the
-// pool key, so no secret is held as a map key. It hashes one stack buffer: it
-// runs on every request.
+// clientKey keys the pool by what identifies the credentials: the region, the
+// role, the access key ID and, for referenced credentials, their PoolKey. The
+// secret key and the session token are not part of it: the pooled client
+// holds them and is rebuilt when they differ (see pooledClient).
 func clientKey(credentials providers.Credentials) string {
 	a := credentials.AwsBedrock
-	var stack [2048]byte
-	buf := stack[:0]
-	for _, part := range [...]string{a.Region, strconv.FormatBool(a.UseRole), a.RoleARN, a.AccessKey, a.SecretKey, a.SessionToken} {
-		buf = append(buf, part...)
-		buf = append(buf, 0)
-	}
-	sum := sha256.Sum256(buf)
-	var digest [sha256.Size * 2]byte
-	hex.Encode(digest[:], sum[:])
+	key := a.Region + "\x00" + strconv.FormatBool(a.UseRole) + "\x00" + a.RoleARN + "\x00" + a.AccessKey
 	if credentials.PoolKey != "" {
-		return credentials.PoolKey + ":" + string(digest[:])
+		return credentials.PoolKey + ":" + key
 	}
-	return string(digest[:])
+	return key
 }
