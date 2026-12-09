@@ -158,18 +158,16 @@ func (s *LowestLatency) Select(exclude map[routingdomain.RouteKey]struct{}) Sele
 	return s.selection(scored[s.weighted(scored, band)], routingdomain.SelectionFastest)
 }
 
-// Observe folds what the forwarder saw of a call to route into the store. A
-// timeout records a penalty: twice the route's average, or the worst average
-// of the pool when the route has none yet.
+// Observe folds what the forwarder saw of a call to route into the store,
+// under the same key Select reads. The key is the route's configured model,
+// never the model sent upstream: a client-named model would neither match a
+// pool route nor stay bounded. A timeout records a penalty: twice the route's
+// average, or the worst average of the pool when the route has none yet.
 func (s *LowestLatency) Observe(route routingdomain.Route, obs latency.Observation) {
 	if route.Registry == nil {
 		return
 	}
-	model := obs.Model
-	if model == "" {
-		model = selectionModel(route)
-	}
-	key := latency.Key{RegistryID: route.Registry.ID, Model: model, Metric: s.cfg.Metric}
+	key := s.key(route)
 	if obs.TimedOut {
 		if penalty, ok := s.penalty(key); ok {
 			s.store.Record(key, penalty, s.cfg.Window)
@@ -252,8 +250,7 @@ func (s *LowestLatency) key(route routingdomain.Route) latency.Key {
 }
 
 // selectionModel is the model a pool route sends when the client names none:
-// its pinned model, else its default. Pool and auto requests strip the model
-// from the body, so this is the model the provider is measured on.
+// its pinned model, else its default. It identifies the route in the store.
 func selectionModel(route routingdomain.Route) string {
 	if route.Model != "" {
 		return route.Model

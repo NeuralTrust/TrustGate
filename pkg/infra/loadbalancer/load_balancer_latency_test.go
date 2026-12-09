@@ -97,8 +97,8 @@ func TestLoadBalancer_LatencyStatsSurviveRebuild(t *testing.T) {
 	first := pool.build(t, loadbalancer.AlgorithmLowestLatency)
 	require.True(t, first.ObservesLatency())
 
-	first.ReportLatency(pool.routes[0], latency.Observation{Model: "gpt-4o", Elapsed: 900 * time.Millisecond})
-	first.ReportLatency(pool.routes[1], latency.Observation{Model: "gpt-4o", Elapsed: 100 * time.Millisecond})
+	first.ReportLatency(pool.routes[0], latency.Observation{Elapsed: 900 * time.Millisecond})
+	first.ReportLatency(pool.routes[1], latency.Observation{Elapsed: 100 * time.Millisecond})
 	first.Close()
 
 	rebuilt := pool.build(t, loadbalancer.AlgorithmLowestLatency)
@@ -116,7 +116,7 @@ func TestLoadBalancer_ReportLatencyIsANoOpForOtherAlgorithms(t *testing.T) {
 	lb := pool.build(t, loadbalancer.AlgorithmRoundRobin)
 
 	assert.False(t, lb.ObservesLatency())
-	lb.ReportLatency(pool.routes[0], latency.Observation{Model: "gpt-4o", Elapsed: time.Second})
+	lb.ReportLatency(pool.routes[0], latency.Observation{Elapsed: time.Second})
 	assert.Zero(t, pool.store.Len())
 }
 
@@ -124,8 +124,8 @@ func TestLoadBalancer_LowestLatencySkipsUnhealthyRoutes(t *testing.T) {
 	t.Parallel()
 	pool := newLatencyPool(t, "down", "up")
 	lb := pool.build(t, loadbalancer.AlgorithmLowestLatency)
-	lb.ReportLatency(pool.routes[0], latency.Observation{Model: "gpt-4o", Elapsed: 10 * time.Millisecond})
-	lb.ReportLatency(pool.routes[1], latency.Observation{Model: "gpt-4o", Elapsed: 900 * time.Millisecond})
+	lb.ReportLatency(pool.routes[0], latency.Observation{Elapsed: 10 * time.Millisecond})
+	lb.ReportLatency(pool.routes[1], latency.Observation{Elapsed: 900 * time.Millisecond})
 	pool.markDown(t, pool.routes[0].Registry, time.Now())
 
 	for i := 0; i < 5; i++ {
@@ -139,8 +139,8 @@ func TestLoadBalancer_LowestLatencyReadmitsAfterTheRetryInterval(t *testing.T) {
 	t.Parallel()
 	pool := newLatencyPool(t, "recovered", "slow")
 	lb := pool.build(t, loadbalancer.AlgorithmLowestLatency)
-	lb.ReportLatency(pool.routes[0], latency.Observation{Model: "gpt-4o", Elapsed: 10 * time.Millisecond})
-	lb.ReportLatency(pool.routes[1], latency.Observation{Model: "gpt-4o", Elapsed: 900 * time.Millisecond})
+	lb.ReportLatency(pool.routes[0], latency.Observation{Elapsed: 10 * time.Millisecond})
+	lb.ReportLatency(pool.routes[1], latency.Observation{Elapsed: 900 * time.Millisecond})
 	pool.markDown(t, pool.routes[0].Registry, time.Now().Add(-time.Minute))
 
 	route, err := lb.NextRoute(context.Background(), &infracontext.RequestContext{}, nil)
@@ -201,7 +201,7 @@ func BenchmarkLoadBalancer_NextRoute(b *testing.B) {
 			}
 			defer lb.Close()
 			for i, route := range pool.routes {
-				lb.ReportLatency(route, latency.Observation{Model: "gpt-4o", Elapsed: time.Duration(100+i*5) * time.Millisecond})
+				lb.ReportLatency(route, latency.Observation{Elapsed: time.Duration(100+i*5) * time.Millisecond})
 			}
 			ctx := context.Background()
 			req := &infracontext.RequestContext{}

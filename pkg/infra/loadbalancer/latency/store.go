@@ -29,7 +29,7 @@ import (
 // sweepInterval bounds how often Record walks the map to evict idle entries.
 const sweepInterval = time.Minute
 
-// Key identifies one average: the registry, the model actually sent to it, and
+// Key identifies one average: the registry, the model of the pool route, and
 // the metric measured. Applications that share a registry and model share it.
 type Key struct {
 	RegistryID ids.RegistryID

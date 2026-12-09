@@ -154,10 +154,14 @@ func TestForward_LowestLatencyPenalisesTimeouts(t *testing.T) {
 }
 
 func streamOf(chunks int, failAt int) func(yield func([]byte, error) bool) {
+	return streamFailingWith(chunks, failAt, errors.New("upstream reset"))
+}
+
+func streamFailingWith(chunks int, failAt int, failure error) func(yield func([]byte, error) bool) {
 	return func(yield func([]byte, error) bool) {
 		for i := 0; i < chunks; i++ {
 			if i == failAt {
-				yield(nil, errors.New("upstream reset"))
+				yield(nil, failure)
 				return
 			}
 			if !yield([]byte("data: {}"), nil) {
@@ -169,14 +173,16 @@ func streamOf(chunks int, failAt int) func(yield func([]byte, error) bool) {
 
 func TestForward_LowestLatencyMeasuresStreamsAtTheirEnd(t *testing.T) {
 	cases := []struct {
-		name     string
-		stream   func(yield func([]byte, error) bool)
-		consume  int
-		recorded bool
+		name      string
+		stream    func(yield func([]byte, error) bool)
+		consume   int
+		recorded  bool
+		penalised bool
 	}{
 		{name: "read to the end", stream: streamOf(3, -1), consume: -1, recorded: true},
 		{name: "abandoned by the client", stream: streamOf(3, -1), consume: 1},
 		{name: "failed midway", stream: streamOf(3, 1), consume: -1},
+		{name: "stalled into a timeout midway", stream: streamFailingWith(3, 1, timeoutErr{}), consume: -1, penalised: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -195,8 +201,11 @@ func TestForward_LowestLatencyMeasuresStreamsAtTheirEnd(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.NotNil(t, res.Stream)
-			_, ok := setup.estimate(bk, latencydomain.MetricE2E)
-			require.False(t, ok, "nothing is recorded before the stream is read")
+			key := latency.Key{RegistryID: bk.ID, Model: latencyModel, Metric: latencydomain.MetricE2E}
+			if tc.penalised {
+				setup.store.Record(key, 100, latencydomain.DefaultWindow)
+			}
+			before, _ := setup.estimate(bk, latencydomain.MetricE2E)
 
 			read := 0
 			for range res.Stream {
@@ -205,8 +214,13 @@ func TestForward_LowestLatencyMeasuresStreamsAtTheirEnd(t *testing.T) {
 					break
 				}
 			}
-			_, ok = setup.estimate(bk, latencydomain.MetricE2E)
-			assert.Equal(t, tc.recorded, ok)
+			after, ok := setup.estimate(bk, latencydomain.MetricE2E)
+			switch {
+			case tc.penalised:
+				assert.Greater(t, after.Value, before.Value, "a mid-stream timeout penalises the route")
+			default:
+				assert.Equal(t, tc.recorded, ok)
+			}
 		})
 	}
 }

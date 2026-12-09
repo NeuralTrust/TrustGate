@@ -474,21 +474,22 @@ func (f *forwarder) invokeWithFailover(
 			span := f.recordSpan(ctx, dto, current, fromFallback, budget.attempts, outcome, resp, elapsed)
 			measured := lb != nil && lb.ObservesLatency() && !refreshed
 			if measured && err != nil && isTimeoutError(err) {
-				lb.ReportLatency(current, latency.Observation{Model: dto.request.SentModel, TimedOut: true})
+				lb.ReportLatency(current, latency.Observation{TimedOut: true})
 			}
 			switch outcome {
 			case OutcomeSuccess:
 				reportSuccess(lb, bk)
 				if stream && resp.Stream != nil {
 					if measured {
-						resp.Stream = measureStream(resp.Stream, startedAt, func(total time.Duration) {
+						resp.Stream = measureStream(resp.Stream, resp.RawFrames, startedAt, func(total time.Duration) {
 							lb.ReportLatency(current, latency.Observation{
-								Model:        resp.SentModel,
 								Elapsed:      total,
 								TTFB:         elapsed,
 								Streamed:     true,
 								OutputTokens: streamOutputTokens(dto.request),
 							})
+						}, func() {
+							lb.ReportLatency(current, latency.Observation{TimedOut: true})
 						})
 					}
 					// The provider stream is lazy: invokeOnce only measured
@@ -500,7 +501,6 @@ func (f *forwarder) invokeWithFailover(
 				}
 				if measured {
 					lb.ReportLatency(current, latency.Observation{
-						Model:        resp.SentModel,
 						Elapsed:      elapsed,
 						OutputTokens: outputTokens(resp.Usage),
 					})

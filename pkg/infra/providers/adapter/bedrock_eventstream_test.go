@@ -190,6 +190,13 @@ func TestBedrockExceptionFrame_DecodesWithTheSDKDecoder(t *testing.T) {
 	assert.Equal(t, raw, got)
 }
 
+func TestIsBedrockExceptionFrame(t *testing.T) {
+	t.Parallel()
+	assert.True(t, IsBedrockExceptionFrame(BedrockExceptionFrame("throttlingException", "slow down")))
+	assert.False(t, IsBedrockExceptionFrame(encodeTestFrame(t, "event", "messageStop", []byte(`{"stopReason":"end_turn"}`))))
+	assert.False(t, IsBedrockExceptionFrame([]byte("not a frame")))
+}
+
 func TestBedrockUsageFromHeaders(t *testing.T) {
 	t.Parallel()
 	h := http.Header{}

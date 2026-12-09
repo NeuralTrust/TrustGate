@@ -23,30 +23,46 @@ import (
 )
 
 // measureStream calls done with the time from startedAt to the end of the
-// provider stream, once the stream has been read to its end without an error.
-// It wraps the provider stream itself, so a stream drained after a plugin
-// stopped the response is still measured, while a stream the client abandoned
-// or that failed midway yields no measurement.
+// provider stream, once the stream has been read to its end without an error,
+// and calls timedOut once if the stream stalls into a timeout midway. The time
+// spent handing each chunk downstream (plugins, the client socket) is left
+// out, so a slow client does not make the provider look slow. It wraps the
+// provider stream itself, so a stream drained after a plugin stopped the
+// response is still measured, while a stream the client abandoned or that
+// failed for another reason yields no measurement. A native Bedrock stream
+// (rawFrames) fails with an exception frame and a nil error, so its frames are
+// checked too.
 func measureStream(
 	stream iter.Seq2[[]byte, error],
+	rawFrames bool,
 	startedAt time.Time,
 	done func(total time.Duration),
+	timedOut func(),
 ) iter.Seq2[[]byte, error] {
-	if stream == nil || done == nil {
+	if stream == nil || done == nil || timedOut == nil {
 		return stream
 	}
 	return func(yield func([]byte, error) bool) {
 		failed := false
+		var downstream time.Duration
 		for line, err := range stream {
-			if err != nil {
+			if err != nil && !failed {
+				failed = true
+				if isTimeoutError(err) {
+					timedOut()
+				}
+			}
+			if err == nil && rawFrames && !failed && adapter.IsBedrockExceptionFrame(line) {
 				failed = true
 			}
+			handedAt := time.Now()
 			if !yield(line, err) {
 				return
 			}
+			downstream += time.Since(handedAt)
 		}
 		if !failed {
-			done(time.Since(startedAt))
+			done(time.Since(startedAt) - downstream)
 		}
 	}
 }

@@ -23,8 +23,6 @@ import (
 // Observation is what the forwarder saw of one upstream call. The strategy
 // turns it into a sample of the metric it routes by.
 type Observation struct {
-	// Model is the model sent upstream.
-	Model string
 	// Elapsed runs from sending the request to the last byte of the answer.
 	Elapsed time.Duration
 	// TTFB is the time to the first byte; it is only set on a streamed call.
