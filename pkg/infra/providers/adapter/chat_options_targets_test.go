@@ -118,6 +118,7 @@ func TestAdaptRequest_OpenAIChatOptionsStayWithinWhatEachTargetAccepts(t *testin
 		{name: "moonshot", source: FormatOpenAI, target: FormatOpenAI, provider: provider.Moonshot, passthrough: true},
 		{name: "digitalocean", source: FormatOpenAI, target: FormatOpenAI, provider: provider.DigitalOcean, passthrough: true},
 		{name: "watsonx", source: FormatOpenAI, target: FormatOpenAI, provider: provider.Watsonx, passthrough: true},
+		{name: "sagemaker", source: FormatOpenAI, target: FormatOpenAI, provider: provider.SageMaker, passthrough: true},
 		{name: "openai_compatible", source: FormatOpenAI, target: FormatOpenAI, provider: provider.OpenAICompatible, passthrough: true},
 		{name: "deepseek from openai", source: FormatOpenAI, target: FormatDeepSeek, provider: provider.DeepSeek, passthrough: true},
 	}

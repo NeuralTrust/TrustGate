@@ -45,6 +45,10 @@ type Settings struct {
 	// with a RoleARN: when empty, the SDK makes up a different name for every
 	// session.
 	SessionName string
+	// HTTPClient, when set, sends every call of the config, so configs for
+	// different credentials can share one connection pool. SigV4 signs each
+	// request, not the connection, so sharing is safe.
+	HTTPClient aws.HTTPClient
 }
 
 // LoadConfig loads the AWS config of s.Region with the static keys of s, or
@@ -54,6 +58,9 @@ type Settings struct {
 func LoadConfig(ctx context.Context, s Settings) (aws.Config, error) {
 	opts := []func(*config.LoadOptions) error{
 		config.WithRegion(s.Region),
+	}
+	if s.HTTPClient != nil {
+		opts = append(opts, config.WithHTTPClient(s.HTTPClient))
 	}
 	if s.AccessKeyID != "" && s.SecretAccessKey != "" {
 		opts = append(opts, config.WithCredentialsProvider(

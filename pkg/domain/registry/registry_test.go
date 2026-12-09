@@ -361,3 +361,44 @@ func TestRegistry_InstanceOfNeverSerialises(t *testing.T) {
 		t.Fatal("InstanceOf must not round-trip through JSON")
 	}
 }
+
+func TestBackend_Validate_SageMakerRegion(t *testing.T) {
+	t.Parallel()
+	gwID := ids.New[ids.GatewayKind]()
+	target := func(region string) *LLMTarget {
+		return &LLMTarget{
+			Provider:        "sagemaker",
+			ProviderOptions: map[string]any{"endpoint_name": "example-chat-endpoint"},
+			Auth:            &TargetAuth{Type: AuthTypeAWS, AWS: &AWSAuth{Region: region, UseRole: true, Role: "test-role"}},
+		}
+	}
+
+	if _, err := NewLLMRegistry(gwID, "sm-ok", "", target("eu-west-1")); err != nil {
+		t.Fatalf("valid region rejected: %v", err)
+	}
+	for _, region := range []string{"eu-west-1 ", "EU-WEST-1", "eu-west-1.attacker.example", "eu-west"} {
+		_, err := NewLLMRegistry(gwID, "sm-bad", "", target(region))
+		if !errors.Is(err, ErrInvalidRegistry) {
+			t.Errorf("region %q: err = %v, want ErrInvalidRegistry", region, err)
+		}
+	}
+
+	apiKey := target("eu-west-1")
+	apiKey.Auth = NewAPIKeyAuth("test-key")
+	if _, err := NewLLMRegistry(gwID, "sm-api-key", "", apiKey); !errors.Is(err, ErrInvalidRegistry) {
+		t.Errorf("api_key auth: err = %v, want ErrInvalidRegistry", err)
+	}
+
+	strayAWS := target("eu-west-1")
+	strayAWS.Auth = NewAPIKeyAuth("test-key")
+	strayAWS.Auth.AWS = &AWSAuth{Region: "eu-west-1"}
+	if _, err := NewLLMRegistry(gwID, "sm-stray-aws", "", strayAWS); !errors.Is(err, ErrInvalidRegistry) {
+		t.Errorf("api_key auth with an aws block: err = %v, want ErrInvalidRegistry", err)
+	}
+
+	noAuth := target("eu-west-1")
+	noAuth.Auth = nil
+	if err := noAuth.validate(false); !errors.Is(err, ErrInvalidRegistry) {
+		t.Errorf("no auth: err = %v, want ErrInvalidRegistry", err)
+	}
+}
