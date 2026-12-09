@@ -49,6 +49,10 @@ const (
 	ColumnKeyKind = "key_kind"
 	// ColumnHTTPStatus is the status the client got, 0 when unknown.
 	ColumnHTTPStatus = "http_status"
+	// ColumnMCPMetaTool marks a tools/call the gateway answered with its own
+	// tool, such as trustgate_search: meta_tool in the mcp JSON of
+	// trustgate_events.
+	ColumnMCPMetaTool = "mcp_meta_tool"
 )
 
 type Migration = migrations.Migration
@@ -79,15 +83,18 @@ func InsertColumns() []string {
 		ColumnPrincipalMethod,
 		ColumnKeyKind,
 		ColumnHTTPStatus,
+		ColumnMCPMetaTool,
 	}
 }
 
-// MetadataColumns are the request metadata columns of the table, named and
-// filled like the trustgate_events columns of the same name so a Data Plane
-// reader derives the same facts from either store. They stay out of
+// MetadataColumns are the request metadata columns of the table, filled like
+// the trustgate_events fields they mirror so a Data Plane reader derives the
+// same facts from either store: a column of the same name, or for
+// ColumnMCPMetaTool the meta_tool key of its mcp JSON. They stay out of
 // ReadColumns and RawColumns: the SaaS raw record does not carry them, and a
 // reader selects them only once the table has them. Rows written before
-// SchemaVersion 4 read empty strings and 0, which means unknown.
+// SchemaVersion 4 read empty strings and 0, which means unknown; a row written
+// before mcp_meta_tool existed reads false, which marks nothing.
 func MetadataColumns() []string {
 	return []string{
 		ColumnGatewayMCPHost,
@@ -97,5 +104,6 @@ func MetadataColumns() []string {
 		ColumnPrincipalMethod,
 		ColumnKeyKind,
 		ColumnHTTPStatus,
+		ColumnMCPMetaTool,
 	}
 }

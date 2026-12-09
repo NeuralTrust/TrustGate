@@ -146,6 +146,18 @@ func TestEvent_SensibleView_OnlyBodiesCorrelationKeysAndRequestMetadata(t *testi
 	assert.Nil(t, sensible.Response.Headers)
 }
 
+func TestEvent_SensibleView_KeepsOnlyTheMetaToolMarkOfTheMCPBlock(t *testing.T) {
+	evt := fullEvent()
+	evt.MCP.Tool = "trustgate_search"
+	evt.MCP.MetaTool = true
+
+	sensible := evt.SensibleView()
+
+	require.NotNil(t, sensible.MCP)
+	assert.Equal(t, events.MCP{MetaTool: true}, *sensible.MCP)
+	assert.Equal(t, "trustgate_search", evt.MCP.Tool)
+}
+
 func TestEvent_Views_DoNotMutateOriginal(t *testing.T) {
 	evt := fullEvent()
 	originalReqBody := evt.Request.Body

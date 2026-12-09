@@ -155,6 +155,7 @@ func toRecord(view events.Event) metrics.SensibleRecord {
 	rec.PrincipalMethod = view.PrincipalMethod
 	rec.KeyKind = view.AuthKind
 	rec.HTTPStatus = httpStatus(view.Response.StatusCode)
+	rec.MCPMetaTool = view.MCP != nil && view.MCP.MetaTool
 	return rec
 }
 
@@ -188,6 +189,7 @@ var insertFields = []struct {
 	{metrics.ColumnPrincipalMethod, func(r *metrics.SensibleRecord) any { return r.PrincipalMethod }},
 	{metrics.ColumnKeyKind, func(r *metrics.SensibleRecord) any { return r.KeyKind }},
 	{metrics.ColumnHTTPStatus, func(r *metrics.SensibleRecord) any { return r.HTTPStatus }},
+	{metrics.ColumnMCPMetaTool, func(r *metrics.SensibleRecord) any { return r.MCPMetaTool }},
 }
 
 func insertArgs(rec metrics.SensibleRecord) []any {
