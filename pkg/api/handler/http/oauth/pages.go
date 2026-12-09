@@ -141,6 +141,22 @@ func connectPageReferrerPolicy(c *fiber.Ctx) {
 	c.Set(fiber.HeaderReferrerPolicy, "same-origin")
 }
 
+// keepPopupOpener serves a response of the authorization flow without cutting
+// the popup it runs in off from the window that opened it. Microsoft 365
+// Copilot opens the sign-in in a popup and learns how it ended from its own
+// redirect page, which reports to window.opener. Any Cross-Origin-Opener-Policy
+// other than unsafe-none on a response of that navigation, redirects included,
+// moves the popup to a new browsing context group: the opener becomes null and
+// Microsoft shows "Connection Didn't Complete", although the code was redeemed.
+// The pages still refuse framing, and the consent form still requires
+// same-origin fetch metadata and its cookie, so the opener keeps only the
+// handle to the popup it opened.
+func keepPopupOpener(c *fiber.Ctx) {
+	c.Set(headerCrossOriginOpenerPolicy, "unsafe-none")
+}
+
+const headerCrossOriginOpenerPolicy = "Cross-Origin-Opener-Policy"
+
 type singleConnectView struct {
 	ServerName string
 	Provider   string
