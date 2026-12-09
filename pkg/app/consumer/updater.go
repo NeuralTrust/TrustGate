@@ -172,8 +172,9 @@ func (u *updater) Update(ctx context.Context, in UpdateInput) (*domain.Consumer,
 	if err := existing.Validate(); err != nil {
 		return nil, err
 	}
+	var registries []*registrydomain.Registry
 	if in.Registries != nil {
-		if err := ensureRegistriesInGateway(ctx, u.registryRepo, existing.GatewayID, existing.RegistryIDs); err != nil {
+		if registries, err = ensureRegistriesInGateway(ctx, u.registryRepo, existing.GatewayID, existing.RegistryIDs); err != nil {
 			return nil, err
 		}
 	}
@@ -182,6 +183,9 @@ func (u *updater) Update(ctx context.Context, in UpdateInput) (*domain.Consumer,
 	}
 	if in.LBConfig != nil {
 		if err := requireLowestLatency(ctx, u.latencyGate, existing.GatewayID, existing.LBConfig); err != nil {
+			return nil, err
+		}
+		if err := validateGroupRegions(ctx, u.registryRepo, existing.GatewayID, existing.LBConfig, registries); err != nil {
 			return nil, err
 		}
 	}

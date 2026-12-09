@@ -131,10 +131,14 @@ func (c *creator) Create(ctx context.Context, in CreateInput) (*domain.Consumer,
 	if err := validateSmartRoutingWrite(cons); err != nil {
 		return nil, err
 	}
-	if err := ensureRegistriesInGateway(ctx, c.registryRepo, in.GatewayID, in.RegistryIDs); err != nil {
+	registries, err := ensureRegistriesInGateway(ctx, c.registryRepo, in.GatewayID, in.RegistryIDs)
+	if err != nil {
 		return nil, err
 	}
 	if err := requireLowestLatency(ctx, c.latencyGate, cons.GatewayID, cons.LBConfig); err != nil {
+		return nil, err
+	}
+	if err := validateGroupRegions(ctx, c.registryRepo, cons.GatewayID, cons.LBConfig, registries); err != nil {
 		return nil, err
 	}
 	audit := func() {}
@@ -183,16 +187,16 @@ func ensureRegistriesInGateway(
 	registryRepo registrydomain.Repository,
 	gatewayID ids.GatewayID,
 	registryIDs []ids.RegistryID,
-) error {
+) ([]*registrydomain.Registry, error) {
 	if len(registryIDs) == 0 {
-		return nil
+		return nil, nil
 	}
 	found, err := registryRepo.FindByIDs(ctx, gatewayID, registryIDs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(found) != len(registryIDs) {
-		return fmt.Errorf("%w: one or more registries do not belong to the gateway", registrydomain.ErrInvalidRegistryID)
+		return nil, fmt.Errorf("%w: one or more registries do not belong to the gateway", registrydomain.ErrInvalidRegistryID)
 	}
-	return nil
+	return found, nil
 }

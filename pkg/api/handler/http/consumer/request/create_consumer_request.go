@@ -203,6 +203,16 @@ type LBPoolMemberRequest struct {
 	// Weight is the relative weighted-round-robin share of this route on a 1..100
 	// scale, defaulting to the consumer's registry weight.
 	Weight *int `json:"weight,omitempty" example:"1" minimum:"1" maximum:"100"`
+	// Group declares this member equivalent to the other members with the same
+	// label: the same underlying model, for example on another registry or
+	// region. Only valid with the lowest-latency algorithm, and it requires model.
+	// A label is up to 64 letters, digits, '.', '-' or '_', starts with a letter
+	// or digit, and is case-sensitive. A model belongs to at most one group, and
+	// every member pinned to a grouped model must carry that group. When a
+	// grouped member's model is a Bedrock ARN and its registry is a Bedrock
+	// registry with an AWS region, the ARN must be in that region; this is
+	// checked when the pool is written.
+	Group string `json:"group,omitempty" example:"claude-sonnet" maxLength:"64"`
 }
 
 func (r *FallbackRequest) ToFallback() (*domain.Fallback, error) {
@@ -436,6 +446,7 @@ func (r *LBConfigRequest) ToDomain() (*domain.LBConfig, error) {
 			Models:     member.Models,
 			Model:      member.Model,
 			Weight:     member.Weight,
+			Group:      member.Group,
 		})
 	}
 	smartRouting, err := r.SmartRouting.ToDomain()
