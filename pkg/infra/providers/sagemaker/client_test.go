@@ -227,8 +227,8 @@ func isolateAWSEnv(t *testing.T) {
 	}
 }
 
-func TestClientKey_ChangesWithEveryCredentialField(t *testing.T) {
-	base := providers.AwsBedrock{Region: "eu-west-1", AccessKey: "a", SecretKey: "s", SessionToken: "t", RoleARN: "r"}
+func TestClientKey_IdentifiesTheCredentialsWithoutTheirSecrets(t *testing.T) {
+	base := providers.AwsBedrock{Region: "eu-west-1", AccessKey: "AKIAEXAMPLE", SecretKey: "secret-key-value", SessionToken: "session-token-value", RoleARN: "r"}
 	key := func(mutate func(*providers.AwsBedrock)) string {
 		a := base
 		mutate(&a)
@@ -237,17 +237,18 @@ func TestClientKey_ChangesWithEveryCredentialField(t *testing.T) {
 	same := key(func(*providers.AwsBedrock) {})
 	assert.Equal(t, same, key(func(*providers.AwsBedrock) {}))
 	for name, mutate := range map[string]func(*providers.AwsBedrock){
-		"region":        func(a *providers.AwsBedrock) { a.Region = "eu-central-1" },
-		"access key":    func(a *providers.AwsBedrock) { a.AccessKey = "a2" },
-		"secret key":    func(a *providers.AwsBedrock) { a.SecretKey = "s2" },
-		"session token": func(a *providers.AwsBedrock) { a.SessionToken = "t2" },
-		"role":          func(a *providers.AwsBedrock) { a.RoleARN = "r2" },
-		"use role":      func(a *providers.AwsBedrock) { a.UseRole = true },
+		"region":     func(a *providers.AwsBedrock) { a.Region = "eu-central-1" },
+		"access key": func(a *providers.AwsBedrock) { a.AccessKey = "AKIAOTHER" },
+		"role":       func(a *providers.AwsBedrock) { a.RoleARN = "r2" },
+		"use role":   func(a *providers.AwsBedrock) { a.UseRole = true },
 	} {
 		assert.NotEqual(t, same, key(mutate), name)
 	}
-	assert.NotContains(t, same, "s", "the key is a digest, not the secret")
-	assert.Len(t, same, 64)
+	// The secrets are checked against the pooled client instead, so they are
+	// neither in the key nor digested into it.
+	assert.Equal(t, same, key(func(a *providers.AwsBedrock) { a.SecretKey = "s2"; a.SessionToken = "t2" }))
+	assert.NotContains(t, same, base.SecretKey)
+	assert.NotContains(t, same, base.SessionToken)
 }
 
 func TestGetOrCreateClient_PoolsByCredentials(t *testing.T) {
@@ -266,6 +267,29 @@ func TestGetOrCreateClient_PoolsByCredentials(t *testing.T) {
 	other, err := c.getOrCreateClient(context.Background(), rotated)
 	require.NoError(t, err)
 	assert.NotSame(t, first, other)
+}
+
+func TestGetOrCreateClient_RotatedSecretReplacesThePooledClient(t *testing.T) {
+	isolateAWSEnv(t)
+	c := NewSageMakerClient().(*client)
+	creds := testConfig(nil).Credentials
+
+	first, err := c.getOrCreateClient(context.Background(), creds)
+	require.NoError(t, err)
+
+	rotated := testConfig(nil).Credentials
+	rotated.AwsBedrock.SecretKey = "rotated-secret"
+	second, err := c.getOrCreateClient(context.Background(), rotated)
+	require.NoError(t, err)
+	assert.NotSame(t, first, second, "a client signs with the secret it was built from")
+
+	again, err := c.getOrCreateClient(context.Background(), rotated)
+	require.NoError(t, err)
+	assert.Same(t, second, again)
+
+	entries := 0
+	c.clientPool.Range(func(any, any) bool { entries++; return true })
+	assert.Equal(t, 1, entries, "the rotated client replaces the old one instead of growing the pool")
 }
 
 func TestGetOrCreateClient_ReferencedCredentialsReplaceTheRegistrysOlderClient(t *testing.T) {
