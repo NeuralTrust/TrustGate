@@ -167,7 +167,7 @@ func TestLBConfig_ValidateGroupsSkipsDisabledPool(t *testing.T) {
 	require.NoError(t, config.Validate(f.policies))
 }
 
-func TestLBConfig_GroupedBedrockARNRegistries(t *testing.T) {
+func TestLBConfig_GroupedRegistries(t *testing.T) {
 	t.Parallel()
 	f := newGroupFixture()
 	openAI := ids.New[ids.RegistryKind]()
@@ -177,10 +177,49 @@ func TestLBConfig_GroupedBedrockARNRegistries(t *testing.T) {
 		LBPoolMember{RegistryID: f.central, Model: groupProfileCentral},
 		LBPoolMember{RegistryID: openAI, Model: "gpt-4o", Group: "gpt"},
 	)
-	assert.Equal(t, []ids.RegistryID{f.west}, config.GroupedBedrockARNRegistries())
+	assert.Equal(t, []ids.RegistryID{f.west, openAI}, config.GroupedRegistries())
 
 	config.Enabled = false
-	assert.Empty(t, config.GroupedBedrockARNRegistries())
+	assert.Empty(t, config.GroupedRegistries())
+}
+
+func TestLBConfig_GroupOf(t *testing.T) {
+	t.Parallel()
+	f := newGroupFixture()
+	config := f.pool(algorithm.LowestLatency,
+		LBPoolMember{RegistryID: f.west, Model: " " + groupProfileWest + " ", Group: "sonnet"},
+		LBPoolMember{RegistryID: f.central, Model: groupProfileCentral, Group: "sonnet"},
+		LBPoolMember{RegistryID: f.central, Model: groupProfileOther},
+	)
+	assert.Equal(t, "sonnet", config.GroupOf(groupProfileWest), "the pinned model is trimmed")
+	assert.Equal(t, "sonnet", config.GroupOf(groupProfileCentral))
+	assert.Empty(t, config.GroupOf(groupProfileOther), "an ungrouped member")
+	assert.Empty(t, config.GroupOf(""))
+	assert.Empty(t, (*LBConfig)(nil).GroupOf(groupProfileWest))
+}
+
+func TestLBConfig_ValidateGroupBedrockModels(t *testing.T) {
+	t.Parallel()
+	f := newGroupFixture()
+	openAI := ids.New[ids.RegistryKind]()
+	isBedrock := func(id ids.RegistryID) bool { return id != openAI }
+
+	valid := f.pool(algorithm.LowestLatency,
+		LBPoolMember{RegistryID: f.west, Model: groupProfileWest, Group: "sonnet"},
+		LBPoolMember{RegistryID: f.central, Model: "anthropic.claude-sonnet-4-5-v1:0", Group: "sonnet"},
+		LBPoolMember{RegistryID: openAI, Model: "deployment with spaces", Group: "gpt"},
+		LBPoolMember{RegistryID: f.west, Model: "not grouped/with slash"},
+	)
+	require.NoError(t, valid.ValidateGroupBedrockModels(isBedrock),
+		"only grouped members of Bedrock registries are held to Bedrock model IDs")
+
+	invalid := f.pool(algorithm.LowestLatency,
+		LBPoolMember{RegistryID: f.west, Model: groupProfileWest, Group: "sonnet"},
+		LBPoolMember{RegistryID: f.central, Model: "claude sonnet", Group: "sonnet"},
+	)
+	err := invalid.ValidateGroupBedrockModels(isBedrock)
+	require.ErrorIs(t, err, ErrInvalidLBConfig)
+	assert.Contains(t, err.Error(), "members[1].model")
 }
 
 func TestLBConfig_ValidateGroupRegions(t *testing.T) {

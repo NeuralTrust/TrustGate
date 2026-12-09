@@ -196,6 +196,7 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 		return nil, fmt.Errorf("semantic_cache: %w", err)
 	}
 
+	pinCacheRoute(in.Request, in.Stage)
 	if p.bypassed(in.Request, cfg) {
 		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Bypassed: true, Mode: cfg.mode(), Scope: cfg.scope()})
 		return p.degraded(in), nil
@@ -251,8 +252,8 @@ func (p *Plugin) requestWantsStream(req *infracontext.RequestContext) bool {
 	if adapter.URLRequestsStream(req.Path, req.Query) {
 		return true
 	}
-	if req.Provider != "" && p.registry != nil {
-		if canonical, err := p.registry.DecodeRequestFor(req.Body, adapter.Format(req.Provider)); err == nil && canonical != nil {
+	if format := requestFormat(req); format != "" && p.registry != nil {
+		if canonical, err := p.registry.DecodeRequestFor(req.Body, adapter.Format(format)); err == nil && canonical != nil {
 			return canonical.Stream
 		}
 	}
@@ -263,10 +264,11 @@ func (p *Plugin) requestWantsStream(req *infracontext.RequestContext) bool {
 }
 
 func (p *Plugin) requestHasTools(req *infracontext.RequestContext) bool {
-	if req == nil || req.Provider == "" || p.registry == nil {
+	format := requestFormat(req)
+	if format == "" || p.registry == nil {
 		return false
 	}
-	canonical, err := p.registry.DecodeRequestFor(req.Body, adapter.Format(req.Provider))
+	canonical, err := p.registry.DecodeRequestFor(req.Body, adapter.Format(format))
 	if err != nil || canonical == nil {
 		return false
 	}
@@ -562,8 +564,8 @@ func (p *Plugin) extractUserInput(req *infracontext.RequestContext) (string, str
 	if req == nil {
 		return "", ""
 	}
-	if req.Provider != "" && p.registry != nil {
-		canonical, err := p.registry.DecodeRequestFor(req.Body, adapter.Format(req.Provider))
+	if format := requestFormat(req); format != "" && p.registry != nil {
+		canonical, err := p.registry.DecodeRequestFor(req.Body, adapter.Format(format))
 		if err == nil && canonical != nil {
 			for i := len(canonical.Messages) - 1; i >= 0; i-- {
 				m := canonical.Messages[i]
@@ -611,10 +613,64 @@ func normalize(s string) string {
 	return strings.ToLower(strings.Join(strings.Fields(s), " "))
 }
 
+// cacheRoute is the registry namespace a request's entries are keyed under
+// and the provider format its body is decoded with.
+type cacheRoute struct {
+	namespace string
+	provider  string
+	fallback  bool
+}
+
+// metadataCacheRoute holds the cacheRoute pinned at pre_request.
+const metadataCacheRoute = "semantic_cache.route"
+
+// pinCacheRoute records, at pre_request, the registry and provider the lookup
+// used, so post_response stores the answer where the next lookup looks even
+// when group routing or the registry chain's failover sent the call to another
+// registry serving the same model.
+func pinCacheRoute(req *infracontext.RequestContext, stage policy.Stage) {
+	if req == nil || stage != policy.StagePreRequest {
+		return
+	}
+	if req.Metadata == nil {
+		req.Metadata = map[string]any{}
+	}
+	req.Metadata[metadataCacheRoute] = cacheRoute{namespace: currentNamespace(req), provider: req.Provider, fallback: req.FallbackLeg}
+}
+
+// pinnedCacheRoute is the route pinned at pre_request, unless the lookup or the
+// answer was on the consumer's fallback: another registry, possibly another
+// model, so the two must not share entries.
+func pinnedCacheRoute(req *infracontext.RequestContext) (cacheRoute, bool) {
+	route, ok := req.Metadata[metadataCacheRoute].(cacheRoute)
+	if !ok || route.fallback || req.FallbackLeg {
+		return cacheRoute{}, false
+	}
+	return route, true
+}
+
+// requestFormat is the provider format the request body is decoded with.
+func requestFormat(req *infracontext.RequestContext) string {
+	if req == nil {
+		return ""
+	}
+	if route, ok := pinnedCacheRoute(req); ok {
+		return route.provider
+	}
+	return req.Provider
+}
+
 func registryNamespace(req *infracontext.RequestContext) string {
 	if req == nil {
 		return ""
 	}
+	if route, ok := pinnedCacheRoute(req); ok {
+		return route.namespace
+	}
+	return currentNamespace(req)
+}
+
+func currentNamespace(req *infracontext.RequestContext) string {
 	if req.RegistryID != "" {
 		return req.RegistryID
 	}

@@ -292,12 +292,21 @@ func (f *forwarder) Forward(ctx context.Context, in ForwardInput) (*ForwardResul
 	if err != nil {
 		return nil, err
 	}
-	if f.onlyBlockedManagedLeft(ctx, in.Consumer, route) {
+	// Routing resolved by the caller (a Store link) already chose its
+	// candidates, so it is never widened to an equivalence group.
+	var pool *groupPool
+	if in.Resolved == nil {
+		pool = f.groupPoolFor(ctx, in.Consumer, in.Request, intent, requestGroup(in.Consumer, in.Request, intent))
+	}
+	clientBody := in.Request.Body
+	if !pool.usable() && f.onlyBlockedManagedLeft(ctx, in.Consumer, route) {
 		return nil, ErrManagedLimitReached
 	}
 
 	stampTarget(in.Request, route.route.Registry)
 	_, in.Request.DefaultModel = routePolicy(candidates, in.Consumer, route.route)
+	in.Request.FallbackLeg = route.fromFallback
+	f.prefetchGroupModels(ctx, in.Request, pool, route.route.RegistryID())
 	f.resolveOpaqueNativeModel(ctx, route.route.Registry, in.Request)
 	resp := &infracontext.ResponseContext{
 		GatewayID:  in.Request.GatewayID,
@@ -313,6 +322,12 @@ func (f *forwarder) Forward(ctx context.Context, in ForwardInput) (*ForwardResul
 		return nil, err
 	} else if short != nil {
 		return nativeShortCircuit(in.Request, short, policydomain.StagePreRequest), nil
+	}
+	if pool.usable() && clientModelKept(in.Request, clientBody, intent.Model) {
+		if grouped, ok := f.routeGroup(ctx, in.Consumer, in.Request, intent, candidates, pool); ok {
+			route = grouped
+			f.stampGroupRoute(ctx, in, candidates, route)
+		}
 	}
 	if base := in.Request.NativeMask.Base(); base != nil {
 		nativeBody = base
@@ -433,7 +448,7 @@ func (f *forwarder) invokeWithFailover(
 			if route.pinned {
 				break
 			}
-			next, viaFallback := f.nextCandidate(ctx, lb, rc, dto.request, route.chain, excluded, true)
+			next, viaFallback := f.nextCandidate(ctx, rc, dto.request, route, excluded, true)
 			if next == nil {
 				break
 			}
@@ -451,6 +466,10 @@ func (f *forwarder) invokeWithFailover(
 			if r == 0 {
 				f.retarget(dto, bk)
 				f.stampRoutingPolicy(dto, rc, current)
+				if model := upstreamModel(route, current); model != dto.request.UpstreamModel {
+					dto.request.UpstreamModel = model
+					dto.request.ResolvedModel = ""
+				}
 				dto.tierRouted = takeTierRouted(dto.request)
 			}
 			budget.recordAttempt()
@@ -515,6 +534,12 @@ func (f *forwarder) invokeWithFailover(
 				lastKind = failurePluginRejection
 				f.logRetry(bk, pe, budget)
 			case OutcomeTerminal:
+				if resp == nil && memberModelRefused(route, current, err) {
+					if lastKind == failureNone && last.resp == nil {
+						last = failoverState{err: err}
+					}
+					break
+				}
 				if resp == nil {
 					return nil, err
 				}
@@ -526,9 +551,15 @@ func (f *forwarder) invokeWithFailover(
 					}
 					break
 				}
-				if sequential && (responseCarriesModelNotFound(resp) || nativeAccessDenied(dto.request, resp)) {
-					last = failoverState{resp: resp}
-					lastKind = failureNone
+				groupMember := route.group != "" && current.Group == route.group
+				if (sequential || groupMember) && (responseCarriesModelNotFound(resp) || nativeAccessDenied(dto.request, resp)) {
+					// A group member's miss does not hide an earlier member's
+					// failure: that one decides the consumer fallback and is
+					// the answer relayed if nothing serves.
+					if sequential || lastKind == failureNone {
+						last = failoverState{resp: resp}
+						lastKind = failureNone
+					}
 					misses = append(misses, newModelMiss(bk, resp))
 					break
 				}
@@ -552,8 +583,7 @@ func (f *forwarder) invokeWithFailover(
 		if route.pinned {
 			break
 		}
-		next, viaFallback := f.nextCandidate(
-			ctx, lb, rc, dto.request, route.chain, excluded, triggers.allowsFallback(lastKind))
+		next, viaFallback := f.nextCandidate(ctx, rc, dto.request, route, excluded, triggers.allowsFallback(lastKind))
 		if next == nil {
 			break
 		}
@@ -615,6 +645,9 @@ func reachableRegistries(rc *appconsumer.RoutableConsumer, route routedBackend) 
 		return nil, false
 	}
 	for _, r := range route.lb.Routes() {
+		if _, outside := route.outsideGroup[r.Key()]; outside {
+			continue
+		}
 		out = append(out, r.Registry)
 	}
 	if rc == nil || rc.Consumer == nil {
@@ -684,19 +717,20 @@ func (f *forwarder) attemptsPerBackend() int {
 
 func (f *forwarder) nextCandidate(
 	ctx context.Context,
-	lb *loadbalancer.LoadBalancer,
 	rc *appconsumer.RoutableConsumer,
 	req *infracontext.RequestContext,
-	chain []routingdomain.Route,
+	route routedBackend,
 	excluded map[routingdomain.RouteKey]struct{},
 	allowChain bool,
 ) (*routingdomain.Route, bool) {
-	if len(chain) > 0 {
-		return nextChainRoute(chain, excluded), false
+	if len(route.chain) > 0 {
+		return nextChainRoute(route.chain, excluded), false
 	}
+	lb := route.lb
+	poolExcluded := withOutsideGroup(excluded, route.outsideGroup)
 	if lb != nil {
-		if next, err := timedNextRoute(ctx, lb, req, excluded); err == nil && next != nil {
-			if _, seen := excluded[next.Key()]; !seen {
+		if next, err := timedNextRoute(ctx, lb, req, poolExcluded); err == nil && next != nil {
+			if _, seen := poolExcluded[next.Key()]; !seen {
 				return next, false
 			}
 		}
@@ -711,7 +745,7 @@ func (f *forwarder) nextCandidate(
 		}
 	}
 	if lb != nil {
-		if last := lb.LastResort(ctx, excluded); last != nil {
+		if last := lb.LastResort(ctx, poolExcluded); last != nil {
 			return last, false
 		}
 	}

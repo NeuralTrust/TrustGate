@@ -16,6 +16,7 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/bedrocknative"
@@ -106,6 +107,14 @@ func (f *forwarder) resolveOpaqueNativeModel(
 		return
 	}
 	arn := req.BedrockNative.ModelID
+	if req.UpstreamModel != "" {
+		// A group member's model comes from configuration, not from the path
+		// the parser already checked.
+		if bedrocknative.ValidateModelID(req.UpstreamModel) != nil {
+			return
+		}
+		arn = req.UpstreamModel
+	}
 	if _, opaque := bedrocknative.ParseOpaqueBedrockARN(arn); !opaque {
 		return
 	}
@@ -188,7 +197,7 @@ func (f *forwarder) refreshNativeModel(ctx context.Context, dto *forwardRequestD
 	if !req.IsBedrockNative() || req.ResolvedModel != "" || dto.backend == nil {
 		return
 	}
-	if id := resolveNativeModelID(ctx, f.models, dto.backend, req.BedrockNative.ModelID); id != "" {
+	if id := resolveNativeModelID(ctx, f.models, dto.backend, cmp.Or(req.UpstreamModel, req.BedrockNative.ModelID)); id != "" {
 		req.ResolvedModel = id
 		if rt := trace.FromContext(ctx); rt != nil {
 			rt.ObserveLLMResult(id, "")

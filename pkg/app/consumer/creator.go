@@ -138,7 +138,7 @@ func (c *creator) Create(ctx context.Context, in CreateInput) (*domain.Consumer,
 	if err := requireLowestLatency(ctx, c.latencyGate, cons.GatewayID, cons.LBConfig); err != nil {
 		return nil, err
 	}
-	if err := validateGroupRegions(ctx, c.registryRepo, cons.GatewayID, cons.LBConfig, registries); err != nil {
+	if err := validateGroupMembers(ctx, c.registryRepo, cons.GatewayID, cons.LBConfig, registries); err != nil {
 		return nil, err
 	}
 	audit := func() {}

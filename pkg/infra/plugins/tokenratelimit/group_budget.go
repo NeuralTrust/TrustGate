@@ -355,7 +355,7 @@ func (g *GroupBudget) rates(ctx context.Context, req *infracontext.RequestContex
 		provider, requested = req.Provider, req.RequestedModel
 		overlay = llmcost.RatesFromDomain(req.RegistryPricing)
 	}
-	return llmcost.Resolve(ctx, g.base.pricing, nil, overlay, provider, append(models, requested, resolvedModel(req))...)
+	return resolveRates(ctx, g.base.pricing, nil, overlay, provider, req, append(models, requested, resolvedModel(req))...)
 }
 
 // counterFailed follows token_rate_limiter's key-partitioned rule: a blocking

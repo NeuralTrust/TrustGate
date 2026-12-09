@@ -185,7 +185,7 @@ func (u *updater) Update(ctx context.Context, in UpdateInput) (*domain.Consumer,
 		if err := requireLowestLatency(ctx, u.latencyGate, existing.GatewayID, existing.LBConfig); err != nil {
 			return nil, err
 		}
-		if err := validateGroupRegions(ctx, u.registryRepo, existing.GatewayID, existing.LBConfig, registries); err != nil {
+		if err := validateGroupMembers(ctx, u.registryRepo, existing.GatewayID, existing.LBConfig, registries); err != nil {
 			return nil, err
 		}
 	}

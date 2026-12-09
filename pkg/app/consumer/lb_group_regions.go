@@ -24,14 +24,14 @@ import (
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 )
 
-func validateGroupRegions(
+func validateGroupMembers(
 	ctx context.Context,
 	registryRepo registrydomain.Repository,
 	gatewayID ids.GatewayID,
 	pool *domain.LBConfig,
 	loaded []*registrydomain.Registry,
 ) error {
-	registryIDs := pool.GroupedBedrockARNRegistries()
+	registryIDs := pool.GroupedRegistries()
 	if len(registryIDs) == 0 {
 		return nil
 	}
@@ -44,10 +44,21 @@ func validateGroupRegions(
 		registries = found
 	}
 	regions := make(map[ids.RegistryID]string, len(registries))
+	bedrock := make(map[ids.RegistryID]struct{}, len(registries))
 	for _, reg := range registries {
+		if reg == nil || reg.Provider() != provider.Bedrock {
+			continue
+		}
+		bedrock[reg.ID] = struct{}{}
 		if region, ok := bedrockRegion(reg); ok {
 			regions[reg.ID] = region
 		}
+	}
+	if err := pool.ValidateGroupBedrockModels(func(id ids.RegistryID) bool {
+		_, ok := bedrock[id]
+		return ok
+	}); err != nil {
+		return err
 	}
 	return pool.ValidateGroupRegions(func(id ids.RegistryID) (string, bool) {
 		region, ok := regions[id]
