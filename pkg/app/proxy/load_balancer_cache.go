@@ -25,6 +25,7 @@ import (
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/algorithm"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/latency"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/cache"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer"
 	"golang.org/x/sync/singleflight"
@@ -84,6 +85,7 @@ func (c *loadBalancerCache) pool(rc *appconsumer.RoutableConsumer, key string) l
 		Algorithm:          lbAlgorithm,
 		EmbeddingConfig:    embeddingConfig,
 		SmartRoutingConfig: smartRouting,
+		LatencyConfig:      lbLatencyConfig(rc),
 	}
 }
 
@@ -164,6 +166,17 @@ func lbSettings(rc *appconsumer.RoutableConsumer) (string, *domain.EmbeddingConf
 		smartRouting = lbCfg.SmartRouting
 	}
 	return lbAlgorithm, embeddingConfig, smartRouting
+}
+
+// lbLatencyConfig returns the stored lowest-latency settings, or nil for the
+// defaults when the pool runs another algorithm or stores none.
+func lbLatencyConfig(rc *appconsumer.RoutableConsumer) *latency.Config {
+	lbCfg := rc.Consumer.LBConfig
+	if !lbCfg.UsesLowestLatency() || lbCfg.Latency == nil {
+		return nil
+	}
+	cfg := lbCfg.Latency.Config()
+	return &cfg
 }
 
 func loadBalancerCacheKey(gatewayID ids.GatewayID, consumerID ids.ConsumerID) string {

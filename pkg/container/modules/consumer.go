@@ -34,6 +34,7 @@ import (
 	vaultdomain "github.com/NeuralTrust/TrustGate/pkg/domain/vault"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/cache"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/database"
+	configsyncconnrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/configsyncconn"
 	consumerrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/consumer"
 	outboxrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/outbox"
 	"go.uber.org/dig"
@@ -75,13 +76,20 @@ func provideConsumerServices(c *container.Container) error {
 	if err := provideConsumerRepositoryViews(c); err != nil {
 		return err
 	}
-	if err := c.Provide(func(repo domain.Repository, registryRepo registrydomain.Repository, gateways gatewaydomain.Repository, manager *cache.TTLMapManager, publisher cache.EventPublisher, logger *slog.Logger, sig snapshotSignalParams, refs secretRefsParams) appconsumer.Creator {
-		return appconsumer.NewCreator(repo, registryRepo, gateways, manager, publisher, logger, sig.Signaler, refs.consumerOptions()...)
+	if err := c.Provide(func(gateways gatewaydomain.Repository, conns *configsyncconnrepo.Repository) appconsumer.LatencyDataPlaneGate {
+		return appconsumer.NewLatencyDataPlaneGate(gateways, conns, nil)
 	}); err != nil {
 		return err
 	}
-	if err := c.Provide(func(repo domain.Repository, registryRepo registrydomain.Repository, authRepo authdomain.Repository, manager *cache.TTLMapManager, publisher cache.EventPublisher, logger *slog.Logger, sig snapshotSignalParams, refs secretRefsParams) appconsumer.Updater {
-		return appconsumer.NewUpdater(repo, registryRepo, authRepo, manager, publisher, logger, sig.Signaler, refs.consumerOptions()...)
+	if err := c.Provide(func(repo domain.Repository, registryRepo registrydomain.Repository, gateways gatewaydomain.Repository, manager *cache.TTLMapManager, publisher cache.EventPublisher, logger *slog.Logger, sig snapshotSignalParams, refs secretRefsParams, gate appconsumer.LatencyDataPlaneGate) appconsumer.Creator {
+		opts := append(refs.consumerOptions(), appconsumer.WithLatencyDataPlaneGate(gate))
+		return appconsumer.NewCreator(repo, registryRepo, gateways, manager, publisher, logger, sig.Signaler, opts...)
+	}); err != nil {
+		return err
+	}
+	if err := c.Provide(func(repo domain.Repository, registryRepo registrydomain.Repository, authRepo authdomain.Repository, manager *cache.TTLMapManager, publisher cache.EventPublisher, logger *slog.Logger, sig snapshotSignalParams, refs secretRefsParams, gate appconsumer.LatencyDataPlaneGate) appconsumer.Updater {
+		opts := append(refs.consumerOptions(), appconsumer.WithLatencyDataPlaneGate(gate))
+		return appconsumer.NewUpdater(repo, registryRepo, authRepo, manager, publisher, logger, sig.Signaler, opts...)
 	}); err != nil {
 		return err
 	}

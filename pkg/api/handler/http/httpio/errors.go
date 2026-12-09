@@ -27,6 +27,7 @@ import (
 	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
 	commonerrors "github.com/NeuralTrust/TrustGate/pkg/common/errors"
 	authdomain "github.com/NeuralTrust/TrustGate/pkg/domain/auth"
+	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	installationdomain "github.com/NeuralTrust/TrustGate/pkg/domain/installation"
 	policydomain "github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/secretref"
@@ -128,7 +129,7 @@ func MapDomainError(err error) (int, ErrorBody) {
 		return fiber.StatusUnprocessableEntity, ErrorBody{Error: "secret_path_not_allowed", Message: publicMessage(err, "")}
 	case errors.Is(err, secretref.ErrDestinationNotAllowed):
 		return fiber.StatusUnprocessableEntity, ErrorBody{Error: "secret_destination_not_allowed", Message: publicMessage(err, "")}
-	case errors.Is(err, secretref.ErrDataPlaneTooOld):
+	case errors.Is(err, secretref.ErrDataPlaneTooOld), errors.Is(err, consumerdomain.ErrDataPlaneTooOld):
 		return fiber.StatusUnprocessableEntity, ErrorBody{Error: "data_plane_too_old", Message: publicMessage(err, "")}
 	case errors.Is(err, secretref.ErrTestRunsOnDataPlane), errors.Is(err, policydomain.ErrTestRunsOnDataPlane):
 		return fiber.StatusConflict, ErrorBody{Error: "test_runs_on_data_plane", Message: publicMessage(err, "")}

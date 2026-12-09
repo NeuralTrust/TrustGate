@@ -81,6 +81,18 @@ type LBConfigResponse struct {
 	Members         []LBPoolMemberResponse      `json:"members,omitempty"`
 	EmbeddingConfig *EmbeddingConfigResponse    `json:"embedding_config,omitempty"`
 	SmartRouting    *SmartRoutingConfigResponse `json:"smart_routing,omitempty"`
+	Latency         *LBLatencyResponse          `json:"latency,omitempty"`
+}
+
+// LBLatencyResponse is the lowest-latency settings block of lb_config, with
+// defaults applied.
+type LBLatencyResponse struct {
+	Metric            string  `json:"metric" enums:"e2e,ttfb,tpot" example:"e2e"`
+	WindowSeconds     int     `json:"window_seconds" example:"300"`
+	TolerancePct      float64 `json:"tolerance_pct" example:"20"`
+	ExplorationPct    float64 `json:"exploration_pct" example:"2"`
+	PreferCheaper     bool    `json:"prefer_cheaper" example:"false"`
+	ExposeRouteHeader bool    `json:"expose_route_header" example:"true"`
 }
 
 type SmartRoutingConfigResponse struct {
@@ -209,6 +221,21 @@ func fromLBConfig(config *domain.LBConfig) *LBConfigResponse {
 		Members:         members,
 		EmbeddingConfig: embedding,
 		SmartRouting:    fromSmartRouting(config.SmartRouting),
+		Latency:         fromLatency(config.Latency),
+	}
+}
+
+func fromLatency(config *domain.LBLatency) *LBLatencyResponse {
+	if config == nil {
+		return nil
+	}
+	return &LBLatencyResponse{
+		Metric:            string(config.Metric),
+		WindowSeconds:     config.WindowSeconds,
+		TolerancePct:      config.TolerancePct,
+		ExplorationPct:    config.ExplorationPct,
+		PreferCheaper:     config.PreferCheaper,
+		ExposeRouteHeader: config.ExposeRouteHeader,
 	}
 }
 

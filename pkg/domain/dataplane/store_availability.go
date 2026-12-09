@@ -27,6 +27,10 @@ import (
 // gateway whose data plane is its own (hybrid).
 const MinStoreVersion = "v0.83.0"
 
+// MinLowestLatencyVersion is the first data-plane build that runs the
+// lowest-latency load-balancing algorithm.
+const MinLowestLatencyVersion = "v1.5.0"
+
 // InstanceFreshness is how long an instance counts as live after its stream
 // last refreshed last_seen. It matches the console's Unreachable threshold.
 const InstanceFreshness = 5 * time.Minute
@@ -80,12 +84,19 @@ func HostedStoreAvailability() StoreAvailability {
 }
 
 // ResolveStoreAvailability classifies the instances of a gateway served by its
-// own data plane. Only connected instances seen within InstanceFreshness count:
-// a data plane that predates heartbeats still refreshes last_seen, so it counts
-// and reads as version_unknown rather than as absent. Every live instance must
-// be recent enough, since the load balancer may send a user to any of them.
+// own data plane against MinStoreVersion. See ResolveVersionAvailability.
 func ResolveStoreAvailability(instances []Instance, now time.Time) StoreAvailability {
-	out := StoreAvailability{MinVersion: MinStoreVersion}
+	return ResolveVersionAvailability(instances, now, MinStoreVersion)
+}
+
+// ResolveVersionAvailability classifies the instances of a gateway served by
+// its own data plane against minVersion. Only connected instances seen within
+// InstanceFreshness count: a data plane that predates heartbeats still
+// refreshes last_seen, so it counts and reads as version_unknown rather than
+// as absent. Every live instance must be recent enough, since the load
+// balancer may send a user to any of them.
+func ResolveVersionAvailability(instances []Instance, now time.Time, minVersion string) StoreAvailability {
+	out := StoreAvailability{MinVersion: minVersion}
 	live, unknown := 0, false
 	for _, in := range instances {
 		if in.State != connectedInstanceState || now.Sub(in.LastSeen) > InstanceFreshness {
@@ -97,7 +108,7 @@ func ResolveStoreAvailability(instances []Instance, now time.Time) StoreAvailabi
 			unknown = true
 			continue
 		}
-		if semver.Compare(version, MinStoreVersion) < 0 && (out.LowestVersion == "" || semver.Compare(version, out.LowestVersion) < 0) {
+		if semver.Compare(version, minVersion) < 0 && (out.LowestVersion == "" || semver.Compare(version, out.LowestVersion) < 0) {
 			out.LowestVersion = version
 		}
 	}

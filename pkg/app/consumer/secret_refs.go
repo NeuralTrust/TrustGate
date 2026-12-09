@@ -22,13 +22,20 @@ import (
 type SaveOption func(*saveOptions)
 
 type saveOptions struct {
-	secretRefs appsecretref.EntityValidator
+	secretRefs  appsecretref.EntityValidator
+	latencyGate LatencyDataPlaneGate
 }
 
 // WithSecretRefValidator checks the secret references a consumer write
 // adds, changes or retargets before it is saved.
 func WithSecretRefValidator(v appsecretref.EntityValidator) SaveOption {
 	return func(o *saveOptions) { o.secretRefs = v }
+}
+
+// WithLatencyDataPlaneGate refuses a lowest-latency pool on a gateway whose
+// data plane would not run it.
+func WithLatencyDataPlaneGate(g LatencyDataPlaneGate) SaveOption {
+	return func(o *saveOptions) { o.latencyGate = g }
 }
 
 func applySaveOptions(opts []SaveOption) saveOptions {
