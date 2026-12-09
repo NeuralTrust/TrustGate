@@ -93,8 +93,9 @@ func InsertColumns() []string {
 // ColumnMCPMetaTool the meta_tool key of its mcp JSON. They stay out of
 // ReadColumns and RawColumns: the SaaS raw record does not carry them, and a
 // reader selects them only once the table has them. Rows written before
-// SchemaVersion 4 read empty strings and 0, which means unknown; a row written
-// before mcp_meta_tool existed reads false, which marks nothing.
+// SchemaVersion 4 read empty strings and 0, which means unknown. Rows written
+// before SchemaVersion 5 read false for mcp_meta_tool, which marks nothing: the
+// mark only ever turns a tool on, so a reader never takes false as proof.
 func MetadataColumns() []string {
 	return []string{
 		ColumnGatewayMCPHost,
