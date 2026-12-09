@@ -757,6 +757,20 @@ definitions:
     type: object
   github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBPoolMemberRequest:
     properties:
+      group:
+        description: |-
+          Group declares this member equivalent to the other members with the same
+          label: the same underlying model, for example on another registry or
+          region. Only valid with the lowest-latency algorithm, and it requires model.
+          A label is up to 64 letters, digits, '.', '-' or '_', starts with a letter
+          or digit, and is case-sensitive. A model belongs to at most one group, and
+          every member pinned to a grouped model must carry that group. When a
+          grouped member's model is a Bedrock ARN and its registry is a Bedrock
+          registry with an AWS region, the ARN must be in that region; this is
+          checked when the pool is written.
+        example: claude-sonnet
+        maxLength: 64
+        type: string
       model:
         description: |-
           Model pins this pool entry to a single model, which is what allows the same
@@ -1149,6 +1163,9 @@ definitions:
     type: object
   github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBPoolMemberResponse:
     properties:
+      group:
+        example: claude-sonnet
+        type: string
       model:
         type: string
       models:
