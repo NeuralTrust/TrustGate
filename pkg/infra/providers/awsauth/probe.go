@@ -64,6 +64,12 @@ func ClassifyProbeError(err error) providers.ProbeResult {
 }
 
 func isAuthErrorCode(code string) bool {
+	return IsCredentialsRejectedCode(code) || IsAccessDeniedCode(code)
+}
+
+// IsCredentialsRejectedCode reports an AWS error code meaning the
+// credentials themselves were refused: unknown, expired or badly signed.
+func IsCredentialsRejectedCode(code string) bool {
 	switch code {
 	case "InvalidClientTokenId",
 		"SignatureDoesNotMatch",
@@ -71,11 +77,21 @@ func isAuthErrorCode(code string) bool {
 		"ExpiredToken",
 		"ExpiredTokenException",
 		"InvalidSignatureException",
-		"AccessDenied",
-		"AccessDeniedException",
 		"AuthFailure":
 		return true
-	default:
-		return false
 	}
+	return false
+}
+
+// IsAccessDeniedCode reports an AWS error code meaning valid credentials
+// lack a permission.
+func IsAccessDeniedCode(code string) bool {
+	return code == "AccessDenied" || code == "AccessDeniedException"
+}
+
+// IsAccessDenied reports whether err is an AWS answer that valid credentials
+// lack a permission.
+func IsAccessDenied(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && IsAccessDeniedCode(apiErr.ErrorCode())
 }

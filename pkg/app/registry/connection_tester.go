@@ -36,6 +36,9 @@ type TestConnectionInput struct {
 	Provider        string
 	ProviderOptions map[string]any
 	Auth            *domain.TargetAuth
+	// Passive marks a background health check, which only makes free,
+	// read-only calls to the provider.
+	Passive bool
 }
 
 // StageSecretUnavailable is the stage of a test that could not run because
@@ -146,6 +149,9 @@ func (t *connectionTester) Test(ctx context.Context, in TestConnectionInput) (Te
 
 	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
+	if in.Passive {
+		probeCtx = providers.WithPassiveProbe(probeCtx)
+	}
 
 	start := time.Now()
 	result := tester.TestConnection(probeCtx, cfg)

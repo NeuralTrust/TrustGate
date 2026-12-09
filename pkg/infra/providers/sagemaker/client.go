@@ -103,6 +103,10 @@ type client struct {
 	clientPool sync.Map
 	buildMu    sync.Mutex
 	runtimeFor func(ctx context.Context, credentials providers.Credentials) (runtimeAPI, error)
+
+	// probeRuntimeForTest, when set, replaces the throwaway runtime client a
+	// connection test invokes the endpoint with. Only tests set it.
+	probeRuntimeForTest runtimeAPI
 }
 
 // NewSageMakerClient returns the Amazon SageMaker client.

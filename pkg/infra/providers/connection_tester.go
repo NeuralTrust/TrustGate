@@ -39,6 +39,21 @@ type ProbeResult struct {
 
 const ProbeHTTPTimeout = 10 * time.Second
 
+type passiveProbeKey struct{}
+
+// WithPassiveProbe marks a connection test as a background health check: the
+// tester makes only free, read-only calls and never sends a request the
+// upstream may bill, such as a one-token inference.
+func WithPassiveProbe(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passiveProbeKey{}, true)
+}
+
+// IsPassiveProbe reports whether ctx belongs to a background health check.
+func IsPassiveProbe(ctx context.Context) bool {
+	passive, _ := ctx.Value(passiveProbeKey{}).(bool)
+	return passive
+}
+
 //go:generate mockery --name=ConnectionTester --dir=. --output=./mocks --filename=connection_tester_mock.go --case=underscore --with-expecter
 type ConnectionTester interface {
 	TestConnection(ctx context.Context, config *Config) ProbeResult

@@ -327,3 +327,32 @@ func TestConnectionTester_FailedProbeSkipsCatalogCheck(t *testing.T) {
 	assert.Empty(t, res.Warnings)
 	assert.Zero(t, checker.calls)
 }
+
+func TestConnectionTester_PassiveMarksTheProbe(t *testing.T) {
+	t.Parallel()
+	for _, passive := range []bool{false, true} {
+		finder := regmocks.NewFinder(t)
+		locator := locatormocks.NewProviderLocator(t)
+		probe := providermocks.NewConnectionTester(t)
+
+		var sawPassive bool
+		probe.EXPECT().
+			TestConnection(mock.Anything, mock.Anything).
+			Run(func(ctx context.Context, _ *providers.Config) { sawPassive = providers.IsPassiveProbe(ctx) }).
+			Return(providers.ProbeResult{OK: true, Stage: providers.StageAuthentication}).
+			Once()
+		locator.EXPECT().Get("openai").Return(nil, nil).Once()
+		locator.EXPECT().GetTester("openai").Return(probe, nil).Once()
+
+		svc := appregistry.NewConnectionTester(finder, locator, newTestLogger())
+		_, err := svc.Test(context.Background(), appregistry.TestConnectionInput{
+			GatewayID: ids.New[ids.GatewayKind](),
+			Provider:  "openai",
+			Auth:      domain.NewAPIKeyAuth("sk-1"),
+			Passive:   passive,
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, passive, sawPassive, "passive=%v", passive)
+	}
+}

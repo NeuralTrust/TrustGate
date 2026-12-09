@@ -27,6 +27,7 @@ import (
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/awsauth"
 	"github.com/aws/aws-sdk-go-v2/service/sagemakerruntime/types"
 	smithy "github.com/aws/smithy-go"
 )
@@ -272,12 +273,14 @@ func timedOut(message string) bool {
 }
 
 func apiErrorStatus(apiErr smithy.APIError, err error) int {
-	switch apiErr.ErrorCode() {
-	case "InvalidClientTokenId", "SignatureDoesNotMatch", "UnrecognizedClientException",
-		"ExpiredToken", "ExpiredTokenException", "InvalidSignatureException", "AuthFailure":
+	code := apiErr.ErrorCode()
+	switch {
+	case awsauth.IsCredentialsRejectedCode(code):
 		return http.StatusUnauthorized
-	case "AccessDenied", "AccessDeniedException":
+	case awsauth.IsAccessDeniedCode(code):
 		return http.StatusForbidden
+	}
+	switch code {
 	case "ValidationError":
 		switch message := apiErr.ErrorMessage(); {
 		case notFoundText(message):
