@@ -55,6 +55,13 @@ func newBackend(t *testing.T, name string) *registry.Registry {
 	return b
 }
 
+func downSince(t *testing.T, since time.Time) string {
+	t.Helper()
+	status, err := json.Marshal(loadbalancer.HealthStatus{Healthy: false, LastCheck: since, Failures: 1})
+	require.NoError(t, err)
+	return string(status)
+}
+
 func TestLoadBalancer_NextRoute_SkipsUnhealthyViaMGet(t *testing.T) {
 	t.Parallel()
 
@@ -68,7 +75,7 @@ func TestLoadBalancer_NextRoute_SkipsUnhealthyViaMGet(t *testing.T) {
 	unhealthy := newBackend(t, "unhealthy")
 	healthy := newBackend(t, "healthy")
 
-	if err := mr.Set(fmt.Sprintf("lb:health:%s", unhealthy.ID.String()), `{"Healthy":false}`); err != nil {
+	if err := mr.Set(fmt.Sprintf("lb:health:%s", unhealthy.ID.String()), downSince(t, time.Now())); err != nil {
 		t.Fatalf("seed unhealthy status: %v", err)
 	}
 
@@ -110,7 +117,7 @@ func TestLoadBalancer_NextRoute_SkipsUnhealthyInClusterMode(t *testing.T) {
 	unhealthy := newBackend(t, "unhealthy")
 	healthy := newBackend(t, "healthy")
 
-	if err := mr.Set(fmt.Sprintf("lb:health:%s", unhealthy.ID.String()), `{"Healthy":false}`); err != nil {
+	if err := mr.Set(fmt.Sprintf("lb:health:%s", unhealthy.ID.String()), downSince(t, time.Now())); err != nil {
 		t.Fatalf("seed unhealthy status: %v", err)
 	}
 
@@ -150,7 +157,7 @@ func TestLoadBalancer_NextRoute_HealthIsSharedByRoutesOfOneRegistry(t *testing.T
 	cacheClient.EXPECT().RedisClient().Return(rdb).Maybe()
 
 	shared := newBackend(t, "shared")
-	if err := mr.Set(fmt.Sprintf("lb:health:%s", shared.ID.String()), `{"Healthy":false}`); err != nil {
+	if err := mr.Set(fmt.Sprintf("lb:health:%s", shared.ID.String()), downSince(t, time.Now())); err != nil {
 		t.Fatalf("seed unhealthy status: %v", err)
 	}
 
