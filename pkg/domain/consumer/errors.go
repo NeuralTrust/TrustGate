@@ -42,6 +42,10 @@ var (
 	ErrInvalidFallback    = fmt.Errorf("consumer: invalid fallback: %w", commonerrors.ErrValidation)
 	ErrInvalidModelPolicy = fmt.Errorf("consumer: invalid model policy: %w", commonerrors.ErrValidation)
 
+	// ErrDataPlaneTooOld is a lowest-latency pool on a gateway whose data
+	// plane does not run that algorithm yet.
+	ErrDataPlaneTooOld = fmt.Errorf("consumer: a data plane of this gateway does not run the lowest-latency algorithm; upgrade it first: %w", commonerrors.ErrValidation)
+
 	ErrInvalidToolkit  = fmt.Errorf("consumer: invalid toolkit: %w", commonerrors.ErrValidation)
 	ErrInvalidIdentity = fmt.Errorf("consumer: invalid identity: %w", commonerrors.ErrValidation)
 

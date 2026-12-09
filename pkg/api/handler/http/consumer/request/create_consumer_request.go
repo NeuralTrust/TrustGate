@@ -175,6 +175,10 @@ type LBConfigRequest struct {
 	Members         []LBPoolMemberRequest      `json:"members,omitempty"`
 	EmbeddingConfig *EmbeddingConfigRequest    `json:"embedding_config,omitempty"`
 	SmartRouting    *SmartRoutingConfigRequest `json:"smart_routing,omitempty"`
+	// Latency tunes the lowest-latency algorithm. Omitted fields take their
+	// defaults. An omitted block takes the defaults on create and keeps the
+	// stored settings on update.
+	Latency *LBLatencyRequest `json:"latency,omitempty"`
 }
 
 type SmartRoutingConfigRequest struct {
@@ -445,6 +449,7 @@ func (r *LBConfigRequest) ToDomain() (*domain.LBConfig, error) {
 		Members:         members,
 		EmbeddingConfig: r.EmbeddingConfig.ToDomain(),
 		SmartRouting:    smartRouting,
+		Latency:         r.Latency.ToDomain(),
 	}
 	if config.Enabled && config.Algorithm == "" {
 		config.Algorithm = algorithm.RoundRobin

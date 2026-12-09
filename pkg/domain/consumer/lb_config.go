@@ -52,6 +52,37 @@ type LBConfig struct {
 	Members         []LBPoolMember               `json:"members,omitempty"`
 	EmbeddingConfig *registry.EmbeddingConfig    `json:"embedding_config,omitempty"`
 	SmartRouting    *registry.SmartRoutingConfig `json:"smart_routing,omitempty"`
+	Latency         *LBLatency                   `json:"latency,omitempty"`
+}
+
+// UsesLowestLatency reports whether the pool is enabled on lowest-latency.
+func (l *LBConfig) UsesLowestLatency() bool {
+	return l != nil && l.Enabled && l.Algorithm == algorithm.LowestLatency
+}
+
+// Normalize stores the default latency settings on a lowest-latency pool that
+// has none, so the API and the config snapshot show what the strategy runs.
+func (l *LBConfig) Normalize() {
+	if l == nil || l.Algorithm != algorithm.LowestLatency || l.Latency != nil {
+		return
+	}
+	defaults := DefaultLBLatency()
+	l.Latency = &defaults
+}
+
+// KeepLatencyFrom carries the latency settings of the previous lowest-latency
+// pool onto a lowest-latency write that omits them, so an edit of the members
+// does not reset a tuned window or tolerance. An explicit empty block still
+// resets to the defaults.
+func (l *LBConfig) KeepLatencyFrom(prev *LBConfig) {
+	if l == nil || prev == nil || l.Latency != nil || prev.Latency == nil {
+		return
+	}
+	if l.Algorithm != algorithm.LowestLatency || prev.Algorithm != algorithm.LowestLatency {
+		return
+	}
+	kept := *prev.Latency
+	l.Latency = &kept
 }
 
 func (l LBConfig) Value() (driver.Value, error) {
@@ -94,7 +125,21 @@ func (l *LBConfig) Validate(inline ModelPolicies) error {
 	if err := l.validateRouteIdentity(); err != nil {
 		return err
 	}
+	if name != algorithm.LowestLatency && l.Latency != nil {
+		return fmt.Errorf("%w: latency is only valid for the lowest-latency algorithm", ErrInvalidLBConfig)
+	}
 	switch name {
+	case algorithm.LowestLatency:
+		if l.EmbeddingConfig != nil {
+			return fmt.Errorf("%w: embedding_config is only valid for the semantic algorithm", ErrInvalidLBConfig)
+		}
+		if l.SmartRouting != nil {
+			return fmt.Errorf("%w: smart_routing is only valid for the smart-routing algorithm", ErrInvalidLBConfig)
+		}
+		if l.Latency == nil {
+			return nil
+		}
+		return l.Latency.Validate()
 	case algorithm.Semantic:
 		if l.SmartRouting != nil {
 			return fmt.Errorf("%w: smart_routing is only valid for the smart-routing algorithm", ErrInvalidLBConfig)

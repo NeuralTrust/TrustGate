@@ -9248,6 +9248,14 @@ const docTemplate = `{
                 "enabled": {
                     "type": "boolean"
                 },
+                "latency": {
+                    "description": "Latency tunes the lowest-latency algorithm. Omitted fields take their\ndefaults. An omitted block takes the defaults on create and keeps the\nstored settings on update.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBLatencyRequest"
+                        }
+                    ]
+                },
                 "members": {
                     "type": "array",
                     "items": {
@@ -9259,6 +9267,52 @@ const docTemplate = `{
                 },
                 "smart_routing": {
                     "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.SmartRoutingConfigRequest"
+                }
+            }
+        },
+        "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBLatencyRequest": {
+            "type": "object",
+            "properties": {
+                "exploration_pct": {
+                    "description": "ExplorationPct is the share of requests sent to routes outside the band\nor with stale data, so they are measured again. Defaults to 2.",
+                    "type": "number",
+                    "maximum": 50,
+                    "minimum": 0,
+                    "example": 2
+                },
+                "expose_route_header": {
+                    "description": "ExposeRouteHeader returns the provider, model and selection reason in a\nresponse header. Defaults to true.",
+                    "type": "boolean",
+                    "example": true
+                },
+                "metric": {
+                    "description": "Metric compares routes by e2e (whole request), ttfb (first streamed byte)\nor tpot (time per output token). Defaults to e2e.",
+                    "type": "string",
+                    "enum": [
+                        "e2e",
+                        "ttfb",
+                        "tpot"
+                    ],
+                    "example": "e2e"
+                },
+                "prefer_cheaper": {
+                    "description": "PreferCheaper gives cheaper routes more weight inside the band. Defaults\nto false.",
+                    "type": "boolean",
+                    "example": false
+                },
+                "tolerance_pct": {
+                    "description": "TolerancePct is how far behind the fastest route a route may be and still\nshare traffic. Defaults to 20.",
+                    "type": "number",
+                    "maximum": 1000,
+                    "minimum": 0,
+                    "example": 20
+                },
+                "window_seconds": {
+                    "description": "WindowSeconds is the half-life of the moving average. Defaults to 300.",
+                    "type": "integer",
+                    "maximum": 3600,
+                    "minimum": 10,
+                    "example": 300
                 }
             }
         },
@@ -9757,6 +9811,9 @@ const docTemplate = `{
                 "enabled": {
                     "type": "boolean"
                 },
+                "latency": {
+                    "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBLatencyResponse"
+                },
                 "members": {
                     "type": "array",
                     "items": {
@@ -9768,6 +9825,40 @@ const docTemplate = `{
                 },
                 "smart_routing": {
                     "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.SmartRoutingConfigResponse"
+                }
+            }
+        },
+        "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBLatencyResponse": {
+            "type": "object",
+            "properties": {
+                "exploration_pct": {
+                    "type": "number",
+                    "example": 2
+                },
+                "expose_route_header": {
+                    "type": "boolean",
+                    "example": true
+                },
+                "metric": {
+                    "type": "string",
+                    "enum": [
+                        "e2e",
+                        "ttfb",
+                        "tpot"
+                    ],
+                    "example": "e2e"
+                },
+                "prefer_cheaper": {
+                    "type": "boolean",
+                    "example": false
+                },
+                "tolerance_pct": {
+                    "type": "number",
+                    "example": 20
+                },
+                "window_seconds": {
+                    "type": "integer",
+                    "example": 300
                 }
             }
         },

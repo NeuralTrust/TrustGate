@@ -88,12 +88,12 @@ func newLatencyFixture(names ...string) *latencyFixture {
 }
 
 func (f *latencyFixture) seed(route routingdomain.Route, ms float64) {
-	key := latency.Key{RegistryID: route.RegistryID(), Model: selectionModel(route), Metric: latencydomain.MetricE2E}
+	key := latency.Key{RegistryID: route.RegistryID(), Model: selectionModel(route), Metric: latencydomain.MetricE2E, Window: latencydomain.DefaultWindow}
 	f.store.Record(key, ms, latencydomain.DefaultWindow)
 }
 
 func (f *latencyFixture) estimate(route routingdomain.Route) (float64, bool) {
-	key := latency.Key{RegistryID: route.RegistryID(), Model: selectionModel(route), Metric: latencydomain.MetricE2E}
+	key := latency.Key{RegistryID: route.RegistryID(), Model: selectionModel(route), Metric: latencydomain.MetricE2E, Window: latencydomain.DefaultWindow}
 	est, ok := f.store.Estimate(key)
 	return est.Value, ok
 }
@@ -273,7 +273,7 @@ func TestLowestLatency_ObserveRecordsTheConfiguredMetric(t *testing.T) {
 	ttfb.Metric = latencydomain.MetricTTFB
 	s = NewLowestLatency(f.routes, ttfb, f.store)
 	s.Observe(route, latency.Observation{Elapsed: time.Second})
-	_, ok = f.store.Estimate(latency.Key{RegistryID: route.RegistryID(), Model: "gpt-4o", Metric: latencydomain.MetricTTFB})
+	_, ok = f.store.Estimate(latency.Key{RegistryID: route.RegistryID(), Model: "gpt-4o", Metric: latencydomain.MetricTTFB, Window: latencydomain.DefaultWindow})
 	assert.False(t, ok, "a buffered call has no ttfb sample")
 }
 
@@ -290,6 +290,22 @@ func TestLowestLatency_ObserveKeysByTheRouteModel(t *testing.T) {
 
 	s.Observe(routingdomain.Route{}, latency.Observation{Elapsed: time.Second})
 	assert.Equal(t, 1, f.store.Len())
+}
+
+func TestLowestLatency_ObserveKeysByTheWindow(t *testing.T) {
+	t.Parallel()
+	f := newLatencyFixture("a")
+	route := f.routes[0]
+
+	short := latencydomain.DefaultConfig()
+	short.Window = time.Minute
+	NewLowestLatency(f.routes, short, f.store).Observe(route, latency.Observation{Elapsed: 100 * time.Millisecond})
+	NewLowestLatency(f.routes, latencydomain.DefaultConfig(), f.store).Observe(route, latency.Observation{Elapsed: 900 * time.Millisecond})
+
+	assert.Equal(t, 2, f.store.Len(), "Applications with different windows keep separate averages")
+	got, ok := f.store.Estimate(latency.Key{RegistryID: route.RegistryID(), Model: "gpt-4o", Metric: latencydomain.MetricE2E, Window: time.Minute})
+	require.True(t, ok)
+	assert.InDelta(t, 100, got.Value, 1e-9)
 }
 
 func TestLowestLatency_TimeoutRecordsAPenalty(t *testing.T) {

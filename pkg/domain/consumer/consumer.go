@@ -296,6 +296,7 @@ func (c *Consumer) Validate() error {
 	if err := c.LBConfig.ValidateTierRegistries(c.knownRegistryIDs()); err != nil {
 		return err
 	}
+	c.LBConfig.Normalize()
 	if err := c.LBConfig.Validate(c.ModelPolicies); err != nil {
 		return err
 	}

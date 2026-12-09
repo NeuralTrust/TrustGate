@@ -34,6 +34,7 @@ import (
 	vaultdomain "github.com/NeuralTrust/TrustGate/pkg/domain/vault"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/cache"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/database"
+	configsyncconnrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/configsyncconn"
 	consumerrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/consumer"
 	outboxrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/outbox"
 	"go.uber.org/dig"
@@ -75,13 +76,23 @@ func provideConsumerServices(c *container.Container) error {
 	if err := provideConsumerRepositoryViews(c); err != nil {
 		return err
 	}
-	if err := c.Provide(func(repo domain.Repository, registryRepo registrydomain.Repository, gateways gatewaydomain.Repository, manager *cache.TTLMapManager, publisher cache.EventPublisher, logger *slog.Logger, sig snapshotSignalParams, refs secretRefsParams) appconsumer.Creator {
-		return appconsumer.NewCreator(repo, registryRepo, gateways, manager, publisher, logger, sig.Signaler, refs.consumerOptions()...)
+	if err := c.Provide(func(p latencyGateParams) appconsumer.LatencyDataPlaneGate {
+		if p.Conns == nil {
+			return nil
+		}
+		return appconsumer.NewLatencyDataPlaneGate(p.Gateways, p.Conns, nil)
 	}); err != nil {
 		return err
 	}
-	if err := c.Provide(func(repo domain.Repository, registryRepo registrydomain.Repository, authRepo authdomain.Repository, manager *cache.TTLMapManager, publisher cache.EventPublisher, logger *slog.Logger, sig snapshotSignalParams, refs secretRefsParams) appconsumer.Updater {
-		return appconsumer.NewUpdater(repo, registryRepo, authRepo, manager, publisher, logger, sig.Signaler, refs.consumerOptions()...)
+	if err := c.Provide(func(repo domain.Repository, registryRepo registrydomain.Repository, gateways gatewaydomain.Repository, manager *cache.TTLMapManager, publisher cache.EventPublisher, logger *slog.Logger, sig snapshotSignalParams, refs secretRefsParams, gate appconsumer.LatencyDataPlaneGate) appconsumer.Creator {
+		opts := append(refs.consumerOptions(), appconsumer.WithLatencyDataPlaneGate(gate))
+		return appconsumer.NewCreator(repo, registryRepo, gateways, manager, publisher, logger, sig.Signaler, opts...)
+	}); err != nil {
+		return err
+	}
+	if err := c.Provide(func(repo domain.Repository, registryRepo registrydomain.Repository, authRepo authdomain.Repository, manager *cache.TTLMapManager, publisher cache.EventPublisher, logger *slog.Logger, sig snapshotSignalParams, refs secretRefsParams, gate appconsumer.LatencyDataPlaneGate) appconsumer.Updater {
+		opts := append(refs.consumerOptions(), appconsumer.WithLatencyDataPlaneGate(gate))
+		return appconsumer.NewUpdater(repo, registryRepo, authRepo, manager, publisher, logger, sig.Signaler, opts...)
 	}); err != nil {
 		return err
 	}
@@ -147,6 +158,14 @@ func provideConsumerServices(c *container.Container) error {
 		return err
 	}
 	return nil
+}
+
+// latencyGateParams takes the connection repository as optional because only
+// the control plane registers it; a graph without it has no gate.
+type latencyGateParams struct {
+	dig.In
+	Gateways gatewaydomain.Repository
+	Conns    *configsyncconnrepo.Repository `optional:"true"`
 }
 
 // apiKeyConsumersParams takes the vault as optional because a plane can be

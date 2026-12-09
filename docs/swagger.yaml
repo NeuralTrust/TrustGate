@@ -691,6 +691,13 @@ definitions:
         $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.EmbeddingConfigRequest'
       enabled:
         type: boolean
+      latency:
+        allOf:
+        - $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBLatencyRequest'
+        description: |-
+          Latency tunes the lowest-latency algorithm. Omitted fields take their
+          defaults. An omitted block takes the defaults on create and keeps the
+          stored settings on update.
       members:
         items:
           $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBPoolMemberRequest'
@@ -699,6 +706,54 @@ definitions:
         type: string
       smart_routing:
         $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.SmartRoutingConfigRequest'
+    type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBLatencyRequest:
+    properties:
+      exploration_pct:
+        description: |-
+          ExplorationPct is the share of requests sent to routes outside the band
+          or with stale data, so they are measured again. Defaults to 2.
+        example: 2
+        maximum: 50
+        minimum: 0
+        type: number
+      expose_route_header:
+        description: |-
+          ExposeRouteHeader returns the provider, model and selection reason in a
+          response header. Defaults to true.
+        example: true
+        type: boolean
+      metric:
+        description: |-
+          Metric compares routes by e2e (whole request), ttfb (first streamed byte)
+          or tpot (time per output token). Defaults to e2e.
+        enum:
+        - e2e
+        - ttfb
+        - tpot
+        example: e2e
+        type: string
+      prefer_cheaper:
+        description: |-
+          PreferCheaper gives cheaper routes more weight inside the band. Defaults
+          to false.
+        example: false
+        type: boolean
+      tolerance_pct:
+        description: |-
+          TolerancePct is how far behind the fastest route a route may be and still
+          share traffic. Defaults to 20.
+        example: 20
+        maximum: 1000
+        minimum: 0
+        type: number
+      window_seconds:
+        description: WindowSeconds is the half-life of the moving average. Defaults
+          to 300.
+        example: 300
+        maximum: 3600
+        minimum: 10
+        type: integer
     type: object
   github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBPoolMemberRequest:
     properties:
@@ -1056,6 +1111,8 @@ definitions:
         $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.EmbeddingConfigResponse'
       enabled:
         type: boolean
+      latency:
+        $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBLatencyResponse'
       members:
         items:
           $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBPoolMemberResponse'
@@ -1064,6 +1121,31 @@ definitions:
         type: string
       smart_routing:
         $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.SmartRoutingConfigResponse'
+    type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBLatencyResponse:
+    properties:
+      exploration_pct:
+        example: 2
+        type: number
+      expose_route_header:
+        example: true
+        type: boolean
+      metric:
+        enum:
+        - e2e
+        - ttfb
+        - tpot
+        example: e2e
+        type: string
+      prefer_cheaper:
+        example: false
+        type: boolean
+      tolerance_pct:
+        example: 20
+        type: number
+      window_seconds:
+        example: 300
+        type: integer
     type: object
   github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBPoolMemberResponse:
     properties:

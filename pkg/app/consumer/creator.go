@@ -69,6 +69,7 @@ type creator struct {
 	logger       *slog.Logger
 	signaler     configsyncport.SnapshotSignaler
 	secretRefs   appsecretref.EntityValidator
+	latencyGate  LatencyDataPlaneGate
 }
 
 func NewCreator(
@@ -84,6 +85,7 @@ func NewCreator(
 	o := applySaveOptions(opts)
 	return &creator{
 		secretRefs:   o.secretRefs,
+		latencyGate:  o.latencyGate,
 		repo:         repo,
 		registryRepo: registryRepo,
 		gateways:     gateways,
@@ -130,6 +132,9 @@ func (c *creator) Create(ctx context.Context, in CreateInput) (*domain.Consumer,
 		return nil, err
 	}
 	if err := ensureRegistriesInGateway(ctx, c.registryRepo, in.GatewayID, in.RegistryIDs); err != nil {
+		return nil, err
+	}
+	if err := requireLowestLatency(ctx, c.latencyGate, cons.GatewayID, cons.LBConfig); err != nil {
 		return nil, err
 	}
 	audit := func() {}
