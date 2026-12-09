@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"time"
 
+	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
@@ -198,6 +199,28 @@ func countedTokens(cfg *config, usage *adapter.CanonicalUsage) int {
 	default:
 		return usage.TotalTokens - discount
 	}
+}
+
+// resolveRates prices a call. When the attempt sent a model other than the
+// client's (a group member), that model, and what it resolves to, are priced
+// through every tier (custom pricing, registry override, catalog) before the
+// client's names are tried. The client's price only applies to the member's
+// call when the member is unpriced in every tier, rather than accruing zero.
+func resolveRates(
+	ctx context.Context,
+	resolver appcatalog.PricingResolver,
+	custom map[string]llmcost.CustomPrice,
+	overlay *llmcost.RegistryRates,
+	provider string,
+	req *infracontext.RequestContext,
+	models ...string,
+) (llmcost.Rates, bool) {
+	if req != nil && req.UpstreamModel != "" {
+		if rates, ok := llmcost.Resolve(ctx, resolver, custom, overlay, provider, req.UpstreamModel, req.ResolvedModel); ok {
+			return rates, true
+		}
+	}
+	return llmcost.Resolve(ctx, resolver, custom, overlay, provider, models...)
 }
 
 func resolvedModel(req *infracontext.RequestContext) string {
@@ -566,7 +589,8 @@ func (p *Plugin) accrueDollars(
 	if req != nil {
 		overlay = llmcost.RatesFromDomain(req.RegistryPricing)
 	}
-	rates, found := llmcost.Resolve(ctx, p.pricing, cfg.CustomPricing, overlay, provider, model, servedModel, requested, resolvedModel(req))
+	rates, found := resolveRates(ctx, p.pricing, cfg.CustomPricing, overlay, provider, req,
+		model, servedModel, requested, resolvedModel(req))
 	if !found {
 		slog.Warn("token_rate_limiter: unpriced model in dollar budget, accruing zero",
 			slog.String("provider", provider),
