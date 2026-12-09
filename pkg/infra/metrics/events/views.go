@@ -24,7 +24,7 @@ func (e Event) MetadataView() Event {
 }
 
 func (e Event) SensibleView() Event {
-	return Event{
+	v := Event{
 		SchemaVersion: e.SchemaVersion,
 		TraceID:       e.TraceID,
 		GatewayID:     e.GatewayID,
@@ -43,4 +43,10 @@ func (e Event) SensibleView() Event {
 		Request:         Request{Body: e.Request.Body, Preview: e.Request.Preview, Path: e.Request.Path},
 		Response:        Response{Body: e.Response.Body, StatusCode: e.Response.StatusCode},
 	}
+	// Only the meta-tool mark leaves the MCP block: the Data Plane reader needs
+	// it on the row to tell the gateway's own tools apart.
+	if e.MCP != nil && e.MCP.MetaTool {
+		v.MCP = &MCP{MetaTool: true}
+	}
+	return v
 }
