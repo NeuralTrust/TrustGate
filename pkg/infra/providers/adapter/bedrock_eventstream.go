@@ -129,6 +129,13 @@ func headerString(headers eventstream.Headers, name string) string {
 	return ""
 }
 
+// IsBedrockExceptionFrame reports whether raw is an exception frame: Bedrock
+// failing a stream after its 200 went out.
+func IsBedrockExceptionFrame(raw []byte) bool {
+	msg, err := eventstream.NewDecoder().Decode(bytes.NewReader(raw), nil)
+	return err == nil && headerString(msg.Headers, eventHeaderMessageType) == eventMessageTypeError
+}
+
 // BedrockExceptionFrame encodes the exception frame Bedrock itself sends when
 // a stream fails after its 200 went out, such as "internalServerException".
 // SDK clients raise the matching typed error from it.

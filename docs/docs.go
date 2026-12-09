@@ -3781,7 +3781,7 @@ const docTemplate = `{
         },
         "/v1/gateways/{gateway_id}/registries/test-connection": {
             "post": {
-                "description": "Validates connectivity and credentials against the provider's API with a lightweight, auth-only request. Test either a stored registry (registry_id) or an inline candidate configuration (provider + auth). Always returns 200; inspect \"ok\" and \"stage\" for the outcome.",
+                "description": "Validates connectivity and credentials against the provider's API with a lightweight, auth-only request. Test either a stored registry (registry_id) or an inline candidate configuration (provider + auth). For an Amazon SageMaker registry whose identity may not describe the endpoint, the test sends a one-token inference instead; set mode to \"health\" for background checks, which never send a request the provider may bill and answer stage \"unsupported\" when that leaves the endpoint unchecked. Always returns 200; inspect \"ok\" and \"stage\" for the outcome.",
                 "consumes": [
                     "application/json"
                 ],
@@ -11223,6 +11223,13 @@ const docTemplate = `{
                 "auth": {
                     "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_registry_request.TargetAuthRequest"
                 },
+                "mode": {
+                    "description": "Mode is empty for a test a user asked for, or \"health\" for a\nbackground health check, which never sends a request the provider may\nbill (an Amazon SageMaker test otherwise may send a one-token\ninference). When that leaves the provider unchecked, the result is not\nok and its stage is \"unsupported\".",
+                    "type": "string",
+                    "enum": [
+                        "health"
+                    ]
+                },
                 "provider": {
                     "type": "string"
                 },
@@ -14156,6 +14163,10 @@ const docTemplate = `{
                 },
                 "host": {
                     "type": "string"
+                },
+                "meta_tool": {
+                    "description": "MetaTool marks a tools/call the gateway answered with its own tool, such as\ntrustgate_search, rather than one a registered server runs. Absent otherwise.",
+                    "type": "boolean"
                 },
                 "method": {
                     "type": "string"

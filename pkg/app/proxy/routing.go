@@ -475,6 +475,9 @@ func (f *forwarder) routeBackend(
 				fromFallback: true,
 			}, nil
 		}
+		if last := lb.LastResort(ctx, excluded); last != nil {
+			return routedBackend{lb: lb, route: *last, excluded: excluded, baseline: baseline}, nil
+		}
 		return routedBackend{}, fmt.Errorf("%w: %s", ErrNoBackendAvailable, err.Error())
 	}
 	return routedBackend{lb: lb, route: *route, excluded: excluded, baseline: baseline}, nil

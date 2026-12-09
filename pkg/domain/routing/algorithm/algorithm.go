@@ -21,6 +21,7 @@ const (
 	LeastConnections   = "least-connections"
 	Semantic           = "semantic"
 	SmartRouting       = "smart-routing"
+	LowestLatency      = "lowest-latency"
 )
 
 func Names() []string {
@@ -31,12 +32,13 @@ func Names() []string {
 		LeastConnections,
 		Semantic,
 		SmartRouting,
+		LowestLatency,
 	}
 }
 
 func IsValid(name string) bool {
 	switch name {
-	case RoundRobin, Random, WeightedRoundRobin, LeastConnections, Semantic, SmartRouting:
+	case RoundRobin, Random, WeightedRoundRobin, LeastConnections, Semantic, SmartRouting, LowestLatency:
 		return true
 	}
 	return false

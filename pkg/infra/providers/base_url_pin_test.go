@@ -37,6 +37,7 @@ func TestHonorsBaseURLMatchesTheOptions(t *testing.T) {
 		provider.Azure:            AzureOptions{},
 		provider.Bedrock:          BedrockOptions{},
 		provider.Watsonx:          WatsonxOptions{},
+		provider.SageMaker:        SageMakerOptions{},
 	}
 	for _, name := range provider.Supported() {
 		reads := false

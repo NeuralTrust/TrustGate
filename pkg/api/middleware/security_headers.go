@@ -16,6 +16,8 @@ package middleware
 
 import "github.com/gofiber/fiber/v2"
 
+const headerCrossOriginOpenerPolicy = "Cross-Origin-Opener-Policy"
+
 type SecurityHeadersMiddleware struct{}
 
 func NewSecurityHeadersMiddleware() *SecurityHeadersMiddleware {
@@ -33,7 +35,12 @@ func (m *SecurityHeadersMiddleware) Middleware() fiber.Handler {
 		if len(c.Response().Header.Peek(fiber.HeaderReferrerPolicy)) == 0 {
 			c.Set(fiber.HeaderReferrerPolicy, "no-referrer")
 		}
-		c.Set("Cross-Origin-Opener-Policy", "same-origin")
+		// The same holds for the opener policy: the OAuth authorization pages,
+		// which Microsoft 365 Copilot opens in a popup, send unsafe-none so the
+		// popup can still report back to the window that opened it.
+		if len(c.Response().Header.Peek(headerCrossOriginOpenerPolicy)) == 0 {
+			c.Set(headerCrossOriginOpenerPolicy, "same-origin")
+		}
 		c.Set("Cross-Origin-Resource-Policy", "same-site")
 		if c.Protocol() == "https" {
 			c.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")

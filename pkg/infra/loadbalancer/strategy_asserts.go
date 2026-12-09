@@ -23,4 +23,10 @@ var (
 	_ Strategy = (*strategies.LeastConnections)(nil)
 	_ Strategy = (*strategies.Semantic)(nil)
 	_ Strategy = (*strategies.SmartRouting)(nil)
+	_ Strategy = (*strategies.LowestLatency)(nil)
+
+	_ HealthAware = (*strategies.SmartRouting)(nil)
+	_ HealthAware = (*strategies.LowestLatency)(nil)
+
+	_ LatencyObserver = (*strategies.LowestLatency)(nil)
 )

@@ -77,6 +77,11 @@ func NewSmartRouting(
 
 func (s *SmartRouting) Name() string { return algorithm.SmartRouting }
 
+// NoRouteError is what the load balancer returns when no route at or above the
+// committed rung is left. It is terminal: smart routing never falls back to the
+// consumer's fallback chain.
+func (s *SmartRouting) NoRouteError() error { return routingdomain.ErrSR1PolicyExhausted }
+
 func (s *SmartRouting) Next(
 	ctx context.Context,
 	req *infracontext.RequestContext,

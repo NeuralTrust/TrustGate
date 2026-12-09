@@ -101,6 +101,7 @@ func buildCmdEnv(trustGuardBaseURL, firewallComplexityBaseURL, consoleModelReque
 	env := os.Environ()
 	env = append(env, "ENV_FILE=../../.env.functional")
 	env = append(env, "AWS_ENDPOINT_URL_BEDROCK_RUNTIME="+bedrockGuardrailEndpoint)
+	env = append(env, "AWS_ENDPOINT_URL_SAGEMAKER_RUNTIME="+sageMakerRuntimeEndpoint)
 	env = append(env, "MODEL_ARMOR_BASE_URL="+modelArmorEndpoint)
 	env = append(env, "GOOGLE_APPLICATION_CREDENTIALS="+writeModelArmorFakeCredentials())
 	// The functional policies carry no credentials block, so they authenticate as

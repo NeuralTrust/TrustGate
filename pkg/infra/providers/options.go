@@ -243,6 +243,66 @@ func DecodeWatsonxOptions(options map[string]any) (WatsonxOptions, error) {
 	return opts, nil
 }
 
+var sageMakerNamePattern = regexp.MustCompile(`^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`)
+
+const (
+	sageMakerNameMaxLen            = 63
+	sageMakerServedModelNameMaxLen = 256
+)
+
+// SageMakerOptions are the provider_options of an Amazon SageMaker registry.
+// The region lives in the registry's AWS auth, like Bedrock's.
+type SageMakerOptions struct {
+	// EndpointName is the SageMaker real-time endpoint every call invokes.
+	EndpointName string `mapstructure:"endpoint_name"`
+	// InferenceComponent selects one inference component of an endpoint that
+	// hosts several models.
+	InferenceComponent string `mapstructure:"inference_component"`
+	// TargetVariant selects one production variant of the endpoint.
+	TargetVariant string `mapstructure:"target_variant"`
+	// ServedModelName, when set, replaces the request's model before it is
+	// sent, for containers that only answer to the name they serve.
+	ServedModelName string `mapstructure:"served_model_name"`
+}
+
+// DecodeSageMakerOptions decodes and validates the provider_options of a
+// SageMaker registry.
+func DecodeSageMakerOptions(options map[string]any) (SageMakerOptions, error) {
+	var opts SageMakerOptions
+	if len(options) > 0 {
+		if err := mapstructure.Decode(options, &opts); err != nil {
+			return SageMakerOptions{}, fmt.Errorf("sagemaker: invalid provider_options: %w", err)
+		}
+	}
+
+	opts.EndpointName = strings.TrimSpace(opts.EndpointName)
+	opts.InferenceComponent = strings.TrimSpace(opts.InferenceComponent)
+	opts.TargetVariant = strings.TrimSpace(opts.TargetVariant)
+	opts.ServedModelName = strings.TrimSpace(opts.ServedModelName)
+
+	if opts.EndpointName == "" {
+		return SageMakerOptions{}, fmt.Errorf("sagemaker: provider_options.endpoint_name is required")
+	}
+	for _, f := range []struct{ key, value string }{
+		{"endpoint_name", opts.EndpointName},
+		{"inference_component", opts.InferenceComponent},
+		{"target_variant", opts.TargetVariant},
+	} {
+		if f.value != "" && (len(f.value) > sageMakerNameMaxLen || !sageMakerNamePattern.MatchString(f.value)) {
+			return SageMakerOptions{}, fmt.Errorf(
+				"sagemaker: provider_options.%s must be a SageMaker name: up to %d letters, digits and hyphens, starting and ending with a letter or digit", f.key, sageMakerNameMaxLen,
+			)
+		}
+	}
+	if opts.InferenceComponent != "" && opts.TargetVariant != "" {
+		return SageMakerOptions{}, fmt.Errorf("sagemaker: provider_options.inference_component and target_variant cannot both be set")
+	}
+	if len(opts.ServedModelName) > sageMakerServedModelNameMaxLen {
+		return SageMakerOptions{}, fmt.Errorf("sagemaker: provider_options.served_model_name must be at most %d characters", sageMakerServedModelNameMaxLen)
+	}
+	return opts, nil
+}
+
 type CohereOptions struct {
 	BaseURL string `mapstructure:"base_url"`
 }

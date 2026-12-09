@@ -31,6 +31,7 @@ func NewCallbackHandler(proxy appoauth.AuthProxy, cookies FlowCookies) *Callback
 }
 
 func (h *CallbackHandler) Handle(c *fiber.Ctx) error {
+	keepPopupOpener(c)
 	state := c.Query("state")
 	// The binding is single-use: whatever happens next, the browser must start
 	// over to get another one.

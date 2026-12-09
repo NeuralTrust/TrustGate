@@ -43,6 +43,7 @@ func TestProviderLocator_Get(t *testing.T) {
 		ProviderMoonshot,
 		ProviderDigitalOcean,
 		ProviderWatsonx,
+		ProviderSageMaker,
 	} {
 		t.Run(provider, func(t *testing.T) {
 			client, err := locator.Get(provider)
@@ -158,6 +159,16 @@ func TestProviderLocator_WatsonxListsLiveModels(t *testing.T) {
 	_, err := locator.GetModelLister(ProviderWatsonx)
 	require.NoError(t, err)
 	_, err = locator.GetTester(ProviderWatsonx)
+	require.NoError(t, err)
+}
+
+func TestProviderLocator_SageMakerHasNoModelListing(t *testing.T) {
+	_, err := NewProviderLocator().GetModelLister(ProviderSageMaker)
+	require.Error(t, err)
+}
+
+func TestProviderLocator_SageMakerTestsConnections(t *testing.T) {
+	_, err := NewProviderLocator().GetTester(ProviderSageMaker)
 	require.NoError(t, err)
 }
 

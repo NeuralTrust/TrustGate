@@ -20,7 +20,9 @@ import (
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/embedding"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/algorithm"
+	latencydomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing/latency"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/embedding/factory"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer/latency"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer/strategies"
 )
 
@@ -32,23 +34,45 @@ type BaseFactory struct {
 	complexity     strategies.ComplexityScorer
 	logger         *slog.Logger
 	sr1State       strategies.SR1Store
+	latency        strategies.LatencyStore
 }
 
-// NewBaseFactory builds strategies with the shared store required by smart routing.
+// FactoryOption configures a BaseFactory.
+type FactoryOption func(*BaseFactory)
+
+// WithLatencyStore shares store across every lowest-latency strategy the
+// factory builds, in place of the one it creates by default.
+func WithLatencyStore(store strategies.LatencyStore) FactoryOption {
+	return func(f *BaseFactory) {
+		if store != nil {
+			f.latency = store
+		}
+	}
+}
+
+// NewBaseFactory builds strategies with the shared stores required by smart
+// routing and lowest-latency. The factory outlives every load balancer it
+// builds, so the latency averages survive a load balancer rebuild.
 func NewBaseFactory(
 	embeddingRepo embedding.Repository,
 	serviceLocator factory.EmbeddingServiceLocator,
 	complexity strategies.ComplexityScorer,
 	state strategies.SR1Store,
 	logger *slog.Logger,
+	opts ...FactoryOption,
 ) Factory {
-	return &BaseFactory{
+	f := &BaseFactory{
 		embeddingRepo:  embeddingRepo,
 		serviceLocator: serviceLocator,
 		complexity:     complexity,
 		logger:         logger,
 		sr1State:       state,
+		latency:        latency.NewStore(),
 	}
+	for _, opt := range opts {
+		opt(f)
+	}
+	return f
 }
 
 func (f *BaseFactory) CreateStrategy(input StrategyInput) (Strategy, error) {
@@ -71,6 +95,12 @@ func (f *BaseFactory) CreateStrategy(input StrategyInput) (Strategy, error) {
 			return nil, fmt.Errorf("invalid smart routing configuration: %w", err)
 		}
 		return strategies.NewSmartRouting(input.Routes, input.SmartRoutingConfig, f.complexity, f.sr1State, f.logger), nil
+	case algorithm.LowestLatency:
+		cfg := latencydomain.DefaultConfig()
+		if input.LatencyConfig != nil {
+			cfg = *input.LatencyConfig
+		}
+		return strategies.NewLowestLatency(input.Routes, cfg, f.latency), nil
 	default:
 		return nil, fmt.Errorf("unsupported load balancing algorithm: %s", input.Algorithm)
 	}

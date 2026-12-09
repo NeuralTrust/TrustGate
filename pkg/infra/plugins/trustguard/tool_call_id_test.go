@@ -40,19 +40,32 @@ func attributesOf(t *testing.T, wire any) map[string]any {
 // call checked by the agent's hook and by the gateway can be counted once.
 func TestToolCallIDReachesTrustGuard(t *testing.T) {
 	t.Parallel()
-	mcpCall := func(id string) *infracontext.RequestContext {
-		return &infracontext.RequestContext{MCP: true, MCPServerName: "Gmail", MCPTool: "list_labels", MCPToolCallID: id}
+	mcpCall := func(clientID, derivedID string) *infracontext.RequestContext {
+		return &infracontext.RequestContext{
+			MCP:                  true,
+			MCPServerName:        "Gmail",
+			MCPTool:              "list_labels",
+			MCPToolCallID:        clientID,
+			MCPDerivedToolCallID: derivedID,
+		}
 	}
-	llmCall := &infracontext.RequestContext{RequestedModel: "gpt-4o", Provider: "openai", MCPToolCallID: "call_1",
-		Body: []byte(`{"model":"gpt-4o","messages":[]}`)}
+	llmCall := &infracontext.RequestContext{
+		RequestedModel:       "gpt-4o",
+		Provider:             "openai",
+		MCPToolCallID:        "call_1",
+		MCPDerivedToolCallID: "ag_c1_4",
+		Body:                 []byte(`{"model":"gpt-4o","messages":[]}`),
+	}
 
 	tests := []struct {
 		name string
 		req  *infracontext.RequestContext
 		want any // attributes.tool, nil when absent
 	}{
-		{name: "mcp call with an id", req: mcpCall("call_abc123"), want: map[string]any{"call_id": "call_abc123"}},
-		{name: "mcp call without an id", req: mcpCall(""), want: nil},
+		{name: "mcp call with an explicit id", req: mcpCall("ag_c1_4", ""), want: map[string]any{"call_id": "ag_c1_4"}},
+		{name: "mcp call with a derived id", req: mcpCall("", "ag_c1_4"), want: map[string]any{"call_id": "ag_c1_4"}},
+		{name: "explicit id takes precedence", req: mcpCall("call_abc123", "ag_c1_4"), want: map[string]any{"call_id": "call_abc123"}},
+		{name: "mcp call without an id", req: mcpCall("", ""), want: nil},
 		{name: "llm call", req: llmCall, want: nil},
 		{name: "no request context", req: nil, want: nil},
 	}

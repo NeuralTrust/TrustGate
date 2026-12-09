@@ -7,8 +7,11 @@
 #
 # No securityPolicy: dev has no Cloudflare-only Cloud Armor policy. The
 # *.dev.neuraltrust.ai names are served by the internal gateway, and the
-# temporary sandbox exposure does not attach Armor. Namespace is applied by
-# the overlay.
+# temporary sandbox exposure does not attach Armor. Dev's gateways are regional,
+# so neither can neuraltrust-dev-gateway-blocklist (Sentinel's block list,
+# AUT-1500): a global Cloud Armor policy on a regional backend fails HTTPRoute
+# reconciliation. Prod and prod-us attach theirs. Namespace is applied by the
+# overlay.
 apiVersion: networking.gke.io/v1
 kind: GCPBackendPolicy
 metadata:

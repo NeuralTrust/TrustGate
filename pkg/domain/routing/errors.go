@@ -27,6 +27,7 @@ var (
 	ErrSR1PolicyExhausted    = errors.New("routing: no available smart-routing route at or above the committed rung")
 	ErrModelDenied           = errors.New("routing: model denied")
 	ErrNoRegistryServesModel = errors.New("routing: no registry serves the requested model")
+	ErrNoHealthyRoute        = errors.New("routing: no healthy route left in the pool")
 )
 
 // ModelDeniedError is an ErrModelDenied whose Reason is safe to return to the

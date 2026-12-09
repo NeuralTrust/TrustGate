@@ -144,6 +144,33 @@ var providerOptionsCatalog = map[string][]ProviderOptionField{
 			Description: "Optional override of the regional endpoint, e.g. a private endpoint (http/https).",
 		},
 	},
+	providers.ProviderSageMaker: {
+		{
+			Key:         "endpoint_name",
+			Label:       "Endpoint Name",
+			Type:        OptionFieldTypeString,
+			Description: "Name of the SageMaker real-time endpoint, in the region set in the authentication. It must serve an OpenAI-compatible chat container (LMI, vLLM or TGI Messages API).",
+			Required:    true,
+		},
+		{
+			Key:         "inference_component",
+			Label:       "Inference Component",
+			Type:        OptionFieldTypeString,
+			Description: "Inference component to invoke, for an endpoint that hosts several models. Leave empty otherwise.",
+		},
+		{
+			Key:         "target_variant",
+			Label:       "Target Variant",
+			Type:        OptionFieldTypeString,
+			Description: "Production variant to invoke instead of the endpoint's traffic split. Cannot be combined with an inference component.",
+		},
+		{
+			Key:         "served_model_name",
+			Label:       "Served Model Name",
+			Type:        OptionFieldTypeString,
+			Description: "Model name the container serves, sent in place of the requested model (vLLM requires it to match). Leave empty to send the requested model unchanged.",
+		},
+	},
 	providers.ProviderVertex: {
 		{
 			Key:         "project",

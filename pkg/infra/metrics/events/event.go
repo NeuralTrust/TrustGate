@@ -139,11 +139,14 @@ type MCP struct {
 	// RegistryID is the upstream registry. During the Store stand-in window,
 	// before the snapshot carries the registry a first install just created,
 	// it is the installation id; catalog_code still names the server.
-	RegistryID        string `json:"registry_id,omitempty"`
-	Host              string `json:"host,omitempty"`
-	CatalogCode       string `json:"catalog_code,omitempty"`
-	Transport         string `json:"transport,omitempty"`
-	Tool              string `json:"tool,omitempty"`
+	RegistryID  string `json:"registry_id,omitempty"`
+	Host        string `json:"host,omitempty"`
+	CatalogCode string `json:"catalog_code,omitempty"`
+	Transport   string `json:"transport,omitempty"`
+	Tool        string `json:"tool,omitempty"`
+	// MetaTool marks a tools/call the gateway answered with its own tool, such as
+	// trustgate_search, rather than one a registered server runs. Absent otherwise.
+	MetaTool          bool   `json:"meta_tool,omitempty"`
 	UpstreamTool      string `json:"upstream_tool,omitempty"`
 	Prompt            string `json:"prompt,omitempty"`
 	ResourceURI       string `json:"resource_uri,omitempty"`

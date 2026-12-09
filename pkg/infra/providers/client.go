@@ -41,6 +41,7 @@ const (
 	ProviderMoonshot         = provider.Moonshot
 	ProviderDigitalOcean     = provider.DigitalOcean
 	ProviderWatsonx          = provider.Watsonx
+	ProviderSageMaker        = provider.SageMaker
 )
 
 type Config struct {

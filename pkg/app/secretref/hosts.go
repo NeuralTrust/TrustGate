@@ -80,6 +80,11 @@ func llmUpstream(t *registry.LLMTarget) string {
 	case provider.Watsonx:
 		region, _ := t.ProviderOptions["region"].(string)
 		return provider.WatsonxHost(strings.ToLower(strings.TrimSpace(region)))
+	case provider.SageMaker:
+		if t.Auth != nil && t.Auth.AWS != nil {
+			return provider.SageMakerRuntimeHost(t.Auth.AWS.Region)
+		}
+		return ""
 	}
 	return provider.DefaultHost(t.Provider)
 }
@@ -98,11 +103,16 @@ func llmHosts(t *registry.LLMTarget, path []string) []string {
 	switch path[2] {
 	case "aws":
 		hosts := []string{upstream}
-		if a := t.Auth.AWS; a.UseRole && a.Region != "" {
-			hosts = append(hosts, "sts."+a.Region+".amazonaws.com")
+		// An assumed role is fetched from STS, and the SageMaker connection
+		// test signs STS GetCallerIdentity with the credentials either way.
+		if a := t.Auth.AWS; (a.UseRole || t.Provider == provider.SageMaker) && a.Region != "" {
+			hosts = append(hosts, provider.STSHost(a.Region))
 		}
 		if t.Provider == provider.Bedrock && t.Auth.AWS.Region != "" {
 			hosts = append(hosts, "bedrock."+t.Auth.AWS.Region+".amazonaws.com")
+		}
+		if t.Provider == provider.SageMaker {
+			hosts = append(hosts, provider.SageMakerAPIHost(t.Auth.AWS.Region))
 		}
 		return allOrNone(hosts...)
 	case "azure":

@@ -89,6 +89,13 @@ func decodeStreamError(raw json.RawMessage) *UpstreamStreamError {
 	return &UpstreamStreamError{Type: body.Type, Code: code, Message: body.Message}
 }
 
+// HasStreamError reports whether a chunk's top-level "error" value carries an
+// error by the rules the adapters decode it with: null, false, 0, an empty
+// string and an object with neither a message nor a code carry none.
+func HasStreamError(raw json.RawMessage) bool {
+	return decodeStreamError(raw) != nil
+}
+
 // FinishFailure returns a client-facing message when finishReason reports that
 // the upstream failed to produce a usable message rather than completing one:
 // OpenRouter's "error" and Gemini's function call failures.

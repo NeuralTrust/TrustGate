@@ -79,7 +79,7 @@ func (h *TestConnectionHandler) Handle(c *fiber.Ctx) error {
 		return httpio.WriteError(c, err)
 	}
 
-	in := appregistry.TestConnectionInput{GatewayID: gatewayID}
+	in := appregistry.TestConnectionInput{GatewayID: gatewayID, Passive: req.IsHealthCheck()}
 	if req.IsByID() {
 		registryID, err := ids.Parse[ids.RegistryKind](req.RegistryID)
 		if err != nil {
