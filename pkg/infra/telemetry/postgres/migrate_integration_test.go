@@ -202,6 +202,37 @@ func TestExporterStoresTheRequestMetadataOfTheSensibleView(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestExporterStoresTheMetaToolMarkOfTheSensibleView(t *testing.T) {
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, integrationDSN(t))
+	require.NoError(t, err)
+	require.NoError(t, runMigrations(ctx, pool, discardLogger()))
+
+	e := newExporter(pool, metrics.TableName, discardLogger())
+	defer e.Close()
+
+	stamp := time.Now().Format("150405.000000000")
+	meta, catalog := "metatool-"+stamp, "catalog-"+stamp
+	for trace, mcp := range map[string]*events.MCP{
+		meta:    {Method: "tools/call", Tool: "trustgate_search", MetaTool: true},
+		catalog: {Method: "tools/call", Tool: "microsoft_learn_microsoft_docs_search"},
+	} {
+		view := events.Event{TraceID: trace, GatewayID: "g", MCP: mcp, Request: events.Request{Body: "{}"}}.SensibleView()
+		require.NoError(t, e.Publish(ctx, &view))
+	}
+
+	for trace, want := range map[string]bool{meta: true, catalog: false} {
+		var got bool
+		require.NoError(t, pool.QueryRow(ctx,
+			"SELECT mcp_meta_tool FROM "+metrics.TableName+" WHERE trace_id=$1", trace,
+		).Scan(&got))
+		require.Equal(t, want, got, trace)
+	}
+
+	_, err = pool.Exec(ctx, "DELETE FROM "+metrics.TableName+" WHERE trace_id = ANY($1)", []string{meta, catalog})
+	require.NoError(t, err)
+}
+
 func TestRunMigrationsUpgradesAnExistingTableAndOldRowsReadNull(t *testing.T) {
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, integrationDSN(t))

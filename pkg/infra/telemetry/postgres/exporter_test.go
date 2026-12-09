@@ -16,6 +16,7 @@ package postgres
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics/events"
@@ -32,8 +33,8 @@ func TestDataClassIsRaw(t *testing.T) {
 func TestBuildInsertSQL(t *testing.T) {
 	t.Parallel()
 	want := "INSERT INTO " + metrics.TableName + " (trace_id, gateway_id, tenant_id, occurred_on, schema_version, request_body, response_body, client_trace_id, mcp_session_id, " +
-		"gateway_mcp_host, url_path, consumer_id, consumer_name, principal_method, key_kind, http_status) " +
-		"VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (trace_id) DO NOTHING"
+		"gateway_mcp_host, url_path, consumer_id, consumer_name, principal_method, key_kind, http_status, mcp_meta_tool) " +
+		"VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) ON CONFLICT (trace_id) DO NOTHING"
 	assert.Equal(t, want, buildInsertSQL(metrics.TableName))
 }
 
@@ -113,6 +114,31 @@ func TestToRecordMapsTheRequestMetadata(t *testing.T) {
 		if col == metrics.ColumnGatewayMCPHost {
 			assert.Equal(t, "default-70293662.mcp.dev.neuraltrust.ai", args[i])
 		}
+	}
+}
+
+func TestToRecordMarksTheGatewaysOwnTool(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		mcp  *events.MCP
+		want bool
+	}{
+		"gateway tool": {mcp: &events.MCP{Method: "tools/call", Tool: "trustgate_search", MetaTool: true}, want: true},
+		"catalog tool": {mcp: &events.MCP{Method: "tools/call", Tool: "microsoft_learn_microsoft_docs_search"}},
+		"not MCP":      {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			evt := events.Event{TraceID: "t4", GatewayID: "g4", MCP: tc.mcp, Request: events.Request{Body: "{}"}}
+
+			rec := toRecord(evt.SensibleView())
+
+			assert.Equal(t, tc.want, rec.MCPMetaTool)
+			args := insertArgs(rec)
+			require.Len(t, args, len(metrics.InsertColumns()))
+			assert.Equal(t, tc.want, args[slices.Index(metrics.InsertColumns(), metrics.ColumnMCPMetaTool)])
+		})
 	}
 }
 
