@@ -1,0 +1,32 @@
+// Copyright 2026 NeuralTrust
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package routing
+
+// SelectionReason says why a latency-aware strategy picked a route.
+type SelectionReason string
+
+const (
+	// SelectionFastest is a pick among the routes within the tolerance band of
+	// the fastest one, weighted by the inverse of their latency.
+	SelectionFastest SelectionReason = "fastest"
+	// SelectionExploration is a pick outside the band, or of a route with
+	// stale or no data, so it is measured again.
+	SelectionExploration SelectionReason = "exploration"
+	// SelectionWarmup is a rotation while no route has samples yet.
+	SelectionWarmup SelectionReason = "warmup"
+	// SelectionLastResort is the route ejected longest ago, tried when every
+	// route is ejected and the consumer has no fallback left.
+	SelectionLastResort SelectionReason = "last_resort"
+)

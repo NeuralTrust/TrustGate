@@ -21,7 +21,9 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/algorithm"
+	latencydomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing/latency"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer/latency"
 )
 
 const (
@@ -31,6 +33,7 @@ const (
 	AlgorithmLeastConnections   = algorithm.LeastConnections
 	AlgorithmSemantic           = algorithm.Semantic
 	AlgorithmSmartRouting       = algorithm.SmartRouting
+	AlgorithmLowestLatency      = algorithm.LowestLatency
 )
 
 // Excluding a route by key removes only that (registry, model) pair, never the registry.
@@ -43,11 +46,26 @@ type Strategy interface {
 	Name() string
 }
 
+// HealthAware strategies choose among healthy routes only: the load balancer
+// adds every unhealthy route to the exclusions it passes them, and returns
+// NoRouteError when they find nothing.
+type HealthAware interface {
+	NoRouteError() error
+}
+
+// LatencyObserver strategies learn from what the forwarder observed of each
+// upstream call to a route.
+type LatencyObserver interface {
+	Observe(route routingdomain.Route, obs latency.Observation)
+}
+
 type StrategyInput struct {
 	Algorithm          string
 	Routes             []routingdomain.Route
 	EmbeddingConfig    *embedding.Config
 	SmartRoutingConfig *registry.SmartRoutingConfig
+	// LatencyConfig tunes lowest-latency; nil means the defaults.
+	LatencyConfig *latencydomain.Config
 }
 
 type Factory interface {

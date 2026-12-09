@@ -49,6 +49,7 @@ func TestBaseFactory_CreateStrategy_KnownAlgorithms(t *testing.T) {
 		{name: "weighted", alg: loadbalancer.AlgorithmWeightedRoundRobin, wantName: "weighted-round-robin"},
 		{name: "least-conn", alg: loadbalancer.AlgorithmLeastConnections, wantName: "least-connections"},
 		{name: "semantic", alg: loadbalancer.AlgorithmSemantic, wantName: "semantic"},
+		{name: "lowest-latency", alg: loadbalancer.AlgorithmLowestLatency, wantName: "lowest-latency"},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -83,8 +84,8 @@ func TestBaseFactory_CreateStrategy_UnknownAlgorithm(t *testing.T) {
 func TestExportedConstantsMatchAlgorithmPackage(t *testing.T) {
 	t.Parallel()
 	algs := loadbalancer.Algorithms()
-	if len(algs) != 6 {
-		t.Fatalf("len(Algorithms) = %d, want 6", len(algs))
+	if len(algs) != 7 {
+		t.Fatalf("len(Algorithms) = %d, want 7", len(algs))
 	}
 	for _, a := range algs {
 		if !loadbalancer.IsValidAlgorithm(a) {

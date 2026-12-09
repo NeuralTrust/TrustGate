@@ -43,6 +43,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/cache"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer/latency"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
 )
@@ -459,8 +460,10 @@ func (f *forwarder) invokeWithFailover(
 			dto.request.SentModel = ""
 			startedAt := time.Now()
 			resp, err := f.invokeOnce(ctx, bk, dto.request, stream)
+			refreshed := false
 			if fresh, ok := f.refreshRejectedSecret(ctx, bk, resp); ok {
 				bk = fresh
+				refreshed = true
 				resp, err = f.invokeOnce(ctx, bk, dto.request, stream)
 			}
 			if resp != nil {
@@ -469,16 +472,38 @@ func (f *forwarder) invokeWithFailover(
 			elapsed := time.Since(startedAt)
 			outcome := classifyOutcome(resp, err, triggers)
 			span := f.recordSpan(ctx, dto, current, fromFallback, budget.attempts, outcome, resp, elapsed)
+			measured := lb != nil && lb.ObservesLatency() && !refreshed
+			if measured && err != nil && isTimeoutError(err) {
+				lb.ReportLatency(current, latency.Observation{TimedOut: true})
+			}
 			switch outcome {
 			case OutcomeSuccess:
 				reportSuccess(lb, bk)
 				if stream && resp.Stream != nil {
+					if measured {
+						resp.Stream = measureStream(resp.Stream, resp.RawFrames, startedAt, func(total time.Duration) {
+							lb.ReportLatency(current, latency.Observation{
+								Elapsed:      total,
+								TTFB:         elapsed,
+								Streamed:     true,
+								OutputTokens: streamOutputTokens(dto.request),
+							})
+						}, func() {
+							lb.ReportLatency(current, latency.Observation{TimedOut: true})
+						})
+					}
 					// The provider stream is lazy: invokeOnce only measured
 					// time-to-first-byte. Keep the LLM span open and re-time it
 					// once the stream is fully consumed so provider_ms reflects
 					// the real token-generation duration instead of leaking into
 					// gateway_ms.
 					return f.finalizeStream(ctx, dto, resp, span, startedAt), nil
+				}
+				if measured {
+					lb.ReportLatency(current, latency.Observation{
+						Elapsed:      elapsed,
+						OutputTokens: outputTokens(resp.Usage),
+					})
 				}
 				result, pe := f.finalizeBodyGated(ctx, dto, resp)
 				if pe == nil || !triggers.pluginRejection {
@@ -679,12 +704,16 @@ func (f *forwarder) nextCandidate(
 			return nil, false
 		}
 	}
-	if !allowChain {
-		return nil, false
+	if allowChain {
+		if bk := firstAvailableFallback(rc, excluded); bk != nil {
+			fallback := routingdomain.RouteForRegistry(bk)
+			return &fallback, true
+		}
 	}
-	if bk := firstAvailableFallback(rc, excluded); bk != nil {
-		fallback := routingdomain.RouteForRegistry(bk)
-		return &fallback, true
+	if lb != nil {
+		if last := lb.LastResort(ctx, excluded); last != nil {
+			return last, false
+		}
 	}
 	return nil, false
 }
