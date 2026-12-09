@@ -21,6 +21,7 @@ import (
 	"time"
 
 	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
+	appconsumermocks "github.com/NeuralTrust/TrustGate/pkg/app/consumer/mocks"
 	authmocks "github.com/NeuralTrust/TrustGate/pkg/domain/auth/mocks"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	repomocks "github.com/NeuralTrust/TrustGate/pkg/domain/consumer/mocks"
@@ -132,16 +133,6 @@ func TestLatencyDataPlaneGate_PropagatesLookupErrors(t *testing.T) {
 	assert.ErrorIs(t, gate.RequireLowestLatency(context.Background(), ids.New[ids.GatewayKind]()), boom)
 }
 
-type recordingGate struct {
-	err   error
-	calls int
-}
-
-func (g *recordingGate) RequireLowestLatency(context.Context, ids.GatewayID) error {
-	g.calls++
-	return g.err
-}
-
 func latencyLBConfig(registryID ids.RegistryID, algo string) *domain.LBConfig {
 	return &domain.LBConfig{
 		Enabled:   true,
@@ -180,7 +171,10 @@ func TestCreator_Create_LowestLatencyGate(t *testing.T) {
 				})).Return(nil).Once()
 				publisher.EXPECT().Publish(mock.Anything, event.InvalidateGatewayDataEvent{GatewayID: gwID.String()}).Return(nil).Once()
 			}
-			gate := &recordingGate{err: tc.gateErr}
+			gate := appconsumermocks.NewLatencyDataPlaneGate(t)
+			if tc.wantCalls > 0 {
+				gate.EXPECT().RequireLowestLatency(mock.Anything, gwID).Return(tc.gateErr).Times(tc.wantCalls)
+			}
 			creator := appconsumer.NewCreator(repo, registryRepo, gatewaymocks.NewRepository(t), newCacheManager(), publisher, newTestLogger(), nil,
 				appconsumer.WithLatencyDataPlaneGate(gate))
 
@@ -192,7 +186,6 @@ func TestCreator_Create_LowestLatencyGate(t *testing.T) {
 				ModelPolicies: domain.ModelPolicies{registryID: {Allowed: []string{"gpt-4o"}}},
 				LBConfig:      latencyLBConfig(registryID, tc.algo),
 			})
-			assert.Equal(t, tc.wantCalls, gate.calls)
 			if tc.wantErr {
 				assert.ErrorIs(t, err, domain.ErrDataPlaneTooOld)
 				return
@@ -212,7 +205,8 @@ func TestUpdater_Update_LowestLatencyGate(t *testing.T) {
 		existing := existingConsumer(gwID, registryID)
 		repo := repomocks.NewRepository(t)
 		repo.EXPECT().FindByID(mock.Anything, existing.ID).Return(existing, nil).Once()
-		gate := &recordingGate{err: domain.ErrDataPlaneTooOld}
+		gate := appconsumermocks.NewLatencyDataPlaneGate(t)
+		gate.EXPECT().RequireLowestLatency(mock.Anything, gwID).Return(domain.ErrDataPlaneTooOld).Once()
 		updater := appconsumer.NewUpdater(repo, registrymocks.NewRepository(t), authmocks.NewRepository(t), newCacheManager(),
 			cachemocks.NewEventPublisher(t), newTestLogger(), nil, appconsumer.WithLatencyDataPlaneGate(gate))
 
@@ -222,7 +216,32 @@ func TestUpdater_Update_LowestLatencyGate(t *testing.T) {
 			ModelPolicies: ptr(domain.ModelPolicies{registryID: {Allowed: []string{"gpt-4o"}}}),
 		})
 		assert.ErrorIs(t, err, domain.ErrDataPlaneTooOld)
-		assert.Equal(t, 1, gate.calls)
+	})
+
+	t.Run("an lb_config write that omits latency keeps the stored settings", func(t *testing.T) {
+		t.Parallel()
+		tuned := domain.LBLatency{Metric: "ttfb", WindowSeconds: 60, TolerancePct: 5, ExplorationPct: 1}
+		existing := existingConsumer(gwID, registryID)
+		existing.ModelPolicies = domain.ModelPolicies{registryID: {Allowed: []string{"gpt-4o"}}}
+		existing.LBConfig = latencyLBConfig(registryID, algorithm.LowestLatency)
+		existing.LBConfig.Latency = &tuned
+		repo := repomocks.NewRepository(t)
+		repo.EXPECT().FindByID(mock.Anything, existing.ID).Return(existing, nil).Once()
+		repo.EXPECT().Update(mock.Anything, mock.MatchedBy(func(c *domain.Consumer) bool {
+			return c.LBConfig.Latency != nil && *c.LBConfig.Latency == tuned
+		}), mock.Anything, mock.Anything).Return(nil).Once()
+		publisher := cachemocks.NewEventPublisher(t)
+		publisher.EXPECT().Publish(mock.Anything, event.InvalidateGatewayDataEvent{GatewayID: gwID.String()}).Return(nil).Once()
+		gate := appconsumermocks.NewLatencyDataPlaneGate(t)
+		gate.EXPECT().RequireLowestLatency(mock.Anything, gwID).Return(nil).Once()
+		updater := appconsumer.NewUpdater(repo, registrymocks.NewRepository(t), authmocks.NewRepository(t), newCacheManager(),
+			publisher, newTestLogger(), nil, appconsumer.WithLatencyDataPlaneGate(gate))
+
+		_, err := updater.Update(context.Background(), appconsumer.UpdateInput{
+			ID:       existing.ID,
+			LBConfig: latencyLBConfig(registryID, algorithm.LowestLatency),
+		})
+		require.NoError(t, err)
 	})
 
 	t.Run("an edit without lb_config skips the gate", func(t *testing.T) {
@@ -237,13 +256,12 @@ func TestUpdater_Update_LowestLatencyGate(t *testing.T) {
 		}), mock.Anything, mock.Anything).Return(nil).Once()
 		publisher := cachemocks.NewEventPublisher(t)
 		publisher.EXPECT().Publish(mock.Anything, event.InvalidateGatewayDataEvent{GatewayID: gwID.String()}).Return(nil).Once()
-		gate := &recordingGate{err: domain.ErrDataPlaneTooOld}
+		gate := appconsumermocks.NewLatencyDataPlaneGate(t)
 		updater := appconsumer.NewUpdater(repo, registrymocks.NewRepository(t), authmocks.NewRepository(t), newCacheManager(),
 			publisher, newTestLogger(), nil, appconsumer.WithLatencyDataPlaneGate(gate))
 
 		name := "renamed"
 		_, err := updater.Update(context.Background(), appconsumer.UpdateInput{ID: existing.ID, Name: &name})
-		require.NoError(t, err)
-		assert.Zero(t, gate.calls)
+		require.NoError(t, err, "the mock fails the test on any gate call")
 	})
 }

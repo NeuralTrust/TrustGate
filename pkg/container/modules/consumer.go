@@ -76,8 +76,11 @@ func provideConsumerServices(c *container.Container) error {
 	if err := provideConsumerRepositoryViews(c); err != nil {
 		return err
 	}
-	if err := c.Provide(func(gateways gatewaydomain.Repository, conns *configsyncconnrepo.Repository) appconsumer.LatencyDataPlaneGate {
-		return appconsumer.NewLatencyDataPlaneGate(gateways, conns, nil)
+	if err := c.Provide(func(p latencyGateParams) appconsumer.LatencyDataPlaneGate {
+		if p.Conns == nil {
+			return nil
+		}
+		return appconsumer.NewLatencyDataPlaneGate(p.Gateways, p.Conns, nil)
 	}); err != nil {
 		return err
 	}
@@ -155,6 +158,14 @@ func provideConsumerServices(c *container.Container) error {
 		return err
 	}
 	return nil
+}
+
+// latencyGateParams takes the connection repository as optional because only
+// the control plane registers it; a graph without it has no gate.
+type latencyGateParams struct {
+	dig.In
+	Gateways gatewaydomain.Repository
+	Conns    *configsyncconnrepo.Repository `optional:"true"`
 }
 
 // apiKeyConsumersParams takes the vault as optional because a plane can be

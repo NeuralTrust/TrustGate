@@ -246,7 +246,7 @@ func (s *LowestLatency) selection(sr scoredRoute, reason routingdomain.Selection
 }
 
 func (s *LowestLatency) key(route routingdomain.Route) latency.Key {
-	return latency.Key{RegistryID: route.RegistryID(), Model: selectionModel(route), Metric: s.cfg.Metric}
+	return latency.Key{RegistryID: route.RegistryID(), Model: selectionModel(route), Metric: s.cfg.Metric, Window: s.cfg.Window}
 }
 
 // selectionModel is the model a pool route sends when the client names none:

@@ -9249,7 +9249,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "latency": {
-                    "description": "Latency tunes the lowest-latency algorithm. Omitted fields take their\ndefaults, and so does an omitted block.",
+                    "description": "Latency tunes the lowest-latency algorithm. Omitted fields take their\ndefaults. An omitted block takes the defaults on create and keeps the\nstored settings on update.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBLatencyRequest"

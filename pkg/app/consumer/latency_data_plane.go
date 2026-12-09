@@ -32,6 +32,8 @@ type InstanceLister interface {
 
 // LatencyDataPlaneGate refuses a lowest-latency pool on a gateway whose data
 // plane would not run it.
+//
+//go:generate mockery --name=LatencyDataPlaneGate --dir=. --output=./mocks --filename=consumer_latency_data_plane_gate_mock.go --case=underscore --with-expecter
 type LatencyDataPlaneGate interface {
 	RequireLowestLatency(ctx context.Context, gatewayID ids.GatewayID) error
 }

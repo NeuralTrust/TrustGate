@@ -173,6 +173,35 @@ func TestLBConfig_Normalize(t *testing.T) {
 	none.Normalize()
 }
 
+func TestLBConfig_KeepLatencyFrom(t *testing.T) {
+	t.Parallel()
+	registryID := ids.New[ids.RegistryKind]()
+	tuned := LBLatency{Metric: latency.MetricTTFB, WindowSeconds: 60, TolerancePct: 5, ExplorationPct: 1, ExposeRouteHeader: true}
+	explicit := DefaultLBLatency()
+	tests := []struct {
+		name string
+		next *LBConfig
+		prev *LBConfig
+		want *LBLatency
+	}{
+		{name: "omitted block keeps the previous settings", next: latencyPool(registryID, algorithm.LowestLatency, nil), prev: latencyPool(registryID, algorithm.LowestLatency, &tuned), want: &tuned},
+		{name: "explicit block wins", next: latencyPool(registryID, algorithm.LowestLatency, &explicit), prev: latencyPool(registryID, algorithm.LowestLatency, &tuned), want: &explicit},
+		{name: "switching to lowest-latency starts from scratch", next: latencyPool(registryID, algorithm.LowestLatency, nil), prev: latencyPool(registryID, algorithm.RoundRobin, &tuned)},
+		{name: "leaving lowest-latency drops the block", next: latencyPool(registryID, algorithm.RoundRobin, nil), prev: latencyPool(registryID, algorithm.LowestLatency, &tuned)},
+		{name: "no previous pool", next: latencyPool(registryID, algorithm.LowestLatency, nil)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.next.KeepLatencyFrom(tc.prev)
+			assert.Equal(t, tc.want, tc.next.Latency)
+			if tc.want != nil && tc.prev != nil && tc.prev.Latency != nil && tc.next.Latency != nil {
+				assert.NotSame(t, tc.prev.Latency, tc.next.Latency, "the kept block is a copy")
+			}
+		})
+	}
+}
+
 func TestLBConfig_UsesLowestLatency(t *testing.T) {
 	t.Parallel()
 	registryID := ids.New[ids.RegistryKind]()

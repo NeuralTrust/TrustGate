@@ -72,7 +72,7 @@ func (s *latencySetup) forwarder(invoker appproxy.ProviderInvoker) appproxy.Forw
 }
 
 func (s *latencySetup) estimate(reg *registrydomain.Registry, metric latencydomain.Metric) (latency.Estimate, bool) {
-	return s.store.Estimate(latency.Key{RegistryID: reg.ID, Model: latencyModel, Metric: metric})
+	return s.store.Estimate(latency.Key{RegistryID: reg.ID, Model: latencyModel, Metric: metric, Window: latencydomain.DefaultWindow})
 }
 
 func (s *latencySetup) markDown(t *testing.T, reg *registrydomain.Registry, since time.Time) {
@@ -139,7 +139,7 @@ func TestForward_LowestLatencyPenalisesTimeouts(t *testing.T) {
 	gatewayID := ids.New[ids.GatewayKind]()
 	bk := backendFor(gatewayID, "openai")
 	rc := lowestLatencyConsumer(gatewayID, bk)
-	key := latency.Key{RegistryID: bk.ID, Model: latencyModel, Metric: latencydomain.MetricE2E}
+	key := latency.Key{RegistryID: bk.ID, Model: latencyModel, Metric: latencydomain.MetricE2E, Window: latencydomain.DefaultWindow}
 	setup.store.Record(key, 100, latencydomain.DefaultWindow)
 
 	invoker := proxymocks.NewProviderInvoker(t)
@@ -202,7 +202,7 @@ func TestForward_LowestLatencyMeasuresStreamsAtTheirEnd(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.NotNil(t, res.Stream)
-			key := latency.Key{RegistryID: bk.ID, Model: latencyModel, Metric: latencydomain.MetricE2E}
+			key := latency.Key{RegistryID: bk.ID, Model: latencyModel, Metric: latencydomain.MetricE2E, Window: latencydomain.DefaultWindow}
 			if tc.penalised {
 				setup.store.Record(key, 100, latencydomain.DefaultWindow)
 			}

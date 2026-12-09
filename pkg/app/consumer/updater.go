@@ -137,6 +137,7 @@ func (u *updater) Update(ctx context.Context, in UpdateInput) (*domain.Consumer,
 			return nil, err
 		}
 		resolveLBConfigSecrets(in.LBConfig, existing.LBConfig)
+		in.LBConfig.KeepLatencyFrom(existing.LBConfig)
 		existing.LBConfig = in.LBConfig
 	}
 	if in.Headers != nil {

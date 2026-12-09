@@ -70,6 +70,21 @@ func (l *LBConfig) Normalize() {
 	l.Latency = &defaults
 }
 
+// KeepLatencyFrom carries the latency settings of the previous lowest-latency
+// pool onto a lowest-latency write that omits them, so an edit of the members
+// does not reset a tuned window or tolerance. An explicit empty block still
+// resets to the defaults.
+func (l *LBConfig) KeepLatencyFrom(prev *LBConfig) {
+	if l == nil || prev == nil || l.Latency != nil || prev.Latency == nil {
+		return
+	}
+	if l.Algorithm != algorithm.LowestLatency || prev.Algorithm != algorithm.LowestLatency {
+		return
+	}
+	kept := *prev.Latency
+	l.Latency = &kept
+}
+
 func (l LBConfig) Value() (driver.Value, error) {
 	return json.Marshal(l)
 }

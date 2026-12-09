@@ -93,6 +93,13 @@ func TestConsumerLatencySettings_DefaultsAndRoundTrip(t *testing.T) {
 		"prefer_cheaper":      true,
 		"expose_route_header": false,
 	}, consumerLatency(t, f.gatewayID, f.consumerID), "explicit zero and false values survive, omitted ones take defaults")
+	tuned := consumerLatency(t, f.gatewayID, f.consumerID)
+
+	UpdateConsumer(t, f.gatewayID, f.consumerID, map[string]any{"lb_config": latencyLBConfig(f, "lowest-latency", nil)})
+	assert.Equal(t, tuned, consumerLatency(t, f.gatewayID, f.consumerID), "an update that omits the block keeps the stored settings")
+
+	UpdateConsumer(t, f.gatewayID, f.consumerID, map[string]any{"lb_config": latencyLBConfig(f, "lowest-latency", map[string]any{})})
+	assert.Equal(t, float64(20), consumerLatency(t, f.gatewayID, f.consumerID)["tolerance_pct"], "an empty block resets to the defaults")
 
 	UpdateConsumer(t, f.gatewayID, f.consumerID, map[string]any{"lb_config": latencyLBConfig(f, "round-robin", nil)})
 	lb, ok := getConsumer(t, f.gatewayID, f.consumerID)["lb_config"].(map[string]any)

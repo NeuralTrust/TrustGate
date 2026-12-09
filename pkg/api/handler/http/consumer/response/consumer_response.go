@@ -84,17 +84,6 @@ type LBConfigResponse struct {
 	Latency         *LBLatencyResponse          `json:"latency,omitempty"`
 }
 
-// LBLatencyResponse is the lowest-latency settings block of lb_config, with
-// defaults applied.
-type LBLatencyResponse struct {
-	Metric            string  `json:"metric" enums:"e2e,ttfb,tpot" example:"e2e"`
-	WindowSeconds     int     `json:"window_seconds" example:"300"`
-	TolerancePct      float64 `json:"tolerance_pct" example:"20"`
-	ExplorationPct    float64 `json:"exploration_pct" example:"2"`
-	PreferCheaper     bool    `json:"prefer_cheaper" example:"false"`
-	ExposeRouteHeader bool    `json:"expose_route_header" example:"true"`
-}
-
 type SmartRoutingConfigResponse struct {
 	SR1   *SR1ConfigResponse         `json:"sr1,omitempty"`
 	Tiers []SmartRoutingTierResponse `json:"tiers"`
@@ -222,20 +211,6 @@ func fromLBConfig(config *domain.LBConfig) *LBConfigResponse {
 		EmbeddingConfig: embedding,
 		SmartRouting:    fromSmartRouting(config.SmartRouting),
 		Latency:         fromLatency(config.Latency),
-	}
-}
-
-func fromLatency(config *domain.LBLatency) *LBLatencyResponse {
-	if config == nil {
-		return nil
-	}
-	return &LBLatencyResponse{
-		Metric:            string(config.Metric),
-		WindowSeconds:     config.WindowSeconds,
-		TolerancePct:      config.TolerancePct,
-		ExplorationPct:    config.ExplorationPct,
-		PreferCheaper:     config.PreferCheaper,
-		ExposeRouteHeader: config.ExposeRouteHeader,
 	}
 }
 

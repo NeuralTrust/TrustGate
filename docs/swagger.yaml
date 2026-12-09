@@ -696,7 +696,8 @@ definitions:
         - $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBLatencyRequest'
         description: |-
           Latency tunes the lowest-latency algorithm. Omitted fields take their
-          defaults, and so does an omitted block.
+          defaults. An omitted block takes the defaults on create and keeps the
+          stored settings on update.
       members:
         items:
           $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBPoolMemberRequest'
