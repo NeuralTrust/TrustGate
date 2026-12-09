@@ -29,7 +29,9 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/algorithm"
+	latencydomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing/latency"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer/latency"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -47,10 +49,14 @@ type Pool struct {
 	Algorithm          string
 	EmbeddingConfig    *registry.EmbeddingConfig
 	SmartRoutingConfig *registry.SmartRoutingConfig
+	// LatencyConfig tunes lowest-latency; nil means the defaults.
+	LatencyConfig *latencydomain.Config
 }
 
 type LoadBalancer struct {
 	strategy         Strategy
+	healthAware      HealthAware
+	observer         LatencyObserver
 	logger           *slog.Logger
 	cache            RedisProvider
 	poolID           string
@@ -87,6 +93,7 @@ func NewLoadBalancer(
 		Routes:             pool.Routes,
 		EmbeddingConfig:    embeddingCfg,
 		SmartRoutingConfig: pool.SmartRoutingConfig,
+		LatencyConfig:      pool.LatencyConfig,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create load balancing strategy: %w", err)
@@ -97,7 +104,7 @@ func NewLoadBalancer(
 	for _, b := range poolRegistries {
 		backendIDs = append(backendIDs, b.ID.String())
 		retryAfter := time.Duration(0)
-		if pool.Algorithm == algorithm.SmartRouting {
+		if readmitsUnhealthy(pool.Algorithm) {
 			retryAfter = defaultSmartHealthRetryInterval
 			if checks := b.HealthChecks(); checks != nil && checks.Interval > 0 {
 				retryAfter = time.Duration(checks.Interval) * time.Second
@@ -106,8 +113,12 @@ func NewLoadBalancer(
 		healthRetryAfter = append(healthRetryAfter, retryAfter)
 	}
 
+	healthAware, _ := strategy.(HealthAware)
+	observer, _ := strategy.(LatencyObserver)
 	lb := &LoadBalancer{
 		strategy:         strategy,
+		healthAware:      healthAware,
+		observer:         observer,
 		logger:           logger,
 		cache:            cacheClient,
 		poolID:           pool.ID,
@@ -122,6 +133,14 @@ func NewLoadBalancer(
 	}
 	go lb.processSuccessReports()
 	return lb, nil
+}
+
+// readmitsUnhealthy reports whether an unhealthy registry is offered again
+// once its health-check interval has passed since it was marked down, so a
+// recovered destination comes back without waiting for its health key to
+// expire.
+func readmitsUnhealthy(name string) bool {
+	return name == algorithm.SmartRouting || name == algorithm.LowestLatency
 }
 
 func (lb *LoadBalancer) Routes() []routingdomain.Route {
@@ -228,7 +247,7 @@ func (lb *LoadBalancer) NextRoute(
 		attempts = 1
 	}
 	health := lb.healthMap(ctx)
-	if lb.Algorithm() == algorithm.SmartRouting {
+	if lb.healthAware != nil {
 		filtered := make(map[routingdomain.RouteKey]struct{}, len(exclude)+len(lb.routes))
 		for key := range exclude {
 			filtered[key] = struct{}{}
@@ -240,7 +259,7 @@ func (lb *LoadBalancer) NextRoute(
 		}
 		route := lb.strategy.Next(ctx, req, filtered)
 		if route == nil {
-			return nil, routingdomain.ErrSR1PolicyExhausted
+			return nil, lb.healthAware.NoRouteError()
 		}
 		return route, nil
 	}
@@ -266,42 +285,128 @@ func (lb *LoadBalancer) NextRoute(
 	return nil, fmt.Errorf("no available routes")
 }
 
-// healthMap fetches the health status of every backend in the pool with one
-// pipelined round trip of single-key GETs, avoiding a round trip per candidate
-// on the hot path. It is not an MGET: the keys hash to different slots, which a
-// cluster-mode Redis rejects with CROSSSLOT. It returns nil when Redis is
-// unavailable so callers fail open.
-func (lb *LoadBalancer) healthMap(ctx context.Context) map[string]bool {
-	redisClient := lb.cache.RedisClient()
-	if redisClient == nil || len(lb.backendIDs) == 0 {
+// ObservesLatency reports whether the strategy learns from call latencies, so
+// the forwarder measures a call only when someone reads the measurement.
+func (lb *LoadBalancer) ObservesLatency() bool {
+	return lb.observer != nil
+}
+
+// ReportLatency hands what the forwarder observed of a call to route to the
+// strategy. It does nothing for a strategy that does not route by latency.
+func (lb *LoadBalancer) ReportLatency(route routingdomain.Route, obs latency.Observation) {
+	if lb.observer != nil {
+		lb.observer.Observe(route, obs)
+	}
+}
+
+// LastResort returns, for a health-aware strategy whose pool has no healthy
+// route left, the unhealthy route not in exclude that was marked down longest
+// ago: the one most likely to have recovered. The request fails open on it
+// rather than being refused. It returns nil when there is no such route.
+func (lb *LoadBalancer) LastResort(
+	ctx context.Context,
+	exclude map[routingdomain.RouteKey]struct{},
+) *routingdomain.Route {
+	if lb.healthAware == nil {
 		return nil
 	}
-	keys := make([]string, len(lb.backendIDs))
-	for i, id := range lb.backendIDs {
-		keys[i] = healthKey(id)
+	raws, ok := lb.healthRecords(ctx)
+	if !ok {
+		return nil
+	}
+	downSince := make(map[string]time.Time, len(raws))
+	now := time.Now()
+	for i, raw := range raws {
+		if parseHealthForSelection(raw, lb.healthRetryAfter[i], now) {
+			continue
+		}
+		downSince[lb.backendIDs[i]] = parseLastCheck(raw)
+	}
+	var chosen *routingdomain.Route
+	var oldest time.Time
+	for i := range lb.routes {
+		route := lb.routes[i]
+		if route.Registry == nil {
+			continue
+		}
+		if _, skip := exclude[route.Key()]; skip {
+			continue
+		}
+		since, down := downSince[route.Registry.ID.String()]
+		if !down {
+			continue
+		}
+		if chosen == nil || since.Before(oldest) {
+			chosen, oldest = &route, since
+		}
+	}
+	if chosen != nil {
+		lb.logger.Info("no healthy route left; trying the route marked down longest ago",
+			slog.String("registry_id", chosen.Registry.ID.String()),
+			slog.String("model", chosen.Model),
+		)
+	}
+	return chosen
+}
+
+// healthMap fetches the health status of every backend in the pool. It
+// returns nil when Redis is unavailable so callers fail open.
+func (lb *LoadBalancer) healthMap(ctx context.Context) map[string]bool {
+	raws, ok := lb.healthRecords(ctx)
+	if !ok {
+		return nil
+	}
+	health := make(map[string]bool, len(lb.backendIDs))
+	now := time.Now()
+	for i, raw := range raws {
+		health[lb.backendIDs[i]] = parseHealthForSelection(raw, lb.healthRetryAfter[i], now)
+	}
+	return health
+}
+
+// healthRecords reads the stored health of every backend in the pool, in
+// backendIDs order, with one pipelined round trip of single-key GETs, avoiding
+// a round trip per candidate on the hot path. It is not an MGET: the keys hash
+// to different slots, which a cluster-mode Redis rejects with CROSSSLOT. A
+// missing key reads as nil; ok is false when Redis is unavailable.
+func (lb *LoadBalancer) healthRecords(ctx context.Context) ([]any, bool) {
+	redisClient := lb.cache.RedisClient()
+	if redisClient == nil || len(lb.backendIDs) == 0 {
+		return nil, false
 	}
 	pipe := redisClient.Pipeline()
-	cmds := make([]*redis.StringCmd, len(keys))
-	for i, key := range keys {
-		cmds[i] = pipe.Get(ctx, key)
+	cmds := make([]*redis.StringCmd, len(lb.backendIDs))
+	for i, id := range lb.backendIDs {
+		cmds[i] = pipe.Get(ctx, healthKey(id))
 	}
 	// Exec returns the first command error, including redis.Nil for a missing
 	// key; each command is inspected below instead.
 	_, _ = pipe.Exec(ctx)
-	health := make(map[string]bool, len(lb.backendIDs))
-	now := time.Now()
+	raws := make([]any, len(cmds))
 	for i, cmd := range cmds {
 		raw, err := cmd.Result()
 		switch {
 		case err == nil:
-			health[lb.backendIDs[i]] = parseHealthForSelection(raw, lb.healthRetryAfter[i], now)
+			raws[i] = raw
 		case errors.Is(err, redis.Nil):
-			health[lb.backendIDs[i]] = parseHealthForSelection(nil, lb.healthRetryAfter[i], now)
+			raws[i] = nil
 		default:
-			return nil
+			return nil, false
 		}
 	}
-	return health
+	return raws, true
+}
+
+func parseLastCheck(v any) time.Time {
+	raw, ok := v.(string)
+	if !ok {
+		return time.Time{}
+	}
+	var status struct{ LastCheck time.Time }
+	if err := json.Unmarshal([]byte(raw), &status); err != nil {
+		return time.Time{}
+	}
+	return status.LastCheck
 }
 
 const defaultSmartHealthRetryInterval = 30 * time.Second
