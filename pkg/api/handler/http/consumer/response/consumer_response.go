@@ -100,6 +100,7 @@ type LBPoolMemberResponse struct {
 	Models     []string       `json:"models,omitempty"`
 	Model      string         `json:"model,omitempty"`
 	Weight     *int           `json:"weight,omitempty"`
+	Group      string         `json:"group,omitempty" example:"claude-sonnet"`
 }
 
 type EmbeddingConfigResponse struct {
@@ -193,6 +194,7 @@ func fromLBConfig(config *domain.LBConfig) *LBConfigResponse {
 			Models:     member.Models,
 			Model:      member.Model,
 			Weight:     member.Weight,
+			Group:      member.Group,
 		})
 	}
 	var embedding *EmbeddingConfigResponse

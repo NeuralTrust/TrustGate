@@ -32,6 +32,9 @@ type LBPoolMember struct {
 	Models     []string       `json:"models,omitempty"`
 	Model      string         `json:"model,omitempty"`
 	Weight     *int           `json:"weight,omitempty"`
+	// Group declares this member equivalent to the other members with the same
+	// label: the same underlying model, for example on another registry or region.
+	Group string `json:"group,omitempty"`
 }
 
 func (m LBPoolMember) RouteModel() string {
@@ -123,6 +126,9 @@ func (l *LBConfig) Validate(inline ModelPolicies) error {
 		}
 	}
 	if err := l.validateRouteIdentity(); err != nil {
+		return err
+	}
+	if err := l.validateGroups(name); err != nil {
 		return err
 	}
 	if name != algorithm.LowestLatency && l.Latency != nil {

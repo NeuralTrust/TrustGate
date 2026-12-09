@@ -171,3 +171,36 @@ func TestResolver_AutoKeepsRegistryWhoseDefaultComesFromAMember(t *testing.T) {
 		t.Fatalf("candidates = %v, want the registry to survive auto filtering", cs.Registries())
 	}
 }
+
+func TestBuildPoolRoutes_CarriesMemberGroup(t *testing.T) {
+	t.Parallel()
+	west := newRegistry("bedrock")
+	central := newRegistry("bedrock")
+	policies := consumerdomain.ModelPolicies{
+		west.ID:    {Allowed: []string{"model-west", "model-solo"}},
+		central.ID: {Allowed: []string{"model-central"}},
+	}
+	rc := inlineConsumer([]*registrydomain.Registry{west, central}, policies, &consumerdomain.LBConfig{
+		Enabled:   true,
+		Algorithm: "lowest-latency",
+		Members: []consumerdomain.LBPoolMember{
+			{RegistryID: west.ID, Model: "model-west", Group: "family"},
+			{RegistryID: central.ID, Model: "model-central", Group: "family"},
+			{RegistryID: west.ID, Model: "model-solo"},
+		},
+	})
+
+	routes := approuting.BuildPoolRoutes(rc)
+
+	if len(routes) != 3 {
+		t.Fatalf("routes = %d, want 3", len(routes))
+	}
+	for i, want := range []string{"family", "family", ""} {
+		if routes[i].Group != want {
+			t.Fatalf("routes[%d].Group = %q, want %q", i, routes[i].Group, want)
+		}
+	}
+	if want := (routingdomain.RouteKey{RegistryID: west.ID, Model: "model-west"}); routes[0].Key() != want {
+		t.Fatalf("routes[0] key = %+v, want %+v: the group must not change the route identity", routes[0].Key(), want)
+	}
+}

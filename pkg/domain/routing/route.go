@@ -32,6 +32,10 @@ type Route struct {
 	Allowed  []string
 	Default  string
 	Weight   int
+	// Group is the equivalence group of the pool member this route came from;
+	// routes sharing it serve the same underlying model, for example on
+	// different registries or regions.
+	Group string
 }
 
 func (r Route) Key() RouteKey {
