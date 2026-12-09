@@ -355,3 +355,50 @@ func TestBuilder_MCPListsAProgramsCalls(t *testing.T) {
 	}, evt.MCP.Calls[0])
 	assert.Equal(t, "NotAllowedError", evt.MCP.Calls[1].Error, "only the error's name, never what its message quoted")
 }
+
+func TestBuilder_MCPMarksTheGatewaysOwnTool(t *testing.T) {
+	tests := []struct {
+		name string
+		tool string
+		meta bool
+	}{
+		{name: "a gateway tool", tool: "trustgate_search", meta: true},
+		{name: "a catalog tool", tool: "microsoft_docs_search", meta: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rt := trace.New("trace-"+tt.tool, trace.Metadata{GatewayID: "gw-1", Kind: events.KindMCP})
+			_ = rt.AddSpan(mcpSpan("tools/call", &trace.MCPAttrs{Method: "tools/call", Operation: "tool", Tool: tt.tool}, time.Millisecond))
+			if tt.meta {
+				rt.MarkMetaTool()
+			}
+			req := &infracontext.RequestContext{GatewayID: "gw-1", Method: "POST", Path: "/mcp"}
+			resp := &infracontext.ResponseContext{StatusCode: http.StatusOK}
+			start := time.UnixMilli(3_000_000)
+
+			evt := newBuilder(appcatalog.Pricing{}).Build(context.Background(), rt, req, resp, start, start.Add(time.Millisecond))
+
+			require.NotNil(t, evt.MCP)
+			assert.Equal(t, tt.meta, evt.MCP.MetaTool)
+		})
+	}
+}
+
+func TestBuilder_MCPMarksAProgramNotTheToolsItCalled(t *testing.T) {
+	rt := trace.New("trace-program-meta", trace.Metadata{GatewayID: "gw-1", Kind: events.KindMCP})
+	_ = rt.AddSpan(mcpSpan("tools/call", &trace.MCPAttrs{Method: "tools/call", Operation: "tool", Tool: "trustgate_query"}, 300*time.Millisecond))
+	_ = rt.AddSpan(mcpSpan("tools/call", &trace.MCPAttrs{
+		Method: "tools/call", Operation: "tool", Tool: "linear_list_issues", RegistryID: "reg-1", Program: "trustgate_query",
+	}, 80*time.Millisecond))
+	rt.MarkMetaTool()
+	req := &infracontext.RequestContext{GatewayID: "gw-1", Method: "POST", Path: "/mcp"}
+	resp := &infracontext.ResponseContext{StatusCode: http.StatusOK}
+	start := time.UnixMilli(4_000_000)
+
+	evt := newBuilder(appcatalog.Pricing{}).Build(context.Background(), rt, req, resp, start, start.Add(400*time.Millisecond))
+
+	require.NotNil(t, evt.MCP)
+	assert.Equal(t, "trustgate_query", evt.MCP.Tool, "the flag names the program's own tool")
+	assert.True(t, evt.MCP.MetaTool)
+	require.Len(t, evt.MCP.Calls, 1, "the tools the program called stay apart, and carry no flag")
+}

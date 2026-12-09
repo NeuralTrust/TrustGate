@@ -52,6 +52,7 @@ const (
 	attrMCPCatalogCode       = "trustgate.mcp.catalog_code"
 	attrMCPTransport         = "trustgate.mcp.transport"
 	attrMCPTool              = "trustgate.mcp.tool"
+	attrMCPMetaTool          = "trustgate.mcp.meta_tool"
 	attrMCPUpstreamTool      = "trustgate.mcp.upstream_tool"
 	attrMCPPrompt            = "trustgate.mcp.prompt"
 	attrMCPResourceURI       = "trustgate.mcp.resource_uri"
@@ -213,6 +214,9 @@ func eventToRecord(evt *events.Event) otellog.Record {
 		appendStr(attrMCPCatalogCode, evt.MCP.CatalogCode)
 		appendStr(attrMCPTransport, evt.MCP.Transport)
 		appendStr(attrMCPTool, evt.MCP.Tool)
+		if evt.MCP.MetaTool {
+			attrs = append(attrs, attribute.Bool(attrMCPMetaTool, true))
+		}
 		appendStr(attrMCPUpstreamTool, evt.MCP.UpstreamTool)
 		appendStr(attrMCPPrompt, evt.MCP.Prompt)
 		appendStr(attrMCPResourceURI, evt.MCP.ResourceURI)

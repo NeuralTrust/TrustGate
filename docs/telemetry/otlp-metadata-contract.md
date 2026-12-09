@@ -92,6 +92,7 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `trustgate.mcp.catalog_code` | `mcp.catalog_code` |
 | `trustgate.mcp.transport` | `mcp.transport` |
 | `trustgate.mcp.tool` | `mcp.tool` (exposed tool name as the client called it) |
+| `trustgate.mcp.meta_tool` | `mcp.meta_tool` (bool; `true` when the gateway answered the call with its own tool, such as `trustgate_search`, rather than a registered server's. Omitted otherwise, including a `trustgate_call` that ran a server's tool) |
 | `trustgate.mcp.upstream_tool` | `mcp.upstream_tool` (upstream tool name when it differs) |
 | `trustgate.mcp.prompt` | `mcp.prompt` |
 | `trustgate.mcp.resource_uri` | `mcp.resource_uri` |
