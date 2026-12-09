@@ -713,7 +713,7 @@ func (r *credentialResolver) consentRequired(
 	// server's. The answer is still "consent required", but the caller will
 	// discard it unless this server owns the name, and the owning path does
 	// not probe — so minting a ticket here would hand out a connect link
-	// nobody is going to see (ENG-2178).
+	// nobody is going to see.
 	if resolveProbe(ctx) {
 		return &ConsentRequiredError{Provider: provider, Path: consumerPath, Cause: cause}
 	}
@@ -721,8 +721,8 @@ func (r *credentialResolver) consentRequired(
 	var err error
 	if code := storeServerCode(rc, reg); code != "" {
 		// Pin the ticket to the persisted shelf. An empty id is read as the
-		// first row of the code, so a tools/call on instance B opened Connect
-		// for instance A (ENG-2471).
+		// first row of the code, so a tools/call on one instance would open
+		// Connect for another instance of the same server.
 		ticket, err = r.connect.CreateServerTicket(ctx, rc.Consumer.GatewayID, principalSub, consumerPath, code, storeConnectInstanceID(reg))
 	} else {
 		ticket, err = r.connect.CreateTicket(ctx, rc.Consumer.GatewayID, principalSub, consumerPath)
