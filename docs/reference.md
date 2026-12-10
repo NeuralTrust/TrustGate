@@ -38,6 +38,7 @@ The other types are served by the providers that offer them:
 | Images | `/v1/images/generations`, `/edits`, `/variations` | OpenAI, Azure OpenAI / Foundry, OpenRouter, OpenAI-compatible endpoints |
 | Speech: text-to-speech | `/v1/audio/speech` | OpenAI, Azure OpenAI / Foundry, Groq, Mistral, OpenRouter, OpenAI-compatible endpoints |
 | Speech: speech-to-text | `/v1/audio/transcriptions` | OpenAI, Azure OpenAI / Foundry, Groq, Mistral, OpenRouter, OpenAI-compatible endpoints |
+| Files | `/v1/files` | OpenAI, Azure OpenAI / Foundry, OpenRouter, xAI, Mistral, Anthropic |
 
 ## Providers
 
@@ -79,7 +80,12 @@ stages before and after the request and the response, including on each streamed
 
 Most policies can enforce or observe (a dry run that still records);
 Per-Tool Rate Limiter and Tool Injection only enforce, and Rate Limiter can also
-throttle. Reference: [Policies](https://docs.neuraltrust.ai/trustgate/policies/overview).
+throttle. Model Allowlist and Tool Allowlist run like any other policy but are not
+returned by `GET /v1/policies-catalog`. Reference:
+[Policies](https://docs.neuraltrust.ai/trustgate/policies/overview). How a
+policy is narrowed to MCP registries, tools or groups is in
+[MCP policy scope](policies/mcp-scope.md), and the order in which plugins run is in
+[Policy execution order](policies/execution-order.md).
 
 Traffic labels, which classify requests without blocking them, are a gateway
 feature rather than a policy: see [traffic-labels.md](llm-proxy/traffic-labels.md).
