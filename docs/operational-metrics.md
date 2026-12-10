@@ -111,7 +111,7 @@ naming the program's tool.
 Reported by the TrustGuard plugin client.
 
 - `trustguard_evaluations_total`: TrustGuard `/v1/evaluate` answers by
-  `plugin`, `engine` (`v1` or `v2`) and `status_class`.
+  `plugin`, `engine` (`v1`, `v2` or `unknown`) and `status_class`.
 - `trustguard_evaluate_failures_total`: `/v1/evaluate` call failures by
   `reason`.
 - `trustguard_stream_evals_total`: per-block evaluations of streamed
