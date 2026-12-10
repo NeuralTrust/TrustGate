@@ -55,7 +55,7 @@ namespace: agentgateway
 images:
 - name: agentgateway
   newName: europe-west1-docker.pkg.dev/neuraltrust-app-dev/nt-docker/agentgateway
-  newTag: 217d8f30f75a9297369df39ef3ff00be7f1aafc6
+  newTag: 4f57af812bebc21e04df1656c3c0a5ab76a7a1cb
 configMapGenerator:
 - behavior: create
   envs:
