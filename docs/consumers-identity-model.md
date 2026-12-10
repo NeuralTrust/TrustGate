@@ -11,8 +11,7 @@ Status: gateway and app implemented (see §10) · Owner: [@vgmartinez](https://g
 > a property of the server's instance now (§12.3). Those sections are kept as
 > the reasoning that got here, not as a description of the code.
 
-Companion to `plan-b-mcp-store-and-identity.md`, which built the Store. This memo
-answers the question that memo left open: now that people are served by the
+This memo answers the question the Store left open: now that people are served by the
 Portal + Store + Access, **what is a consumer for, and what does identity mean
 inside it?** It starts from first principles and only then maps the result onto
 what exists today.
@@ -512,8 +511,7 @@ Invariants checked in this audit:
   consumer locks it down rather than opening it to every platform login.
 - Naming an end user needs no setting to be turned on: any application holding a
   machine credential may send the header, per call. Handing that pattern out
-  well is the SDK's job, not a per-consumer flag. Spec:
-  `trustgate-sdk-spec.md`.
+  well is the client's job, not a per-consumer flag.
 
 ## 12. Upstream MCP authentication for a machine consumer
 
@@ -957,7 +955,7 @@ server the user has but has not connected contributes nothing to it — the
 composer skips it on `ConsentRequiredError`, and on `ApplicationNotConnectedError`
 when the caller has no account there and cannot connect one, so the connected
 ones still federate (§12.3) and a surface left with none lists empty rather than
-failing (ENG-1787) — and neither does one that is down, or one whose tools the consumer's
+failing — and neither does one that is down, or one whose tools the consumer's
 toolkit turns away. The result is a list that is silent about exactly the servers
 someone needs to act on: an agent asked "can you query Notion?" sees no Notion
 tool and answers no, when the truth is "you have Notion, it needs one click".
