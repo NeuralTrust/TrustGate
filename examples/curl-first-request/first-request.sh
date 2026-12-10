@@ -62,7 +62,7 @@ info "Creating gateway 'demo'..."
 GW=$(curl -sf -X POST "$ADMIN/v1/gateways" \
     -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H "Content-Type: application/json" \
-    -d '{"name":"Demo Gateway","slug":"demo"}') || error "Failed to create gateway"
+    -d '{"slug":"demo"}') || error "Failed to create gateway"
 GW_ID=$(echo "$GW" | jq -r .id)
 GW_SLUG=$(echo "$GW" | jq -r .slug)
 ok "Gateway created: $GW_SLUG (ID: $GW_ID)"

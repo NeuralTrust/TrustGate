@@ -22,7 +22,7 @@ export OPENAI_API_KEY="sk-..."
 ## What it does
 
 1. Generates an admin JWT token
-2. Creates a gateway named "demo"
+2. Creates a gateway with the slug "demo"
 3. Registers OpenAI as an upstream provider
 4. Creates a consumer "my-app" bound to that registry
 5. Mints a consumer API key

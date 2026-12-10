@@ -27,7 +27,7 @@ This starts the Admin (`:8080`), Proxy (`:8081`), MCP (`:8082`) and Agent (`:808
 
 ## Environment Variables
 
-Most examples use these env vars (see `.env.example` in repo root):
+Most examples read these environment variables:
 
 | Variable | Description |
 |----------|-------------|
@@ -53,6 +53,8 @@ PY
 Or use the helper script:
 
 ```bash
+# From the repo root
+export SERVER_SECRET_KEY="$(grep ^SERVER_SECRET_KEY .env | cut -d= -f2-)"
 export ADMIN_TOKEN=$(TENANT_ID=demo-tenant ./scripts/generate_jwt_token.sh)
 ```
 
