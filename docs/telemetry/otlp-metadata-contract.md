@@ -17,7 +17,7 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | Bodies (metadata class) | Not emitted (no `trustgate.request.body` / `trustgate.response.body`) |
 | Bodies (raw class) | Emitted as `trustgate.request.body` / `trustgate.response.body` when an `otlp` exporter is declared under `exporters.raw[]` |
 | Policy chain | `policy_chain[]` on the Event is JSON-encoded in `trustgate.policy_chain` (evidence never included) |
-| Policy scope | `mcp.policy_scope` on the Event (MCP `tools/call` resolved against an upstream only) records how the consumer's scoped policies applied: `evaluated` counts them, `matched[]` lists the ids that entered the plan and `skipped[]` the ones left out with a `reason` (`destination`, `principal`, `except`). Unscoped policies never appear; `policy_chain[]` keeps listing only the plugins that ran. Absent on discovery, prompts, resources, meta-tools and on consumers without scoped plans. Not flattened to an OTLP attribute yet |
+| Policy scope | `mcp.policy_scope` on the Event (MCP `tools/call` resolved against an upstream only) records how the consumer's scoped policies applied: `evaluated` counts them, `matched[]` lists the ids that entered the plan and `skipped[]` the ones left out with a `reason` (`destination`, `principal`, `except`). Unscoped policies never appear; `policy_chain[]` keeps listing only the plugins that ran. Absent on discovery, prompts, resources, meta-tools and on consumers without scoped plans. Not flattened to an OTLP attribute |
 | `is_flagged` | Emitted as `trustgate.is_flagged` (bool). True when a plugin blocked, reported or throttled, failed, or answered 4xx/5xx. A `rate_limited` decision (a plan quota refusal) is not a flag, so count those through `policy_chain[]` |
 | Retention | `trustgate.retention.expires_at` on **both** classes, or on neither. Absent means the gateway has no stamped plan retention — the sink applies its own fallback |
 
@@ -52,12 +52,18 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `trustgate.tenant_id` | `tenant_id` |
 | `trustgate.consumer.id` | `consumer.id` |
 | `trustgate.consumer.name` | `consumer.name` |
-| `trustgate.auth.id` | `auth_id`: the id of the auth that authenticated an LLM proxy request (`/<slug>/v1/*` and `/store/v1/*`, where it is the personal key). Omitted when no auth id was resolved; MCP records do not carry it yet |
-| `trustgate.auth.kind` | `auth_kind`: what kind of api key `trustgate.auth.id` is. `personal` for a key a user owns (`/store/v1/*`: their personal key or a group key), `application` for any other api key. MCP records carry it too, with the same values (`personal` for a personal or group key on the MCP Store, `application` for an application key), although they do not carry `trustgate.auth.id` yet. Omitted for a credential that is not an api key (OAuth2/OIDC, mTLS, the playground), and on LLM records wherever `trustgate.auth.id` is |
-| `trustgate.auth.group_id` | `auth_group_id`: the directory group (the console's `DirectoryGroup` id) a group key is held for, which the request's spend is attributed to. Set on LLM and MCP records alike. Omitted for the owner's personal key, for application keys and for every other credential, so "no attribute" is the personal (no group) bucket of `personal` traffic |
+| `trustgate.auth.id` | `auth_id`: the id of the auth that authenticated an LLM proxy request (`/<slug>/v1/*` and `/store/v1/*`, where it is the personal key). Omitted when no auth id was resolved; MCP records do not carry it |
+| `trustgate.auth.kind` | `auth_kind`: what kind of api key `trustgate.auth.id` is. `personal` for a key a user owns (`/store/v1/*`: their personal key or a group key), `application` for any other api key. MCP records carry it too, with the same values (`personal` for a personal or group key on the MCP Store, `application` for an application key), although they do not carry `trustgate.auth.id`. Omitted for a credential that is not an api key (OAuth2/OIDC, mTLS, the playground), and on LLM records wherever `trustgate.auth.id` is |
+| `trustgate.auth.group_id` | `auth_group_id`: the id of the directory group a group key is held for, which the request's spend is attributed to. Set on LLM and MCP records alike. Omitted for the owner's personal key, for application keys and for every other credential, so "no attribute" is the personal (no group) bucket of `personal` traffic |
 | `trustgate.principal.subject` | `principal_subject` (inbound identity: OIDC `sub`, the API key name for an application key, or the key owner for a personal key) |
-| `trustgate.principal.method` | `principal_method`: how the caller authenticated (`api_key`, `personal_key`, `external_jwt`, `oauth`, `introspection`, `mtls`, `playground` for a console playground token, and the legacy `jwt` on events written before it was split). Omitted when the request was not authenticated |
+| `trustgate.principal.method` | `principal_method`: how the caller authenticated (`api_key`, `personal_key`, `external_jwt`, `oauth`, `introspection`, `mtls`, `playground` for a playground token). Omitted when the request was not authenticated |
 | `trustgate.principal.email` | `principal_email` (display identity: inbound JWT `email` / `upn` / email-shaped `preferred_username`, or the unique vault `account_ref` when that is an email) |
+| `trustgate.end_user` | The one value that stands for the end user: `end_user.id`, else `end_user.email`, else `end_user.name`. Emitted only when the request declared an end user (headers a client application forwards, or the OpenAI `user` field) and one of the three is non-empty. It is asserted by whoever holds the credential, not verified by the gateway: it attributes a request and never decides anything about it |
+| `trustgate.end_user.id` | `end_user.id` (omitted when empty or when no end user was declared) |
+| `trustgate.end_user.email` | `end_user.email` (same conditions) |
+| `trustgate.end_user.name` | `end_user.name` (same conditions) |
+| `trustgate.end_user.role` | `end_user.role` (same conditions) |
+| `trustgate.end_user.source` | `end_user.source`: the convention the values came from, `trustgate`, `open_webui`, `openai_user` or `neuraltrust` (the `X-NeuralTrust-End-User` header). Same conditions |
 | `trustgate.session_id` | `session_id`: the conversation id resolved by the session middleware (see [sessions](../llm-proxy/sessions.md)). Omitted when the request belongs to no conversation, i.e. a non-Responses request whose id the gateway generated; count sessions on distinct non-empty values |
 | `trustgate.turn_id` | `turn_id` |
 | `trustgate.ip` | `ip` |
@@ -69,6 +75,9 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `trustgate.status.is_timeout` | `status.is_timeout` (omitted when false) |
 | `trustgate.usage.total_tokens` | `usage.total_tokens` |
 | `trustgate.usage.cached_input_tokens` | `usage.cached_input_tokens` (when > 0) |
+| `trustgate.usage.cache_write_input_tokens` | `usage.cache_write_input_tokens` (when > 0; input tokens written to the provider's prompt cache) |
+| `trustgate.usage.cache_write_1h_input_tokens` | `usage.cache_write_1h_input_tokens` (when > 0; the cache-write tokens kept for the one-hour cache lifetime) |
+| `trustgate.usage.tool_use_input_tokens` | `usage.tool_use_input_tokens` (when > 0; input tokens the provider counts for tool use) |
 | `trustgate.usage.reasoning_output_tokens` | `usage.reasoning_output_tokens` (when > 0) |
 | `trustgate.cost.total_usd` | `cost.total_usd` (when cost present; registry pricing + catalog) |
 | `trustgate.cost.prompt_usd` | `cost.prompt_usd` (when cost present) |
@@ -78,9 +87,10 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `trustgate.latency.total_ms` | `latency.total_ms` |
 | `trustgate.latency.provider_ms` | `latency.provider_ms` (omitted when the request made no provider attempt; `0` is a real attempt under 1ms) |
 | `trustgate.latency.policies_ms` | `latency.policies_ms` |
+| `trustgate.latency.routing_ms` | `latency.routing_ms`: time spent selecting a route, summed over every route selection of the request, including those taken again to fail over between attempts. Always emitted; `0` when no route selection was timed |
 | `trustgate.latency.gateway_ms` | `latency.gateway_ms` |
 | `trustgate.is_flagged` | `is_flagged` (bool) |
-| `trustgate.security` | `security[]` string array (when non-empty) |
+| `trustgate.security` | `security[]` as JSON string, an array of strings (when non-empty) |
 | `trustgate.policy_chain` | `policy_chain[]` as JSON string (when non-empty) |
 | `trustgate.attempts` | `attempts[]` as JSON string (when non-empty) |
 | `trustgate.attempts.count` | `len(attempts)` (when non-empty) |
@@ -128,7 +138,7 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 
 ### Latency semantics
 
-The four latency attributes split the request wall clock into stages that can be acted on
+The latency attributes split the request wall clock into five stages that can be acted on
 separately:
 
 | Attribute | Meaning |
@@ -136,15 +146,18 @@ separately:
 | `total_ms` | Wall clock from the moment the gateway accepted the request until the response was written. |
 | `provider_ms` | Time spent in the upstream provider, summed across attempts (retries and fallbacks included), **net of any time a streaming policy held bytes back during drain** — see below. Omitted when the request made no provider attempt. A missing value reads as zero in the reconciliation below; `0` means a real attempt finished in under a millisecond. |
 | `policies_ms` | Time spent in the policy chain across **every** stage: `pre_request`, `pre_response` and `post_response`. |
-| `gateway_ms` | The gateway's own overhead: routing, adapter translation, serialization. |
+| `routing_ms` | Route selection, summed over every selection of the request, including those taken again to fail over between attempts. |
+| `gateway_ms` | The gateway's own overhead: adapter translation, serialization and whatever else is left of the wall clock once the other stages are removed. |
 
 `post_response` policies run after the client already received its response, so the client
 never waited for them. `gateway_ms` therefore discounts that asynchronous share:
 
 ```
-gateway_ms  = max(0, total_ms - provider_ms - blocking_policies_ms)
-total_ms    = provider_ms + blocking_policies_ms + gateway_ms
+gateway_ms  = max(0, total_ms - provider_ms - routing_ms - blocking_policies_ms)
+total_ms    = provider_ms + routing_ms + blocking_policies_ms + gateway_ms
 ```
+
+The second line holds whenever `gateway_ms` was not clamped to zero.
 
 where `blocking_policies_ms` is the `pre_request` + `pre_response` share of `policies_ms`.
 Discounting the async part is what makes the attribute usable: it is routinely larger than
@@ -208,17 +221,10 @@ for a policy to run inside, so its `provider_ms` is the upstream sum unchanged.
 The per-stage split is deliberately **not** duplicated into its own attribute — it is
 derivable from `trustgate.policy_chain`, where each entry already carries `stage` and
 `latency_ms`. To chart the full policy cost use `policies_ms`; to chart what the client
-actually waited for, subtract the `post_response` entries of the policy chain:
-
-```sql
-SELECT
-  JSONExtractInt(latency, 'policies_ms') AS policies_ms,
-  arraySum(arrayMap(
-    p -> if(JSONExtractString(p, 'stage') = 'post_response', JSONExtractInt(p, 'latency_ms'), 0),
-    JSONExtractArrayRaw(policy_chain)
-  )) AS policies_async_ms
-FROM trustgate_events
-```
+actually waited for, sum `latency_ms` over the `post_response` entries of
+`trustgate.policy_chain` and subtract that sum from `policies_ms`. A SQL consumer that keeps
+the record in a downstream events table does this with its own JSON functions over the
+stored `policy_chain` and `latency` values.
 
 ### Streamed response inspection
 
@@ -252,24 +258,24 @@ Every key is emitted even when zero. Once the object is present a zero is an ans
 cut", "no degradation" — and dropping it would make an absent key ambiguous with a leg
 that never reported.
 
-Since RUN-1745:
+Rules for these entries:
 
-- **Only policies that take part in per-block inspection get an entry.** Since RUN-1661
-  every policy of a streaming-capable plugin that acts on the response takes part: the
+- **Only policies that take part in per-block inspection get an entry.**
+  Every policy of a streaming-capable plugin that acts on the response takes part: the
   request decides whether the response streams, and `streaming.enabled` does not opt a
   policy out: a stored `streaming.enabled` (`false` or `true`) is accepted and has no
   effect, and a write that newly sets it to `false` is rejected (422 `validation_failed`).
-  The guarantee holds per data-plane version (see RUN-1661 below). A policy that does not act on the
+  A policy that does not act on the
   response is not walked per block, so it writes no streamed entry with no decision. Its
   settings failing to parse cannot fail the blocks of a stream other policies inspect.
 - **A cut on a failure is the failing policy's.** When a block's call fails and
   the stream resolves it as `fail_closed`, `cut_at_eval` lands on the policy whose call
   failed, not on a policy that masked the same block. Only a rewriter that asks for it
-  (`regex_replace` by default) can cause that cut: since RUN-1813 no guardrail has a
-  `fail_closed` option. A mask that could not be applied is still the masking policy's cut.
+  (`regex_replace` by default), a guardrail's `input` failure, or an `availability` failure of a
+  guardrail whose `failure_mode` is `closed` can cause that cut. A mask that could not be applied is still the masking policy's cut.
 - **A masked stream says so.** An enforcing policy whose mask reached the client reports
   the same decision as its buffered leg: `transformed` (`trustguard`) or `anonymized`
-  (`bedrock_guardrail`, `google_model_armor`); it used to read `allowed`.
+  (`bedrock_guardrail`, `google_model_armor`).
   `regex_replace` in observe mode reports `observed`, not `rewritten`.
 - **Per-response metrics are recorded once per plugin.** The policy that reports the
   stream is chosen per plugin (the one that cut, else the first in the chain), so
@@ -302,14 +308,14 @@ Two consequences:
   a non-zero round trip behind them. A zero here means "nothing was ever handed over after
   waiting", not "nothing waited".
 
-New tokens. `degraded` is per block and recoverable; `fallback` retires inspection for the
+Tokens. `degraded` is per block and recoverable; `fallback` retires inspection for the
 rest of the stream; `skip_reason` says the leg never inspected anything at all:
 
 | Token | Field | Meaning |
 |-------|-------|---------|
 | `accumulation_cap` | `degraded_reason` | The payload crossed its size cap and the block was inspected against a tail window rather than the whole prefix. It fires by design above each plugin's window (`trustguard` 64 KiB, `alinia` 10,000 bytes, `google_model_armor` 56 KiB (57,344 bytes, which leaves room for the 8 KiB correlation prompt under the provider's 65,536-token limit), `openai_moderation` 32 KiB, `bedrock_guardrail` 8 KiB) |
 | `guard_timeout` | `degraded_reason` | A block's verdict did not arrive within the guard timeout and the held text was released uninspected |
-| `guard_error` | `degraded_reason` | A block's call failed for another reason (the provider rejected it, a transport error) and the held text was released uninspected. Before RUN-1745 these read `guard_timeout` |
+| `guard_error` | `degraded_reason` | A block's call failed for another reason (the provider rejected it, a transport error) and the held text was released uninspected. |
 | `tool_input_uninspected` | `degraded_reason` | A native Amazon Bedrock stream released a tool call without its input having been read by the policies as a text of its own: the call outgrew the hold (the configured hold, `BEDROCK_NATIVE_TOOL_HOLD`, 30 seconds by default, or the bytes the guard keeps), the stream ended before it closed, another frame sat inside it, its start had already been released, or its model family's tool calls are not understood. The call is not cut. It stays the reason of the stream when a later `accumulation_cap`, `guard_timeout` or `guard_error` would have replaced it |
 | `segmentation_unavailable` | `fallback_reason` | Consecutive failures retired per-block inspection. The buffered `post_response` pass still audits the whole response |
 | `client_disconnected` | `fallback_reason` | The client stopped reading. Inspection stops; no further calls are issued |
@@ -317,7 +323,7 @@ rest of the stream; `skip_reason` says the leg never inspected anything at all:
 | `provider_not_streaming` | `skip_reason` | The leg ran with per-block inspection and no block ever closed. Emitted with `skipped: true`, so it is distinguishable from a stream inspected and found clean. The token names the common cause but not the only one: a response that did stream and was wholly opaque — no assistant text, reasoning or tool call to close a block on — reports it too |
 | `inspected_as_stream` | `skip_reason` | The `pre_response` leg of a streamed LLM response whose policy inspects it block by block. The leg runs with headers only and hands the response to the stream guard, which writes its own entry. Emitted with `skipped: true`, but it is not a coverage gap: the response is inspected block by block. Only `trustguard` audits it again on `post_response`, and only when the final block was not evaluated in full; the other streaming-capable plugins have no `post_response` stage |
 | `streaming_stage_mismatch` | `skip_reason` | The leg does not handle this response mode: a streamed `pre_response` whose policy does not inspect the response per block (and every MCP streamed leg), or a buffered `post_response`. Another leg handles the response |
-| `no_inspectable_output` | `skip_reason` | A buffered `pre_response` leg whose upstream answered with a non-2xx status (an error envelope, an error page from a proxy in front of it, a throttle): it carries no completion. Emitted by `bedrock_guardrail`, `google_model_armor`, `openai_moderation` and `trustguard` with `skipped: true`. Not a coverage gap: there was no model output to inspect. These two tokens are the ones the console already labels for every plugin; no route- or status-specific token exists |
+| `no_inspectable_output` | `skip_reason` | A buffered `pre_response` leg whose upstream answered with a non-2xx status (an error envelope, an error page from a proxy in front of it, a throttle): it carries no completion. Emitted by `bedrock_guardrail`, `google_model_armor`, `openai_moderation` and `trustguard` with `skipped: true`. Not a coverage gap: there was no model output to inspect. |
 | `undecodable_response` | `skip_reason` | A 2xx buffered response whose body no adapter reads as a completion, such as the audio bytes of a speech route. Emitted by `bedrock_guardrail`, `google_model_armor`, `openai_moderation` and `trustguard` with `skipped: true`. A coverage gap only when the body was a completion in a shape no adapter reads; binary media is not |
 | `no_inspectable_input` | `skip_reason` | A request with no text for the guardrail to judge: an empty body, or a route that carries no chat (image generation, audio and file routes), whose body is not chat JSON. Emitted by `alinia`, `azure_content_safety`, `bedrock_guardrail`, `google_model_armor`, `openai_moderation` and `trustguard` with `skipped: true`. Not a failure and not counted as one; the route is outside what these plugins inspect. A malformed body on a chat route is still `decode_failed` |
 | `empty_response_body` | `skip_reason` | A buffered response leg that arrived with no body, so there was nothing to send to the guard |
@@ -330,11 +336,12 @@ fails outright stops the stream too, and that stop is reported the way a verdict
 have blocked. Nothing in `degraded_reason` marks it — fail_closed does not degrade, it
 stops — so the tell is `guard_calls` short of `evals_total` on a leg with a cut. Read
 `cut_at_eval` as "the block at which the stream stopped", not "the block whose verdict
-stopped it". Since RUN-1813 a failed call cuts the stream in two cases: a rewriter that asks
-for it (`regex_replace`, whose stream leg fails closed by default), and a guardrail whose
-failure depends on the content of the block (see *External guardrail failures*), which is
-recorded `failed_closed` on the policy that authored the cut. A guardrail whose provider is
-unavailable still fails open.
+stopped it". A failed call cuts the stream in three cases: a rewriter that asks
+for it (`regex_replace`, whose stream leg fails closed by default), a guardrail whose
+failure depends on the content of the block (see *External guardrail failures*), and an
+`availability` failure of a guardrail whose `failure_mode` is `closed`. Each is
+recorded `failed_closed` on the policy that authored the cut. Otherwise a guardrail whose
+provider is unavailable fails open.
 
 #### What can reach the client before a verdict
 
@@ -411,10 +418,8 @@ Text leaves without the verdict a policy asked for in these cases:
   `tool_input_uninspected` is never replaced — not a count of degraded blocks.
 - `client_disconnected` (`fallback_reason`) releases nothing more, because nobody is
   reading.
-- A policy cannot opt out of per-block inspection (RUN-1661): every policy that acts on the
-  response inspects a streamed one block by block. `skip_reason: streaming_disabled` only
-  appears on events from data planes older than this version. A hybrid data plane on an
-  older version still honours a stored `streaming.enabled: false` until it is upgraded.
+- A policy cannot opt out of per-block inspection: every policy that acts on the
+  response inspects a streamed one block by block.
 
 **`status.reason` does not name a stream cut.** It is set on the error path only
 (`writeProxyError`), and a block on a stream is never an error response: at the head as
@@ -428,18 +433,18 @@ refusal at the head that is not a block (above) carries a reason.
 
 `alinia`, `azure_content_safety`, `bedrock_guardrail`, `google_model_armor` and `openai_moderation`
 record a failure to reach a verdict the same way. Every failure has a **class**, and the class
-decides what it costs. There is no setting to change that (RUN-1813), except `failure_mode: closed` on `trustguard` (ENG-2547) and `google_model_armor` (ENG-1718), which makes an `availability` failure be refused in Enforce like an `input` one while keeping its class. On `google_model_armor`, a timeout (`transport` / `timeout`) is decided by `timeout_failure_mode` instead, which follows `failure_mode` when it is empty (ENG-3411).
+decides what it costs. The only setting that changes that is `failure_mode: closed` (default `open`) on `trustguard`, `google_model_armor` and `alinia`, which makes an `availability` failure be refused in a mode that blocks like an `input` one while keeping its class. On `google_model_armor`, a timeout (`transport` / `timeout`) is decided by `timeout_failure_mode` instead, which follows `failure_mode` when it is empty.
 `alinia` takes the same `failure_mode` setting, with the same effect on an `availability` failure.
 
 | `failure_class` | What it depends on | Examples | Enforce or throttle | Observe |
 |-----------------|--------------------|----------|---------------------|---------|
-| `availability` | The provider, the network, the deployment or the policy's own configuration | The provider is down, a timeout, a 5xx, a 429 on a single call, an exhausted account quota (an OpenAI `insufficient_quota` or `billing_hard_limit_reached`, an Azure "out of call volume quota": `config_invalid`, `provider_quota_exhausted`), missing or rejected credentials (401 or 403), a missing base URL, a stored configuration that cannot be used, a 4xx that names the configuration and not the content (a role that cannot be assumed, a guardrail version or identifier AWS refuses, on `bedrock_guardrail` any 4xx but a `ValidationException` naming the content (a guardrail the called region does not hold among them), a Model Armor resource name, a model or `api-version` the provider does not know: `config_invalid`, `provider_config_rejected`), a provider or format the gateway does not support (`config_invalid`, `unsupported_format`), a Model Armor template that does not enable a `block_on` filter, a URL attachment TrustGuard could not fetch, which is evaluated without it and still recorded as a failure (`verdict_incomplete`, `attachment_not_fetched`) | `failed_open`: the request is forwarded and the chain carries on | `failed_open` |
+| `availability` | The provider, the network, the deployment or the policy's own configuration | The provider is down, a timeout, a 5xx, a 429 on a single call, an exhausted account quota (an OpenAI `insufficient_quota` or `billing_hard_limit_reached`, an Azure "out of call volume quota": `config_invalid`, `provider_quota_exhausted`), missing or rejected credentials (401 or 403), a missing base URL, a stored configuration that cannot be used, a 4xx that names the configuration and not the content (a role that cannot be assumed, a guardrail version or identifier AWS refuses, on `bedrock_guardrail` any 4xx but a `ValidationException` naming the content (a guardrail the called region does not hold among them), a Model Armor resource name, a model or `api-version` the provider does not know: `config_invalid`, `provider_config_rejected`), a provider or format the gateway does not support (`config_invalid`, `unsupported_format`), a Model Armor template that does not enable a `block_on` filter, a URL attachment TrustGuard could not fetch, which is evaluated without it and still recorded as a failure (`verdict_incomplete`, `attachment_not_fetched`) | `failed_open`: the request is forwarded and the chain carries on (`failed_closed` with `failure_mode: closed`, above) | `failed_open` |
 | `input` | The content of the request itself | A chat body the gateway cannot decode, a request the provider refuses for what it carries (a 4xx that does not name the configuration, and is not credentials or throttling), an input above what the provider can inspect within its documented limits after splitting (`chunk_limit`, `chunk_budget` and `throttled_oversize`, below), a guardrail that judged only part of the text (`coverage_partial`), a Model Armor filter in `block_on` that was skipped, an intervention the plugin cannot explain, a TrustGuard 413 or text above 8 MiB, an anonymize that cannot be applied | `failed_closed`: the request is refused with HTTP 403 and the error type `guardrail_input_uninspectable` (on a native Amazon Bedrock route, an `AccessDeniedException`) | `failed_open`: observe never blocks, the failure is only recorded |
 
 Configuration problems and provider timeouts are classified as `availability`.
-What a client could once do to cause a timeout, grow the text of a stream until
-the provider exceeded its deadline, no longer applies, because each streamed evaluation sends at
-most a bounded tail window (see the streaming window defaults in the MCP policy scope notes).
+A client cannot cause a timeout by growing the text of a stream, because each streamed
+evaluation sends at most a bounded tail window (the window of each plugin is listed under
+[What can reach the client before a verdict](#what-can-reach-the-client-before-a-verdict)).
 A non-2xx upstream response is recorded as `no_inspectable_output`. A 2xx response on a non-chat
 route, such as a speech route returning audio bytes, can be skipped as `undecodable_response`.
 Alinia records a buffered chat completion it cannot decode as `verdict_incomplete` with
@@ -464,16 +469,14 @@ A mask that cannot be applied over a finding the provider confirmed is the one `
 that is not `failed_closed`: a finding exists, so it is refused as the policy's own block and
 recorded `decision: blocked`, `degraded: true`, with the reason in `degraded_reason` (below).
 
-**Changed in RUN-1813.** `on_error` (and, on the stream leg, `streaming.on_error` and
-`streaming.guard_timeout`) used to let a policy opt into `fail_closed`. The settings were
-removed: a policy that still stores them keeps loading and the keys are ignored. A migration
-deletes them from stored policies and the policy API drops them on create and update. The contract is additive, so nothing that shipped is renamed or
-retyped. `decision: failed_closed` occurs again for these four plugins, for an `input` failure in
-a mode that blocks and for nothing else, together with the new refusal `guardrail_input_uninspectable`
-(HTTP 403). The HTTP 502 `guardrail_unavailable` refusal of an unavailable provider still cannot
-occur, and neither can a stream cut resolved on a provider that failed. Events written before the
-change still carry them. A guardrail's stream leg runs under the default guard timeout of its
-plugin.
+`on_error` (and, on the stream leg, `streaming.on_error` and `streaming.guard_timeout`) are
+not settings of these guardrails: a policy that still stores them keeps loading and the keys
+are ignored. `decision: failed_closed` is recorded for an `input` failure in a mode that blocks
+(and, on `google_model_armor` and `alinia`, for an `availability` failure under
+`failure_mode: closed`), together with the refusal `guardrail_input_uninspectable` (HTTP 403).
+An unavailable provider is never refused with an HTTP 502 `guardrail_unavailable`, and no
+stream is cut on a provider that failed. A guardrail's stream leg runs under the default
+guard timeout of its plugin.
 
 Their `extras` carry these keys:
 
@@ -509,27 +512,19 @@ found nothing is refused with HTTP 403 `guardrail_input_uninspectable` instead. 
 `failed_open`. An `input` failure is not counted toward retiring a policy for the rest of the
 stream (below): a client padding a stream must not be able to switch its inspection off.
 
-**Changed in RUN-1786.** `google_model_armor` and `openai_moderation` inspected a streamed
-response by default: a policy with no `streaming` block was on, and `streaming.enabled: false`
-was the opt-out (the trace then marked it `skipped` with `skip_reason: streaming_disabled`).
-`bedrock_guardrail` stayed **opt-in** (`streaming.enabled: true`) until RUN-1661: every block
-resends its window to ApplyGuardrail, whose on-demand quota is per account and region (25 text
-units per second in most non-US regions), and a Bedrock policy with no `streaming` block
-recorded `skipped` / `streaming_disabled` on a streamed response. For all three, an
-`availability` failure on the stream leg fails **open** once it takes part, as the buffered leg
-does since RUN-1792: a provider error or timeout on a block releases the held text and does not
-cut the stream. Since RUN-1813 that is not configurable.
+For `bedrock_guardrail`, `google_model_armor` and `openai_moderation`, an `availability`
+failure on the stream leg fails **open**, as the buffered leg does: a provider error or timeout
+on a block releases the held text and does not cut the stream. `google_model_armor`'s
+`failure_mode: closed` is the exception.
 
-**Changed in RUN-1661.** Whether a response is inspected as a stream is decided by the
-request alone (`"stream": true`, or a provider's streaming endpoint), and no policy setting
-turns it off. A stored `streaming.enabled` (`false` or `true`) is accepted and has no effect;
-a write that newly sets it to `false` is rejected (422 `validation_failed`), and duplicating a
-policy drops a stored `false`. `bedrock_guardrail` inspects streamed responses like the others.
-The guarantee holds per data-plane version: a hybrid data plane on an older version still
-honours a stored `streaming.enabled: false` until it is upgraded.
+Whether a response is inspected as a stream is decided by the request alone (`"stream": true`,
+or a provider's streaming endpoint), and no policy setting turns it off. A stored
+`streaming.enabled` (`false` or `true`) is accepted and has no effect, and a write that newly
+sets it to `false` is rejected (422 `validation_failed`). `bedrock_guardrail` inspects streamed
+responses like the others. Every block of its streamed response calls ApplyGuardrail, whose
+on-demand quota is per account and region (25 text units per second in most non-US regions).
 
-Every block of a streamed response calls ApplyGuardrail, so its per-account, per-region quota
-is shared with the policy's buffered calls. Each block sends at most 8 KiB and its pieces are
+The quota of those calls is shared with the policy's buffered calls. Each block sends at most 8 KiB and its pieces are
 spaced under the region's quota, so a throttle comes from other traffic, concurrent streams
 included. A throttled block is retried within its 2 s deadline (not when an earlier block of
 the same stream was already throttled), then released as `availability` (`failed_open`), and a
@@ -549,7 +544,7 @@ a failing policy that fails open is recorded `failed_open` and the chain carries
 with the next policy on the same block, so a failing policy neither cuts the
 stream nor stops the policies behind it from inspecting. A cut resolved on a failed call
 (a rewriter that asks for `fail_closed`, such as `regex_replace`, or a guardrail's `input`
-failure) is labelled `failed_closed` on the failing policy (RUN-1710; it used to read `blocked`), at the
+failure) is labelled `failed_closed` on the failing policy, at the
 head (an HTTP 403, unless the failure carries a finding, which is cut) and after it. Only the policy whose own call failed carries it: the other
 policies on the stream do not, and a cut that is a block verdict, or a mask that could not be
 applied, stays `blocked`.
@@ -566,7 +561,7 @@ not what the decision is read from: it is one value for the whole stream, overwr
 later size degrade, and the failure of an observe policy, or of an enforcing guardrail,
 never reaches it (the chain absorbs it per policy).
 
-**Streamed failures carry their reason (RUN-1710).** `bedrock_guardrail`, `google_model_armor`
+**Streamed failures carry their reason.** `bedrock_guardrail`, `google_model_armor`
 and `openai_moderation` write `failure_reason`, `failure_detail` and `failure_class` (the same vocabulary and keys
 as the buffered leg, above) on the stream entry's `extras`, once, when the stream closes. They
 are present whenever the policy's own call failed on at least one block, whatever the final
@@ -589,9 +584,8 @@ lowers `streaming.guard_calls` on every later block (each is a block without its
 failure leaves it short of `evals_total`. Only `availability` failures count toward the three: an
 `input` failure says nothing about the provider.
 
-**Changed in RUN-1792.** An enforce-mode failure used to record `failed_closed` and refuse the
-request with HTTP 502 (`guardrail_unavailable`); an `availability` failure now records `failed_open` and forwards it,
-exactly as observe always did. This replaces the RUN-1672 fail-closed rule. When a usable
+An `availability` failure records `failed_open` and forwards the request in every mode
+(`failure_mode: closed`, above, is the exception). When a usable
 mask is available (Model Armor `sdp_action: anonymize` with a `block_on` filter the template does
 not enable), it is still applied: the decision is `anonymized` and the event also carries
 `failure_reason: verdict_incomplete` with `failure_detail: filter_not_in_template`. A filter that
@@ -607,12 +601,6 @@ own block (HTTP 403 `guardrail_blocked`, or `model_armor_blocked`) and a stream 
 `anonymize_encode_failed`, with `failure_reason: verdict_incomplete`, the same value in
 `failure_detail`, and `failure_class: input`. Observe applies no mask, so it never reaches this.
 
-**Changed in RUN-1672.** `azure_content_safety` no longer emits the `failed_open` boolean,
-and its observe-mode failures used to say `failed_closed`. `google_model_armor`'s
-`failure_reason` used to carry `filter_not_in_template` / `filter_not_executed`; those
-values now travel in `failure_detail`, next to `failure_reason: verdict_incomplete`.
-`openai_moderation`'s enforce failures used to say `unavailable`.
-
 ### Native Amazon Bedrock Runtime calls (`native_bedrock_passthrough`)
 
 A call to a native Bedrock Runtime route (`/{slug}/model/{modelId}/converse`, `converse-stream`,
@@ -624,7 +612,7 @@ rewrite it the way they rewrite a translated one. Three outcomes are recorded in
 | Entry | When | `decision` | Extras |
 |-------|------|------------|--------|
 | A plugin that did not run | `prompt_template`, `tool_injection`, `prompt_compression` and `semantic_cache`, which transform the request and have nowhere to write on a relayed call | none (`skipped: true`) | `stage`, `skipped: true`, `skip_reason: native_bedrock_passthrough` |
-| A mask that could not be applied | A masking policy (`regex_replace`, `trustguard`, `bedrock_guardrail`, `google_model_armor`) changed the text a call carries and the change could not be carried onto the client's bytes safely. The original would carry what the policy asked to mask, so the call is blocked with HTTP 403 (`AccessDeniedException`) and the error type `native_bedrock_passthrough`, and a stream ends with the stream's `validationException` frame (RUN-1813). An AWS error response counts: its body typically echoes the input | `block` | `decision: blocked`, `stage` (`pre_request` or `pre_response`), `mode`, `failure_reason: mask_not_applicable:<cause>`, `failure_class: input`, `failure_detail: anonymize_no_output`, `degraded: true`, `degraded_reason: <cause>`, `streamed: true` on a stream |
+| A mask that could not be applied | A masking policy (`regex_replace`, `trustguard`, `bedrock_guardrail`, `google_model_armor`) changed the text a call carries and the change could not be carried onto the client's bytes safely. The original would carry what the policy asked to mask, so the call is blocked with HTTP 403 (`AccessDeniedException`) and the error type `native_bedrock_passthrough`, and a stream ends with the stream's `validationException` frame. An AWS error response counts: its body typically echoes the input | `block` | `decision: blocked`, `stage` (`pre_request` or `pre_response`), `mode`, `failure_reason: mask_not_applicable:<cause>`, `failure_class: input`, `failure_detail: anonymize_no_output`, `degraded: true`, `degraded_reason: <cause>`, `streamed: true` on a stream |
 | A refusal | A policy that does not mask rewrote the call (a tool filter, a per-tool limit that strips a tool, a model downgrade). The call is blocked with HTTP 403 (`AccessDeniedException`) and the error type `native_bedrock_passthrough`. On a stream the stream ends like a block verdict | the policy's own (`block`) | the error of the block |
 
 `failure_reason` is `mask_not_applicable:` followed by one of these causes, which are additive
@@ -653,10 +641,9 @@ tokens:
 A blocked entry is written once per kind of cause on a request, or on a stream. Observe applies
 no transform, so a mask that cannot be applied never arises from an observe policy.
 
-**Changed in RUN-1813.** `on_mask_failure` (`pass` or `block`) was a setting of the policies that
-mask. It was removed: a mask that cannot be applied always blocks, in a mode that blocks, a policy that still
-stores the key keeps loading and the key is ignored; a migration deletes it from stored policies and the policy API drops it on write. The
-entry's `decision` for a mask that could not be applied is `blocked`; the `failure_reason` values are unchanged.
+`on_mask_failure` is not a setting: a mask that cannot be applied always blocks, in a mode that
+blocks, and a policy that still stores the key keeps loading and the key is ignored. The
+entry's `decision` for a mask that could not be applied is `blocked`.
 
 ### Counter-store (rate-limit / budget) failures
 
@@ -730,9 +717,9 @@ the check did not run.
 
 A `policy_chain[]` entry normally exists only when the plugin recorded something: the builder
 drops a span with no decision, extras, score or error. `per_tool_rate_limiter` on a
-`pre_request` leg whose request declares no tools, or none matching a rule, used to record
-nothing, so the entry vanished and looked the same as a policy that was never attached. It now
-records the same `skipped` / `skip_reason` keys `trustguard` uses (additive, only on these entries):
+`pre_request` leg whose request declares no tools, or none matching a rule, records the same
+`skipped` / `skip_reason` keys `trustguard` uses (additive, only on these entries), so the entry
+does not vanish and look the same as a policy that was never attached:
 
 | Key | Meaning |
 |-----|---------|
@@ -758,33 +745,29 @@ error of its own — from any plugin, not just this family, whenever that plugin
 already fail itself open — is also forwarded rather than surfaced as a gateway error, the
 same way a streamed response already handles an observe-mode inspection failure.
 
-**New in RUN-1675.**
-
 ### TrustGuard failures
 
 `trustguard` classifies a failure like the providers above (`failure_class`, `availability` or
-`input`), so a TrustGuard outage never cuts the client's request but content it cannot inspect
-does. There is no setting to change that (RUN-1813). A TrustGuard block (a finding) and a 429 rate
+`input`), so by default a TrustGuard outage never cuts the client's request but content it cannot inspect
+does. `failure_mode: closed` (default `open`) makes an `availability` failure be refused in a mode
+that blocks like an `input` one, with the class kept. A TrustGuard block (a finding) and a 429 rate
 limit are the guard's answers, not failures, and always block.
 
 | `decision` | Request |
 |------------|---------|
-| `failed_open` | An `availability` failure in any mode, or an `input` failure in observe: forwarded uninspected; the chain carries on |
-| `failed_closed` | An `input` failure in enforce or throttle: refused with HTTP 403 `guardrail_input_uninspectable`; a stream is cut |
+| `failed_open` | An `availability` failure in any mode (with the default `failure_mode: open`), or any failure in observe: forwarded uninspected; the chain carries on |
+| `failed_closed` | An `input` failure in enforce or throttle, or an `availability` failure in enforce or throttle with `failure_mode: closed`: refused with HTTP 403 `guardrail_input_uninspectable`; a stream is cut |
 | `blocked` | A transform TrustGuard confirmed that could not be applied, in enforce or throttle: refused with the finding's own block (`trustguard_blocked`), `degraded: true`, `failure_reason: transform_failed` |
 
-**Changed in RUN-1813.** `on_error`, `on_timeout`, `timeout`, `streaming.on_error` and
-`streaming.guard_timeout` were removed. A stored policy keeps loading, the keys are ignored and
-deleted from stored policies by a migration and dropped by the policy API on write. Every call
+`on_error`, `on_timeout`, `timeout`, `streaming.on_error` and `streaming.guard_timeout` are not
+settings: a stored policy keeps loading and the keys are ignored. Every call
 is bounded by the deployment-wide `TRUSTGUARD_TIMEOUT`; a streamed block waits for the
-shorter of that and the 2 second stream guard timeout. The
-contract is additive, so the vocabulary is unchanged. `decision: failed_closed` and
-`extras.failed_closed: true` occur only for an `input` failure in a mode that blocks, buffered
-and streamed. What can no longer occur is the HTTP 502, 503 and 504 refusals
-(`trustguard_unauthorized`, `trustguard_unavailable`, `trustguard_error`): an availability
-failure is never refused. A mask that could not be applied is recorded `blocked` and `degraded`,
-refused with the finding's own block, not `failed_closed`. Events written before the change still
-carry the refusals.
+shorter of that and the 2 second stream guard timeout. `decision: failed_closed` and
+`extras.failed_closed: true` occur only for an `input` failure in a mode that blocks, or for an
+`availability` failure under `failure_mode: closed`, buffered and streamed, and the refusal is
+the HTTP 403 `guardrail_input_uninspectable`. An `availability` failure is never refused with an
+HTTP 502, 503 or 504. A mask that could not be applied is recorded `blocked` and `degraded`,
+refused with the finding's own block, not `failed_closed`.
 
 An attachment TrustGuard cannot resolve is never sent, because it would turn the whole evaluate
 into a 400 before any detector ran. The resolver takes exactly one of `data` (standard base64) or
@@ -829,9 +812,9 @@ at most a 64 KiB tail window, so a timeout is not driven by the length of the re
 | `gateway_id_missing` | The request carried no gateway id. Always `failed_open` |
 | `payload_unreadable` | The gateway could not read the body. `failure_class: input` |
 
-**Changed in ENG-3214.** The `trustguard` plugin calls TrustGuard's `/v1/token` (with its
+The `trustguard` plugin calls TrustGuard's `/v1/token` (with its
 `collector_id`) and `/v1/evaluate`. TrustGuard answers each collector with the engine its
-organisation is on, v1 until the organisation is cut over to v2, and names it in the
+organisation is on and names it in the
 `X-TrustGuard-Engine` response header. `trustguard_evaluations_total{plugin, engine, status_class}`
 counts every answer: `plugin` is `trustguard` or `trustguard_v2`, `engine` is `v1` (also an answer
 without the header), `v2` or `unknown` (any other value), and `status_class` is the HTTP class (`2xx`, `4xx`,
@@ -839,7 +822,8 @@ without the header), `v2` or `unknown` (any other value), and `status_class` is 
 `trustguard_evaluate_failures_total`.
 
 On a streamed response leg the plugin resolves a failure itself: it allows the block, so
-later policies in the chain still inspect it, and the
+later policies in the chain still inspect it (with `failure_mode: closed`, an `availability`
+failure cuts the stream in a mode that blocks, as an `input` one does), and the
 closing event carries `decision: failed_open` with the last `failure_reason`. An `input`
 failure in a mode that blocks (a 413, a transform that cannot be applied) cuts the stream instead
 and the closing event carries `failed_closed` (`blocked` and `degraded` for the transform), with
@@ -854,13 +838,6 @@ stream `outcome="failed_open"`, ranked just below `blocked`; the label reflects 
 that reports the stream, so on a route with two TrustGuard policies read the other one's span.
 Without a stream identity (telemetry disabled, so no trace) nothing is recorded per stream:
 each failed block fails open on its own and inspection never retires.
-
-**Changed in RUN-1725.** Rejected or missing credentials, a missing base URL and a 503 used
-to always fail closed, and an unappliable mask always blocked; all followed `on_error` from
-then on, and since RUN-1813 they are `availability` failures and fail open. A policy that stored `on_timeout:
-fail_closed` no longer keeps it. On a stream these failures used to be
-reported as `degraded_reason: guard_timeout`; they now appear as `failed_open` on the
-closing event.
 
 ### Savings semantics
 
@@ -930,14 +907,30 @@ exporter declared under `exporters.raw[]`:
 
 | Sink | Content |
 |------|---------|
-| PostgreSQL `trustgate_data` | `request_body` + `response_body` only |
-| OTLP (`otlp` under `raw`) | `trustgate.request.body` / `trustgate.response.body` / `trustgate.request.preview` + join keys |
-| Join keys | `trace_id`, `gateway_id`, `tenant_id`, `occurred_on` |
+| PostgreSQL `trustgate_data` | One row of 17 columns: the bodies, the join keys and a few metadata columns (below) |
+| OTLP (`otlp` under `raw`) | `trustgate.request.body` / `trustgate.response.body` / `trustgate.request.preview` + join keys (below) |
+| Join keys | `trace_id`, `gateway_id`, `tenant_id`, `occurred_on`, plus `client_trace_id` and `mcp_session_id` |
 
 The raw OTLP record emits `trustgate.schema_version`, `trustgate.trace_id`,
 `trustgate.gateway_id`, `trustgate.tenant_id`, `trustgate.request.body`,
-`trustgate.request.preview`, `trustgate.response.body`, and the retention pair — no other
-metadata attributes, no policy chain.
+`trustgate.request.preview`, `trustgate.response.body`, `trustgate.client_trace_id`,
+`trustgate.mcp_session_id`, and the retention pair: no other metadata attributes, no policy
+chain. Each attribute is omitted when its value is empty, and `occurred_on` is the record's
+timestamp. Two of them exist only on the raw class (the metadata view strips them):
+
+| Attribute | Content |
+|-----------|---------|
+| `trustgate.client_trace_id` | The trace-id field of the client's W3C `traceparent`, when the client sent one |
+| `trustgate.mcp_session_id` | The `Mcp-Session-Id` of an MCP request |
+
+The PostgreSQL exporter inserts these 17 columns, in this order: `trace_id`, `gateway_id`,
+`tenant_id`, `occurred_on`, `schema_version`, `request_body`, `response_body`,
+`client_trace_id`, `mcp_session_id`, `gateway_mcp_host`, `url_path`, `consumer_id`,
+`consumer_name`, `principal_method`, `key_kind`, `http_status`, `mcp_meta_tool`. The
+`schema_version` column carries the storage schema version (`metrics.SchemaVersion`, currently
+5), which is not the event schema version (`events.SchemaVersion`, currently 3) that names the
+OTLP event and fills `trustgate.schema_version`. The last eight columns are request metadata
+kept beside the bodies so a reader can filter raw rows without joining.
 
 `trustgate.request.preview` is what the Activity list shows in its Request column: for
 LLM traffic the last user turn, for an MCP `tools/call` the tool and its first string
@@ -964,8 +957,8 @@ Two properties downstream storage can rely on:
   It is resolved to a concrete window (`UnlimitedRetentionWindow`, 10 years) before the
   expiry is computed, because a TTL needs a real date to compare against. That resolution
   happens in the gateway, not in the sink, so every exporter agrees on it — and it is
-  bounded rather than far-future because ClickHouse `DateTime` is uint32 seconds and tops
-  out in 2106. `TrustGuard` pins the same value.
+  bounded rather than far-future because a TTL column stored as unsigned 32-bit seconds tops
+  out in 2106.
 
 ## Severity
 
@@ -986,7 +979,7 @@ representative records, not a live capture:
 
 ## Out of scope
 
-- OTLP → ClickHouse ingestion (collector / data-plane)
+- Ingestion of the OTLP records into a downstream store (collector / data plane)
 
 ## Traffic labels event
 
@@ -1004,13 +997,13 @@ counted per set.
 | Event name | `trustgate.<version>.traffic_labels`. Downstream routing keys on it |
 | Prompt | **Never emitted**, nor anything derived from it: not the text, its hash or its length, nor the system prompt or the classifier's answer |
 | Namespace | Every attribute is under `trustgate.label.*`, except the retention pair |
-| Tenant | Sent as `trustgate.label.tenant_id`, **not** `trustgate.tenant_id`: the view that fills `trustgate_events` takes any record carrying that key and would count the labeling as one more request |
+| Tenant | Sent as `trustgate.label.tenant_id`, **not** `trustgate.tenant_id`: a consumer that treats any record carrying `trustgate.tenant_id` as a request would count the labeling as one more request |
 | Exporters | Only `otlp`. Postgres exporters never receive it: they key rows on the trace id |
 | Timestamp | When the request was labeled. `trustgate.label.requested_on` is when it arrived |
 
 | Attribute | Content |
 |---|---|
-| `trustgate.label.schema_version` | Version of this payload (int). `2` since label sets: the version that carries `results`. It is not the `<version>` of the event name |
+| `trustgate.label.schema_version` | Version of this payload (int). `2`: the version that carries `results`. It is not the `<version>` of the event name |
 | `trustgate.label.trace_id` | Trace id of the request, to join with its metadata and raw records |
 | `trustgate.label.gateway_id` | Gateway id |
 | `trustgate.label.consumer_id` | Consumer whose label sets were evaluated |
@@ -1024,12 +1017,3 @@ counted per set.
 | `trustgate.label.usage.input_tokens` / `trustgate.label.usage.output_tokens` | Classifier token usage (int). `0` when the provider reports none or the result came from the cache |
 | `trustgate.label.latency_ms` | Classifier call latency in ms (int). `0` for a cached result |
 | `trustgate.retention.expires_at` / `trustgate.retention.plan` | Same expiry as the request event, counted from when the request arrived |
-
-Version 1 of this payload, which never reached a release, carried
-`trustgate.label.matched`, `trustgate.label.matched.count` and
-`trustgate.label.evaluated` (single labels, several per request). Version 2
-replaces them with `trustgate.label.results` and
-`trustgate.label.results.count`; they are no longer emitted. Version 1 records
-were stamped with the event name's version (`3`) in
-`trustgate.label.schema_version`, so a reader tells them apart by the presence
-of `trustgate.label.results`, not by the version alone.
