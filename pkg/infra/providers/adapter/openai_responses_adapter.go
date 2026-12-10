@@ -623,7 +623,10 @@ func decodeResponsesStreamChunk(chunk []byte) (*CanonicalStreamChunk, error) {
 		return &CanonicalStreamChunk{ID: response.ID, Model: response.Model}, nil
 
 	case "error", "response.failed":
-		return &CanonicalStreamChunk{UpstreamError: &UpstreamStreamError{Message: "upstream Responses stream failed"}}, nil
+		return &CanonicalStreamChunk{UpstreamError: &UpstreamStreamError{
+			Message: "upstream Responses stream failed",
+			Cause:   responsesStreamErrorCause(kind.Type, chunk),
+		}}, nil
 
 	case "response.output_text.delta":
 		if event.Delta == "" {
@@ -1386,4 +1389,22 @@ func encodeResponsesTextFormat(f *CanonicalRespFormat) (*openaiRespFormat, bool)
 		return nil, false
 	}
 	return out, true
+}
+
+// responsesStreamErrorCause returns the cause of a Responses "error" event,
+// whose code and message sit on the event itself, or of a response.failed
+// event, whose error sits on its response.
+func responsesStreamErrorCause(kind string, chunk []byte) string {
+	fields, valid := streamJSONFields(chunk)
+	if !valid {
+		return ""
+	}
+	if kind == "error" {
+		return errorCause(errorCode(fields["code"]))
+	}
+	response, valid := streamJSONFields(fields["response"])
+	if !valid {
+		return ""
+	}
+	return streamErrorCause(response["error"])
 }
