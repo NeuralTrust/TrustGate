@@ -18,6 +18,7 @@ import (
 	"context"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -39,6 +40,15 @@ type LatencyStore interface {
 	Now() time.Time
 }
 
+// RouteBreaker is the per-route circuit breaker the strategy consults before
+// scoring and feeds with the result of every call.
+type RouteBreaker interface {
+	State(id latency.RouteID) (latency.BreakerState, time.Time)
+	TryProbe(id latency.RouteID) (uint64, bool)
+	ClaimProbe(id latency.RouteID) (uint64, bool)
+	Report(id latency.RouteID, result routingdomain.CallResult) latency.Transition
+}
+
 // Selection is a route with the reason it was chosen and the latency estimate
 // it was chosen on, in the metric's units (zero when the route had no data).
 type Selection struct {
@@ -57,6 +67,7 @@ type LowestLatency struct {
 	routes   []routingdomain.Route
 	cfg      latencydomain.Config
 	store    LatencyStore
+	breaker  RouteBreaker
 	random   func() float64
 	rotation atomic.Uint64
 }
@@ -70,6 +81,14 @@ func WithRandom(random func() float64) LowestLatencyOption {
 		if random != nil {
 			s.random = random
 		}
+	}
+}
+
+// WithBreaker ejects failing routes through breaker. Without it no route is
+// ever ejected by the strategy itself.
+func WithBreaker(breaker RouteBreaker) LowestLatencyOption {
+	return func(s *LowestLatency) {
+		s.breaker = breaker
 	}
 }
 
@@ -118,10 +137,19 @@ type scoredRoute struct {
 	stale bool
 }
 
-// Select picks a route among those not excluded. It returns a zero Selection
-// when every route is excluded.
+// Select picks a route among those not excluded and not ejected by the
+// breaker. A route whose cooldown has passed and that no probe holds is chosen
+// before any scoring, to be probed; AdmitCall claims the probe when the call
+// is sent. It returns a zero Selection when no route is left.
 func (s *LowestLatency) Select(exclude map[routingdomain.RouteKey]struct{}) Selection {
 	candidates := filterExcluded(s.routes, exclude)
+	if s.breaker != nil {
+		var probe *routingdomain.Route
+		candidates, probe = s.admit(candidates)
+		if probe != nil {
+			return s.probeSelection(*probe)
+		}
+	}
 	if len(candidates) == 0 {
 		return Selection{}
 	}
@@ -177,6 +205,97 @@ func (s *LowestLatency) Observe(route routingdomain.Route, obs latency.Observati
 	if sample, ok := obs.Sample(s.cfg.Metric); ok {
 		s.store.Record(key, sample, s.cfg.Window)
 	}
+}
+
+// ObserveResult feeds the breaker with the result of a call to route.
+func (s *LowestLatency) ObserveResult(route routingdomain.Route, result routingdomain.CallResult) latency.Transition {
+	if s.breaker == nil || route.Registry == nil {
+		return latency.Unchanged
+	}
+	return s.breaker.Report(s.routeID(route), result)
+}
+
+// EjectedSince reports whether the breaker holds route out of the pool, open
+// or half-open, and since when.
+func (s *LowestLatency) EjectedSince(route routingdomain.Route) (time.Time, bool) {
+	if s.breaker == nil || route.Registry == nil {
+		return time.Time{}, false
+	}
+	state, since := s.breaker.State(s.routeID(route))
+	return since, state != latency.BreakerClosed
+}
+
+// AdmitCall decides, right before a call is sent, whether route may take it.
+// A closed route always may. A half-open route takes it as its single probe,
+// and the returned token must travel with the call's result. An open route,
+// or one whose probe is already in flight, refuses it, unless the call is a
+// last resort: then it goes out anyway and, when the slot is free, it is the
+// route's probe. Selection never claims the slot, so a selected route that is
+// never called does not hold it.
+func (s *LowestLatency) AdmitCall(route routingdomain.Route, lastResort bool) (uint64, bool) {
+	if s.breaker == nil || route.Registry == nil {
+		return 0, true
+	}
+	id := s.routeID(route)
+	switch state, _ := s.breaker.State(id); state {
+	case latency.BreakerClosed:
+		return 0, true
+	case latency.BreakerHalfOpen:
+		if probe, ok := s.breaker.TryProbe(id); ok {
+			return probe, true
+		}
+	case latency.BreakerOpen:
+	}
+	if !lastResort {
+		return 0, false
+	}
+	probe, _ := s.breaker.ClaimProbe(id)
+	return probe, true
+}
+
+type ejectedRoute struct {
+	route routingdomain.Route
+	since time.Time
+}
+
+func (s *LowestLatency) admit(candidates []routingdomain.Route) ([]routingdomain.Route, *routingdomain.Route) {
+	var admitted []routingdomain.Route
+	var halfOpen []ejectedRoute
+	for i, route := range candidates {
+		state, since := s.breaker.State(s.routeID(route))
+		if state == latency.BreakerClosed {
+			if admitted != nil {
+				admitted = append(admitted, route)
+			}
+			continue
+		}
+		if admitted == nil {
+			admitted = append(make([]routingdomain.Route, 0, len(candidates)), candidates[:i]...)
+		}
+		if state == latency.BreakerHalfOpen {
+			halfOpen = append(halfOpen, ejectedRoute{route: route, since: since})
+		}
+	}
+	if admitted == nil {
+		return candidates, nil
+	}
+	if len(halfOpen) == 0 {
+		return admitted, nil
+	}
+	oldest := slices.MinFunc(halfOpen, func(a, b ejectedRoute) int { return a.since.Compare(b.since) })
+	return admitted, pick(oldest.route)
+}
+
+func (s *LowestLatency) probeSelection(route routingdomain.Route) Selection {
+	estimate := 0.0
+	if est, ok := s.store.Estimate(s.key(route)); ok {
+		estimate = est.Value
+	}
+	return Selection{Route: pick(route), Reason: routingdomain.SelectionHalfOpen, Estimate: estimate}
+}
+
+func (s *LowestLatency) routeID(route routingdomain.Route) latency.RouteID {
+	return latency.RouteID{RegistryID: route.RegistryID(), Model: selectionModel(route)}
 }
 
 func (s *LowestLatency) penalty(key latency.Key) (float64, bool) {
