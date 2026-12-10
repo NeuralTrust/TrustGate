@@ -58,8 +58,8 @@ source scripts/generate_jwt_token.sh
 ## Adding Examples
 
 We welcome new examples! Good candidates:
-- Other language SDKs (TypeScript, Go, Java)
-- Framework integrations (LangChain, LlamaIndex)
-- Specific provider setups (Anthropic, Bedrock)
+- Language SDKs (Java, Ruby, .NET)
+- Framework integrations (LangChain, LlamaIndex, CrewAI)
+- Specific provider setups (Bedrock, Azure OpenAI, Vertex AI)
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for guidelines.
