@@ -15,9 +15,10 @@ only, one `traffic_labels` event per labeled request.
 
 ## Who owns what
 
-- **The app** owns the catalog of label sets (per gateway) and decides which
-  label sets apply to each application. It projects the resolved label sets of
-  an application onto the application's LLM consumer in TrustGate.
+- **The control plane** (whatever system manages the gateway through the admin
+  API) owns the catalog of label sets and decides which label sets apply to each
+  consumer. It writes them onto the consumer through the label-sets admin
+  endpoint below.
 - **TrustGate** stores the gateway's classifier settings and each consumer's
   label sets, labels the traffic and emits the events. It has no catalog of
   its own.
@@ -59,8 +60,8 @@ as `unconfigured`).
 ### Consumer
 
 Every consumer response carries `label_sets` (`[]` when none). They are
-written only through a dedicated endpoint, so the app never round-trips the
-whole consumer; the generic consumer create and update endpoints never touch
+written only through a dedicated endpoint, so the system that owns them never
+round-trips the whole consumer; the generic consumer create and update endpoints never touch
 them.
 
 ```
@@ -68,7 +69,7 @@ PUT /v1/gateways/{gateway_id}/consumers/{consumer_id}/label-sets
 {
   "label_sets": [
     {
-      "id": "<app id>",
+      "id": "<label set id>",
       "name": "Sentiment analysis",
       "instructions": "Classify the overall sentiment of the user's message",
       "labels": [
@@ -82,7 +83,7 @@ PUT /v1/gateways/{gateway_id}/consumers/{consumer_id}/label-sets
 → 200 with the full consumer
 ```
 
-- At most 10 label sets. `id` is opaque (the app's id) and unique in the list.
+- At most 10 label sets. `id` is opaque (the owning system's id) and unique in the list.
   `name` is 1 to 64 characters, unique ignoring case. `instructions` is
   optional, up to 2,000 characters.
 - Each set has 2 to 20 labels. A label `name` is 1 to 64 characters, unique in
@@ -243,9 +244,6 @@ It never goes through the consumer or plugin pipeline.
   name, and the label or `""`), the trace and consumer ids, the registry and
   model and the call's usage, never the prompt. See the
   [event contract](telemetry/otlp-metadata-contract.md#traffic-labels-event).
-  Downstream, a view keyed on the event name routes these records to their own
-  table; the attributes stay out of the `trustgate_events` namespace so they
-  are never counted as requests.
 
 ## Masking and PII plugins
 
@@ -270,11 +268,4 @@ proxies. The `proxy` and `run` planes run both the intake and a worker.
 
 - Per gateway: `traffic_labeling.enabled = false`, or clear it.
 - Per consumer: `PUT .../label-sets` with `{"label_sets": []}`.
-- Globally: revert the deploy. Migration `20261003120000_add_traffic_labels`
-  drops the old `topic_classification` column and adds the nullable
-  `gateways.traffic_labeling` column; older code ignores it. Migration
-  `20261003150000_replace_consumer_labels_with_label_sets` drops the
-  single-label `consumers.labels` column, without converting it (the app
-  projects the label sets again), and adds the nullable `consumers.label_sets`.
-  Entries queued by the single-label version are dropped by the worker as
-  invalid.
+- Globally: revert the deploy.
