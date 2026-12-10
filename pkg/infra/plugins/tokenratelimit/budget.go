@@ -204,8 +204,9 @@ func countedTokens(cfg *config, usage *adapter.CanonicalUsage) int {
 // resolveRates prices a call. When the attempt sent a model other than the
 // client's (a group member), that model, and what it resolves to, are priced
 // through every tier (custom pricing, registry override, catalog) before the
-// client's names are tried. The client's price only applies to the member's
-// call when the member is unpriced in every tier, rather than accruing zero.
+// request's other names (the client's, the served one) are tried, rather than
+// accruing zero; memberUnpriced reports that the member's own model had no
+// price at charge time, including an ARN whose lookup had not resolved yet.
 func resolveRates(
 	ctx context.Context,
 	resolver appcatalog.PricingResolver,
@@ -214,13 +215,22 @@ func resolveRates(
 	provider string,
 	req *infracontext.RequestContext,
 	models ...string,
-) (llmcost.Rates, bool) {
+) (rates llmcost.Rates, found, memberUnpriced bool) {
 	if req != nil && req.UpstreamModel != "" {
 		if rates, ok := llmcost.Resolve(ctx, resolver, custom, overlay, provider, req.UpstreamModel, req.ResolvedModel); ok {
-			return rates, true
+			return rates, true, false
 		}
+		memberUnpriced = true
 	}
-	return llmcost.Resolve(ctx, resolver, custom, overlay, provider, models...)
+	rates, found = llmcost.Resolve(ctx, resolver, custom, overlay, provider, models...)
+	return rates, found, memberUnpriced
+}
+
+func warnMemberUnpriced(ctx context.Context, logger *slog.Logger, msg string, req *infracontext.RequestContext) {
+	logger.LogAttrs(ctx, slog.LevelWarn, msg,
+		slog.String("provider", req.Provider),
+		slog.String("registry_id", req.RegistryID),
+		slog.String("member_model", req.UpstreamModel))
 }
 
 func resolvedModel(req *infracontext.RequestContext) string {
@@ -589,7 +599,7 @@ func (p *Plugin) accrueDollars(
 	if req != nil {
 		overlay = llmcost.RatesFromDomain(req.RegistryPricing)
 	}
-	rates, found := resolveRates(ctx, p.pricing, cfg.CustomPricing, overlay, provider, req,
+	rates, found, memberUnpriced := resolveRates(ctx, p.pricing, cfg.CustomPricing, overlay, provider, req,
 		model, servedModel, requested, resolvedModel(req))
 	if !found {
 		slog.Warn("token_rate_limiter: unpriced model in dollar budget, accruing zero",
@@ -620,6 +630,9 @@ func (p *Plugin) accrueDollars(
 	if len(windows) == 0 {
 		return &appplugins.Result{}, nil
 	}
+	if memberUnpriced {
+		warnMemberUnpriced(ctx, slog.Default(), "token_rate_limiter: group member's model unpriced in dollar budget, priced by the request's other model names", req)
+	}
 	primary := windows[primaryWindowIndex(windows)]
 
 	var primaryTotal int64
@@ -627,10 +640,11 @@ func (p *Plugin) accrueDollars(
 		total, err := recordScript.Run(ctx, p.redis, []string{w.key}, micros, w.windowSec).Int64()
 		if err != nil {
 			failData := TokenRateLimiterData{
-				Provider:     provider,
-				Model:        model,
-				Unit:         unitDollars,
-				CostMicroUSD: micros,
+				Provider:       provider,
+				Model:          model,
+				Unit:           unitDollars,
+				CostMicroUSD:   micros,
+				MemberUnpriced: memberUnpriced,
 			}
 			return p.counterUnavailable(ctx, policy.StagePostResponse, mode, event, failData, "record_cost", err)
 		}
@@ -648,6 +662,7 @@ func (p *Plugin) accrueDollars(
 		Unit:             unitDollars,
 		CostMicroUSD:     micros,
 		ConsumedMicroUSD: primaryTotal,
+		MemberUnpriced:   memberUnpriced,
 	})
 	return &appplugins.Result{StatusCode: http.StatusOK}, nil
 }

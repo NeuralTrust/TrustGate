@@ -187,6 +187,60 @@ func TestPlugin_DollarBudget_UnpricedModelAccruesZero(t *testing.T) {
 	require.NoError(t, err, "an unpriced model must accrue zero so the dollar gate never trips")
 }
 
+func memberRequest(memberModel string) *infracontext.RequestContext {
+	return &infracontext.RequestContext{
+		Provider:      "bedrock",
+		SourceFormat:  "openai",
+		Body:          []byte(`{"model":"gpt-4o-mini"}`),
+		UpstreamModel: memberModel,
+		RegistryPricing: &domain.Pricing{
+			Overrides: map[string]domain.PriceOverride{
+				"gpt-4o-mini":   {Input: 0.001, Output: 0},
+				"priced-member": {Input: 0.002, Output: 0},
+			},
+		},
+	}
+}
+
+const unpricedMemberARN = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc"
+
+func TestPlugin_DollarBudget_UnpricedGroupMemberIsFlagged(t *testing.T) {
+	settings := map[string]any{
+		"unit":      "dollars",
+		"aggregate": map[string]any{"max": 1000, "time_window": "1m"},
+	}
+	tests := []struct {
+		name        string
+		plugin      func(t *testing.T) *Plugin
+		member      string
+		wantCost    int64
+		wantFlag    bool
+		wantFailure string
+	}{
+		{name: "unpriced member, charged at the client's price", plugin: newTestPlugin, member: unpricedMemberARN, wantCost: 10_000, wantFlag: true},
+		{name: "priced member", plugin: newTestPlugin, member: "priced-member", wantCost: 20_000},
+		{name: "unpriced member, counter store down", plugin: newDownPlugin, member: unpricedMemberARN, wantCost: 10_000, wantFlag: true, wantFailure: "record_cost"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.plugin(t)
+			resp := &infracontext.ResponseContext{StatusCode: 200, Body: usageResponseBody()}
+			span := trace.New("t", trace.Metadata{}).StartSpan(trace.SpanPlugin, PluginName)
+			in := input(policy.StagePostResponse, settings, memberRequest(tc.member), resp)
+			in.Event = metrics.NewEventContext(span)
+
+			_, err := p.Execute(context.Background(), in)
+			require.NoError(t, err)
+			data, ok := span.PluginAttrsCopy().Extras.(TokenRateLimiterData)
+			require.True(t, ok)
+			assert.Equal(t, tc.wantCost, data.CostMicroUSD, "10 prompt tokens at the price that applied")
+			assert.Equal(t, tc.wantFlag, data.MemberUnpriced)
+			assert.Equal(t, tc.wantFailure, data.FailureDetail)
+			assert.False(t, data.Unpriced)
+		})
+	}
+}
+
 func TestPlugin_PerModel_CountingOutput(t *testing.T) {
 	p := newTestPlugin(t)
 	settings := map[string]any{

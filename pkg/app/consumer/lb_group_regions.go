@@ -50,7 +50,7 @@ func validateGroupMembers(
 			continue
 		}
 		bedrock[reg.ID] = struct{}{}
-		if region, ok := bedrockRegion(reg); ok {
+		if region := reg.BedrockRegion(); region != "" {
 			regions[reg.ID] = region
 		}
 	}
@@ -79,15 +79,4 @@ func coversRegistries(loaded []*registrydomain.Registry, want []ids.RegistryID) 
 		}
 	}
 	return true
-}
-
-func bedrockRegion(reg *registrydomain.Registry) (string, bool) {
-	if reg == nil || reg.Provider() != provider.Bedrock {
-		return "", false
-	}
-	auth := reg.Auth()
-	if auth == nil || auth.AWS == nil || auth.AWS.Region == "" {
-		return "", false
-	}
-	return auth.AWS.Region, true
 }

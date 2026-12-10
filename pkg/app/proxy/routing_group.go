@@ -15,6 +15,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,7 +42,6 @@ type groupPool struct {
 	members []routingdomain.Route
 }
 
-// usable reports whether a member of the group can take the request.
 func (g *groupPool) usable() bool {
 	return g != nil && len(g.members) > 0
 }
@@ -154,6 +154,7 @@ func (f *forwarder) stampGroupRoute(
 ) {
 	stampTarget(in.Request, route.route.Registry)
 	_, in.Request.DefaultModel = routePolicy(candidates, in.Consumer, route.route)
+	in.Request.FallbackLeg = route.fromFallback
 	in.Request.UpstreamModel = upstreamModel(route, route.route)
 	if in.Request.UpstreamModel != "" {
 		in.Request.ResolvedModel = ""
@@ -166,15 +167,11 @@ func (f *forwarder) stampGroupRoute(
 // allowlist substitute) decided for that model, so the request keeps the route
 // those plugins judged instead of moving to a group member.
 func clientModelKept(req *infracontext.RequestContext, before []byte, model string) bool {
-	if req.IsBedrockNative() || sameBytes(before, req.Body) {
+	if req.IsBedrockNative() || bytes.Equal(before, req.Body) {
 		return true
 	}
 	current, err := adapter.ExtractModel(req.Body)
 	return err == nil && strings.TrimSpace(current) == model
-}
-
-func sameBytes(a, b []byte) bool {
-	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
 // servesRequest reports whether a group member's registry can take the
@@ -241,14 +238,18 @@ func requestGroup(
 // identifier). Another member sends another model, so the request moves on
 // within the group, as on a model miss, without hiding an earlier failure.
 func memberModelRefused(route routedBackend, current routingdomain.Route, err error) bool {
-	return route.group != "" && current.Group == route.group && errors.Is(err, ErrModelNotAllowed)
+	return route.groupMember(current) && errors.Is(err, ErrModelNotAllowed)
+}
+
+func (rb routedBackend) groupMember(route routingdomain.Route) bool {
+	return rb.group != "" && route.Group == rb.group
 }
 
 // upstreamModel is the model an attempt on route sends instead of the
 // client's: the route's own model when the request was routed within the
 // route's group and that model differs from the client's, "" otherwise.
 func upstreamModel(rb routedBackend, route routingdomain.Route) string {
-	if rb.group == "" || route.Group != rb.group || route.Model == rb.groupModel {
+	if !rb.groupMember(route) || route.Model == rb.groupModel {
 		return ""
 	}
 	return route.Model

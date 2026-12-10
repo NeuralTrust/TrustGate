@@ -301,6 +301,29 @@ func (t *RequestTrace) Spans() []*Span {
 	return out
 }
 
+// ServedLLMAttrs is the LLM attempt whose answer the client got: the one
+// marked Relayed, else the last. A relayed earlier answer, such as a
+// plugin-rejected one kept while a later member missed, is billed and reported
+// as that attempt.
+func (t *RequestTrace) ServedLLMAttrs() (LLMAttrs, bool) {
+	var served LLMAttrs
+	found := false
+	for _, span := range t.Spans() {
+		if span.Type != SpanLLM {
+			continue
+		}
+		attrs, ok := span.LLMAttrsCopy()
+		if !ok {
+			continue
+		}
+		if attrs.Relayed {
+			return attrs, true
+		}
+		served, found = attrs, true
+	}
+	return served, found
+}
+
 func (t *RequestTrace) End() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
