@@ -63,7 +63,7 @@ may be added, so treat a code you don't know by its HTTP status.
 | `trustgate_denied_word` | The content contains a word or phrase a policy denies. |
 | `trustgate_malicious_url` | A policy detected a malicious URL. |
 | `trustgate_policy_blocked` | A policy blocked the request or response and no more specific code applies. |
-| `trustgate_content_uninspectable` | Blocked because a policy could not inspect the content (fail-closed). |
+| `trustgate_content_uninspectable` | Blocked because a policy could not inspect the content and blocks in that case (see the end of the 5xx section). |
 | `trustgate_mask_unsupported` | A policy required masking that cannot be applied on this protocol. |
 | `trustgate_model_not_allowed` | The requested model is not allowed for this caller or route. |
 | `trustgate_tool_not_allowed` | The request uses a tool that a policy does not allow. |
@@ -102,6 +102,11 @@ Which guardrail findings map to which code:
 | `trustgate_managed_limit` | 402 | The organization reached its monthly limit for NeuralTrust-provided models. |
 | `trustgate_plan_limit_reached` | 402 | The organization's free plan reached its monthly limit. |
 | `trustgate_insufficient_funds` | 402 | The organization's prepaid balance is exhausted. |
+
+The three 402 codes come from the tenant's plan usage. They are returned only
+when usage enforcement is on (`USAGE_SYSTEM_ENABLED`, off by default), which
+needs NeuralTrust's usage service; a gateway without it does not return them.
+
 | `trustgate_not_found` | 404 | No route, resource or model matched the request. |
 | `trustgate_model_not_supported` | 404 | No registry serves the requested model. |
 | `trustgate_method_not_allowed` | 405 | The route does not accept this HTTP method. |
@@ -134,9 +139,26 @@ Which guardrail findings map to which code:
 | `trustgate_secret_unavailable` | 503 | A secret the route needs could not be resolved. |
 | `trustgate_upstream_timeout` | 504 | The upstream did not answer in time. |
 
-A guardrail that cannot be reached and is set to fail closed blocks the request
-with a **403** `trustgate_content_uninspectable`, not a 5xx: the request is
-refused because it could not be inspected.
+A third-party guardrail that gives no verdict never answers with a 5xx. What
+happens depends on why:
+
+- **The provider is unreachable, times out, throttles, or rejects the
+  credentials or configuration** (an availability failure). The request
+  continues without that guardrail's verdict and the failure is recorded as
+  `failed_open`, in every mode.
+- **The guardrail cannot inspect the content itself** (an input failure, for
+  example a body it cannot decode or one the provider refuses for its size). In
+  a mode that blocks, the request is refused with a **403**
+  `trustgate_content_uninspectable`. In observe it continues and the failure is
+  only recorded.
+- **A plugin's own `failure_mode: closed`.** TrustGuard, Alinia and Google
+  Model Armor take a `failure_mode` setting (`open` by default). With `closed`,
+  an availability failure is treated like an input failure: the same 403 in a
+  mode that blocks, recorded only in observe. Google Model Armor also takes
+  `timeout_failure_mode`, which decides a timeout and follows `failure_mode`
+  when empty. The other guardrails (Amazon Bedrock Guardrails, Azure Content
+  Safety, OpenAI Moderation) have no such setting, so an availability failure
+  always fails open.
 
 ## Reading the code
 
@@ -253,8 +275,11 @@ reset is known.
 
 - The codes apply to the LLM proxy. The MCP gateway and the agent (A2A) gateway
   answer errors as JSON-RPC errors with their own codes.
-- A block that ends a stream after the first bytes were sent travels as an
-  in-stream error event and has no code yet. A block before the first byte is an
-  ordinary error response and does have one.
+- A policy block on a streamed response, at the first block or later, is not an
+  error response: the stream ends with a content-filter finish reason and, in
+  the dialects that have one, a blocked event. It carries no `trustgate_*` code
+  and no header. A refusal before the first byte that is not a policy block (a
+  response that could not be inspected, a mask that cannot be applied, a plan
+  limit) is an ordinary error response and does have a code.
 - A request whose HTTP method is not a standard one (for example `PROPFIND`) is
   refused by the HTTP server itself with a plain-text 400 and no code.
