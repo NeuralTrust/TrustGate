@@ -11,7 +11,6 @@
   <a href="https://github.com/NeuralTrust/TrustGate/releases"><img alt="Release" src="https://img.shields.io/github/v/release/NeuralTrust/TrustGate?style=flat-square&color=6D28D9"></a>
   <a href="go.mod"><img alt="Go version" src="https://img.shields.io/github/go-mod/go-version/NeuralTrust/TrustGate?style=flat-square&logo=go&logoColor=white"></a>
   <a href="https://pkg.go.dev/github.com/NeuralTrust/TrustGate"><img alt="Go Reference" src="https://pkg.go.dev/badge/github.com/NeuralTrust/TrustGate.svg"></a>
-  <a href="https://github.com/NeuralTrust/TrustGate/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/NeuralTrust/TrustGate?style=flat-square&logo=github"></a>
   <a href="https://docs.neuraltrust.ai/trustgate/overview"><img alt="Docs" src="https://img.shields.io/badge/docs-docs.neuraltrust.ai-6D28D9?style=flat-square"></a>
 </p>
 
