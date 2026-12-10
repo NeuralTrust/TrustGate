@@ -1,6 +1,6 @@
 # Applications — one thing a team builds, across both planes
 
-Status: design agreed · §8, §9.1 and §7.1 implemented; the screens are not · Owner: victor.garcia@neuraltrust.ai · Date: 2026-09-21
+Status: design agreed · §8, §9.1 and §7.1 implemented; the screens are not · Owner: [@vgmartinez](https://github.com/vgmartinez) · Date: 2026-09-21
 
 Companion to `consumers-identity-model.md`, which established that *a consumer is
 an application*. That held while an application did one thing. It stops holding
