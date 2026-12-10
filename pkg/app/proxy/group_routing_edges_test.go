@@ -29,6 +29,7 @@ import (
 	appproxy "github.com/NeuralTrust/TrustGate/pkg/app/proxy"
 	proxymocks "github.com/NeuralTrust/TrustGate/pkg/app/proxy/mocks"
 	approuting "github.com/NeuralTrust/TrustGate/pkg/app/routing"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/bedrocknative"
 	domainconsumer "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
@@ -41,6 +42,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	factorymocks "github.com/NeuralTrust/TrustGate/pkg/infra/providers/factory/mocks"
 	providermocks "github.com/NeuralTrust/TrustGate/pkg/infra/providers/mocks"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
 )
 
 // modelRewriter stands for a pre_request plugin that changes the model, as a
@@ -243,6 +245,7 @@ func TestProviderInvoke_NativeBedrock_RefusesAMalformedMemberModel(t *testing.T)
 
 	_, err := inv.Invoke(context.Background(), apiKeyTarget("bedrock"), req)
 	require.ErrorIs(t, err, appproxy.ErrModelNotAllowed)
+	assert.ErrorIs(t, err, bedrocknative.ErrInvalidModelID, "the cause stays inspectable")
 	assert.Empty(t, client.calls, "a member model that is not a Bedrock model ID never reaches AWS")
 }
 
@@ -404,6 +407,146 @@ func TestForward_GroupModelMissKeepsAnEarlierFailure(t *testing.T) {
 		assert.Equal(t, http.StatusServiceUnavailable, res.StatusCode,
 			"the other member's model miss does not replace the real failure")
 	})
+}
+
+// distinctMembersFixture is the group fixture with central on another provider
+// and each member with its own pricing, so every field stamped per attempt
+// tells the two members apart.
+func distinctMembersFixture() *groupFixture {
+	gatewayID := ids.New[ids.GatewayKind]()
+	f := &groupFixture{
+		gatewayID: gatewayID,
+		west:      backendFor(gatewayID, "openai"),
+		central:   backendFor(gatewayID, "anthropic"),
+		other:     backendFor(gatewayID, "openai"),
+	}
+	f.west.LLMTarget.Pricing = &registrydomain.Pricing{Overrides: map[string]registrydomain.PriceOverride{groupModelWest: {Input: 1}}}
+	f.central.LLMTarget.Pricing = &registrydomain.Pricing{Overrides: map[string]registrydomain.PriceOverride{groupModelCentral: {Input: 2}}}
+	f.rc = routableConsumerWith(gatewayID, f.west, f.central, f.other)
+	f.rc.Consumer.ModelPolicies = domainconsumer.ModelPolicies{
+		f.west.ID:    {Allowed: []string{groupModelWest}},
+		f.central.ID: {Allowed: []string{groupModelCentral}},
+		f.other.ID:   {Allowed: []string{groupModelOther}},
+	}
+	f.rc.Consumer.LBConfig = &domainconsumer.LBConfig{
+		Enabled:   true,
+		Algorithm: algorithm.LowestLatency,
+		Members: []domainconsumer.LBPoolMember{
+			{RegistryID: f.west.ID, Model: groupModelWest, Group: groupLabel},
+			{RegistryID: f.central.ID, Model: groupModelCentral, Group: groupLabel},
+			{RegistryID: f.other.ID, Model: groupModelOther},
+		},
+	}
+	return f
+}
+
+func TestForward_RelayedEarlierFailureNamesTheMemberThatSentIt(t *testing.T) {
+	down := func() (*appproxy.ProviderResponse, error) {
+		return &appproxy.ProviderResponse{StatusCode: http.StatusServiceUnavailable, Body: []byte("down"), SentModel: "west-sent"}, nil
+	}
+	westMiss := func() (*appproxy.ProviderResponse, error) {
+		resp := groupModelMiss()
+		resp.SentModel = "west-sent"
+		return resp, nil
+	}
+	refused := func() (*appproxy.ProviderResponse, error) { return nil, appproxy.ErrModelNotAllowed }
+	miss := func() (*appproxy.ProviderResponse, error) { return groupModelMiss(), nil }
+	tests := []struct {
+		name          string
+		west, central func() (*appproxy.ProviderResponse, error)
+		wantStatus    int
+	}{
+		{name: "503 then a model miss", west: down, central: miss, wantStatus: http.StatusServiceUnavailable},
+		{name: "503 then a refused model", west: down, central: refused, wantStatus: http.StatusServiceUnavailable},
+		{name: "model miss then a refused model", west: westMiss, central: refused, wantStatus: http.StatusNotFound},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := newLatencySetup(t)
+			f := distinctMembersFixture()
+			var log callLog
+			record := log.record(f)
+			invoker := proxymocks.NewProviderInvoker(t)
+			invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+				func(ctx context.Context, reg *registrydomain.Registry, req *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+					record(ctx, reg, req)
+					if reg.ID == f.west.ID {
+						return tc.west()
+					}
+					return tc.central()
+				})
+
+			rt := trace.New("trace-relay", trace.Metadata{})
+			req := groupChatRequest(groupModelWest)
+			res, err := setup.forwarder(invoker).Forward(trace.NewContext(context.Background(), rt), appproxy.ForwardInput{
+				GatewayID: f.gatewayID, Consumer: f.rc, Request: req,
+			})
+			require.NoError(t, err)
+			require.Equal(t, []string{"west", "central"}, log.registries())
+			assert.Equal(t, tc.wantStatus, res.StatusCode)
+
+			assert.Equal(t, f.west.ID.String(), req.RegistryID,
+				"the relayed answer is attributed to the member that sent it, not to the last one tried")
+			assert.Equal(t, "openai", req.Provider)
+			assert.Same(t, f.west.Pricing(), req.RegistryPricing)
+			assert.Empty(t, req.UpstreamModel, "west was sent the client's own model")
+			assert.Equal(t, "west-sent", req.SentModel)
+
+			var relayed []string
+			for _, span := range rt.Spans() {
+				if attrs, ok := span.LLMAttrsCopy(); ok && attrs.Relayed {
+					relayed = append(relayed, attrs.RegistryID)
+				}
+			}
+			assert.Equal(t, []string{f.west.ID.String()}, relayed,
+				"west's attempt is the one the trace marks as relayed")
+		})
+	}
+}
+
+func TestForward_RelayedPluginRejectionNamesTheMemberThatServed(t *testing.T) {
+	setup := newLatencySetup(t)
+	f := distinctMembersFixture()
+	f.rc.Consumer.Fallback = &domainconsumer.Fallback{
+		Enabled:  true,
+		Triggers: []domainconsumer.FallbackTrigger{domainconsumer.TriggerPluginReject},
+		Budget:   domainconsumer.FallbackBudget{MaxAttempts: 10},
+	}
+	f.rc.Policies = []*policy.Policy{{ID: ids.New[ids.PolicyKind](), Name: "guard", Slug: "guard", Enabled: true, Priority: 1}}
+	guard := &stubPlugin{
+		name:   "guard",
+		stages: []policy.Stage{policy.StagePreResponse},
+		err:    &appplugins.PluginError{StatusCode: http.StatusForbidden, Message: "blocked by policy"},
+	}
+	reg := appplugins.NewRegistry()
+	require.NoError(t, reg.Register(guard))
+
+	var log callLog
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+		answerBy(f, &log, map[ids.RegistryID]*appproxy.ProviderResponse{f.central.ID: groupModelMiss()}))
+
+	fwd := appproxy.NewForwarder(
+		loadbalancer.NewBaseFactory(nil, nil, nil, nil, newTestLogger(), loadbalancer.WithLatencyStore(setup.store)),
+		setup.cache, cache.NewTTLMapManager(time.Minute), invoker, appplugins.NewExecutor(reg, newTestLogger()), nil,
+		approuting.NewResolver(), nil, nil, nil, newTestLogger(),
+	)
+	rt := trace.New("trace-relay", trace.Metadata{})
+	req := groupChatRequest(groupModelWest)
+	res, err := fwd.Forward(trace.NewContext(context.Background(), rt), appproxy.ForwardInput{
+		GatewayID: f.gatewayID, Consumer: f.rc, Request: req,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"west", "central"}, log.registries())
+	assert.Equal(t, http.StatusForbidden, res.StatusCode, "west's rejection is relayed, not central's miss")
+	assert.Equal(t, f.west.ID.String(), req.RegistryID)
+	assert.Equal(t, "openai", req.Provider)
+	assert.Same(t, f.west.Pricing(), req.RegistryPricing)
+
+	served, ok := rt.ServedLLMAttrs()
+	require.True(t, ok)
+	assert.Equal(t, f.west.ID.String(), served.RegistryID, "usage and events take west's attempt as the served one")
+	assert.Equal(t, appproxy.OutcomeSuccess.String(), served.Outcome)
 }
 
 func TestForward_GroupLastResortNeverPicksARouteOutsideTheGroup(t *testing.T) {

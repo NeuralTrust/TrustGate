@@ -530,13 +530,13 @@ func (f *forwarder) invokeWithFailover(
 				}
 
 				modelMissOnly = false
-				last = failoverState{rejection: result}
+				last = keptRejection(dto, span, result)
 				lastKind = failurePluginRejection
 				f.logRetry(bk, pe, budget)
 			case OutcomeTerminal:
 				if resp == nil && memberModelRefused(route, current, err) {
 					if lastKind == failureNone && last.resp == nil {
-						last = failoverState{err: err}
+						last = keptAttempt(dto, span, nil, err)
 					}
 					break
 				}
@@ -544,20 +544,19 @@ func (f *forwarder) invokeWithFailover(
 					return nil, err
 				}
 				if !route.pinned && filesIDNotFound(dto.request, resp) {
-					last = failoverState{resp: resp}
+					last = keptAttempt(dto, span, resp, nil)
 					lastKind = failureNone
 					if sequential {
 						misses = append(misses, newModelMiss(bk, resp))
 					}
 					break
 				}
-				groupMember := route.group != "" && current.Group == route.group
-				if (sequential || groupMember) && (responseCarriesModelNotFound(resp) || nativeAccessDenied(dto.request, resp)) {
+				if (sequential || route.groupMember(current)) && (responseCarriesModelNotFound(resp) || nativeAccessDenied(dto.request, resp)) {
 					// A group member's miss does not hide an earlier member's
 					// failure: that one decides the consumer fallback and is
 					// the answer relayed if nothing serves.
 					if sequential || lastKind == failureNone {
-						last = failoverState{resp: resp}
+						last = keptAttempt(dto, span, resp, nil)
 						lastKind = failureNone
 					}
 					misses = append(misses, newModelMiss(bk, resp))
@@ -569,7 +568,7 @@ func (f *forwarder) invokeWithFailover(
 				modelMissOnly = false
 				reason := failureReason(resp, err)
 				reportFailure(ctx, lb, bk, reason)
-				last = failoverState{resp: resp, err: err}
+				last = keptAttempt(dto, span, resp, err)
 				lastKind = classifyFailure(resp, err)
 				f.logRetry(bk, reason, budget)
 				if !retriesSameBackend(err) {
@@ -600,6 +599,7 @@ func (f *forwarder) invokeWithFailover(
 		// probed, so the last answer is relayed as it came instead of being
 		// replaced by a gateway 404 the SDK cannot classify.
 		if dto.request.IsBedrockNative() && last.resp != nil {
+			last.settle(dto)
 			return f.finalizeBody(ctx, dto, last.resp), nil
 		}
 		return nil, noRegistryServesModelError(dto.request.RequestedModel, dto.routeSlug, route.chain, misses)
@@ -645,9 +645,6 @@ func reachableRegistries(rc *appconsumer.RoutableConsumer, route routedBackend) 
 		return nil, false
 	}
 	for _, r := range route.lb.Routes() {
-		if _, outside := route.outsideGroup[r.Key()]; outside {
-			continue
-		}
 		out = append(out, r.Registry)
 	}
 	if rc == nil || rc.Consumer == nil {
@@ -679,6 +676,89 @@ type failoverState struct {
 	resp      *ProviderResponse
 	err       error
 	rejection *ForwardResult
+	// attempt and span belong to the attempt that produced the kept answer. A
+	// group member's miss keeps an earlier member's answer after the request
+	// was restamped, and its own span recorded, for the later member.
+	attempt attemptStamp
+	span    *trace.Span
+}
+
+// keptAttempt and keptRejection are the only way the failover loop records an
+// answer to relay, so every kept answer carries the stamp and span of its own
+// attempt.
+func keptAttempt(dto *forwardRequestDTO, span *trace.Span, resp *ProviderResponse, err error) failoverState {
+	return failoverState{resp: resp, err: err, attempt: stampOf(dto), span: span}
+}
+
+func keptRejection(dto *forwardRequestDTO, span *trace.Span, result *ForwardResult) failoverState {
+	return failoverState{rejection: result, attempt: stampOf(dto), span: span}
+}
+
+// settle points the request and the trace back at the attempt whose answer is
+// relayed.
+func (s failoverState) settle(dto *forwardRequestDTO) {
+	s.attempt.restore(dto)
+	s.span.MarkRelayed()
+}
+
+// attemptStamp holds the per-attempt routing fields the failover loop sets on
+// the request, so a relayed answer is attributed to the registry that sent it.
+type attemptStamp struct {
+	backend       *domain.Registry
+	routeSource   string
+	tierRouted    bool
+	registryID    string
+	provider      string
+	pricing       *domain.Pricing
+	modelLabels   map[string]string
+	allowedModels []string
+	defaultModel  string
+	upstreamModel string
+	resolvedModel string
+	sentModel     string
+	fallbackLeg   bool
+}
+
+func stampOf(dto *forwardRequestDTO) attemptStamp {
+	req := dto.request
+	return attemptStamp{
+		backend:       dto.backend,
+		routeSource:   dto.routeSource,
+		tierRouted:    dto.tierRouted,
+		registryID:    req.RegistryID,
+		provider:      req.Provider,
+		pricing:       req.RegistryPricing,
+		modelLabels:   req.RegistryModelLabels,
+		allowedModels: req.AllowedModels,
+		defaultModel:  req.DefaultModel,
+		upstreamModel: req.UpstreamModel,
+		resolvedModel: req.ResolvedModel,
+		sentModel:     req.SentModel,
+		fallbackLeg:   req.FallbackLeg,
+	}
+}
+
+func (s attemptStamp) restore(dto *forwardRequestDTO) {
+	if s.backend == nil {
+		return
+	}
+	req := dto.request
+	dto.backend = s.backend
+	dto.routeSource = s.routeSource
+	dto.tierRouted = s.tierRouted
+	req.RegistryID = s.registryID
+	req.Provider = s.provider
+	req.RegistryPricing = s.pricing
+	req.RegistryModelLabels = s.modelLabels
+	req.AllowedModels = s.allowedModels
+	req.DefaultModel = s.defaultModel
+	req.UpstreamModel = s.upstreamModel
+	req.ResolvedModel = s.resolvedModel
+	req.SentModel = s.sentModel
+	req.FallbackLeg = s.fallbackLeg
+	if dto.response != nil {
+		dto.response.RegistryID = s.registryID
+	}
 }
 
 func (f *forwarder) relayLast(
@@ -686,6 +766,7 @@ func (f *forwarder) relayLast(
 	dto *forwardRequestDTO,
 	last failoverState,
 ) (*ForwardResult, error) {
+	last.settle(dto)
 	if last.resp != nil {
 		return f.finalizeBody(ctx, dto, last.resp), nil
 	}

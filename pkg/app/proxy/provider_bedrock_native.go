@@ -49,7 +49,7 @@ func (p *providerInvoker) invokeBedrockNative(
 		// A valid ID only holds [A-Za-z0-9._:/-] and UpstreamPath escapes the
 		// slashes, so the raw segment is the ID itself.
 		if err := bedrocknative.ValidateModelID(req.UpstreamModel); err != nil {
-			return nil, fmt.Errorf("%w: %s", ErrModelNotAllowed, err.Error())
+			return nil, fmt.Errorf("%w: %w", ErrModelNotAllowed, err)
 		}
 		modelID, rawModelID = req.UpstreamModel, req.UpstreamModel
 	}
