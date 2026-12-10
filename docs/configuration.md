@@ -5,19 +5,19 @@ Back to the [README](../README.md).
 ## Configuration
 
 Everything is configured through environment variables; [`.env.example`](../.env.example)
-lists them all. The ones you are most likely to touch:
+documents them. The ones you are most likely to set:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `SERVER_ADMIN_PORT`, `SERVER_PROXY_PORT`, `SERVER_MCP_PORT`, `SERVER_AGENT_PORT` | `8080`–`8084` | Plane ports. |
-| `SERVER_SECRET_KEY` | — | Signs admin tokens. At least 32 bytes. |
+| `SERVER_ADMIN_PORT`, `SERVER_PROXY_PORT`, `SERVER_MCP_PORT`, `SERVER_AGENT_PORT` | `8080`, `8081`, `8082`, `8084` | Plane ports. |
+| `SERVER_SECRET_KEY` | — | Signs admin tokens and encrypts stored credentials. At least 32 bytes (`openssl rand -base64 32`). Changing it makes stored credentials unreadable. |
 | `SERVER_ADMIN_HOST` | every interface | Bind the admin API to one address, such as `127.0.0.1`. |
 | `SERVER_ADMIN_TLS_CERT_FILE`, `SERVER_ADMIN_TLS_KEY_FILE` | unset | Serve the admin API over HTTPS. |
 | `DB_*`, `REDIS_*` | localhost | Postgres and Redis. |
 | `PROVIDER_REQUEST_TIMEOUT` | `60s` | Upper bound on a provider call. |
-| `PROVIDER_MAX_RETRIES` | `0` | Extra attempts on the same backend after a 5xx, 429 or transport error. |
-| `OUTBOUND_ALLOW_PRIVATE_NETWORKS` | `true` | Set `false` when untrusted people can configure gateways, so they cannot aim TrustGate at your internal network. |
-| `LOG_LEVEL`, `LOG_FORMAT` | `INFO`, `json` | At `INFO`, one `http access` line per request names the caller and both trace ids. |
+| `PROVIDER_MAX_RETRIES` | `0` | Extra attempts on the same backend after a transport error, 5xx, 429 or 408. Timeouts are never retried. |
+| `OUTBOUND_ALLOW_PRIVATE_NETWORKS` | `true` | Set to `false` on multi-tenant deployments so that gateway configuration cannot target private or internal network addresses. |
+| `LOG_LEVEL`, `LOG_FORMAT` | `INFO`, `json` | At `INFO`, one `http access` line per request names the caller, TrustGate's `trace_id` and the client's `client_trace_id`. |
 
 ## Observability
 

@@ -7,13 +7,14 @@ this folder are listed in [README.md](README.md).
 
 ## Planes
 
-The single binary runs one plane per process, so each scales on its own:
+Each plane runs as its own process from the same binary, so each scales on its own; `run` combines admin and proxy for a single node:
 
 ```bash
 ./trustgate              # LLM proxy (default)
-./trustgate admin        # admin API, migrations, config sync
+./trustgate admin        # admin API, migrations, Config Sync
 ./trustgate mcp          # MCP plane
 ./trustgate agent        # A2A agent plane
+./trustgate worker       # traffic-label worker
 ./trustgate run          # admin + proxy in one process, for a single node
 ```
 
@@ -33,7 +34,7 @@ flowchart LR
     end
 
     subgraph Up["Upstreams"]
-        LLM["17 LLM providers"]
+        LLM["17 model providers"]
         TOOLS["MCP servers · OpenAPI tools"]
         A2A["A2A agents"]
     end
@@ -61,27 +62,35 @@ flowchart LR
 
 | Plane | Port | Responsibilities |
 |---|---|---|
-| **Admin** | `8080` | Gateways, registries, applications, identity providers, policies, catalog. Database migrations. Config sync to remote data planes. |
+| **Admin** | `8080` | Gateways, registries, applications, identity providers, policies, catalog. Database migrations. Config Sync to remote data planes. |
 | **Proxy** | `8081` | Authentication, routing, policy stages, dialect translation, provider calls, streaming. |
 | **MCP** | `8082` | MCP aggregation and the MCP Store, per-user upstream credentials and OAuth. See [mcp/](mcp/). |
-| **Agent** | `8084` | A2A agents behind the gateway. See [a2a.md](a2a.md). |
+| **Agent** | `8084` | A2A agents behind the gateway (A2A 0.3 and 1.0), with pinned cards, task ownership and delegated identity. See [a2a.md](a2a.md). |
 
-A **data plane** (proxy and MCP) can run without Postgres, receiving its
-configuration from the control plane over config sync and keeping a last-known-good
+A **data plane** (proxy, MCP or agent) can run without Postgres. It receives its
+configuration from the admin plane over Config Sync and keeps a last-known-good
 copy.
 
 ## Config Sync listeners
 
-The admin plane serves Config Sync on a private port, which data planes in the same network use for the full sync on first boot and on reconnect. Setting `CONFIG_SYNC_GRPC_PUBLIC_LISTEN_ADDR` enables a second TLS listener for data planes outside that network. On the public listener each RPC requires a verified instance token with `product=trustgate` and an `instance_id` that identifies one gateway. This applies to snapshots, fragments, Store installations and personal keys. The private listener keeps accepting shared credentials and legacy tenant scopes.
+The admin plane serves Config Sync on a private port (`:8083`,
+`CONFIG_SYNC_GRPC_LISTEN_ADDR`), which data planes in the same network use for
+the full sync on first boot and on reconnect. Setting
+`CONFIG_SYNC_GRPC_PUBLIC_LISTEN_ADDR` enables a second, TLS-only listener for
+data planes outside that network. On the public listener every RPC requires a
+verified instance token whose `product` claim is `trustgate` and whose
+`instance_id` names one gateway. This covers snapshots, fragments, MCP Store
+installations and personal keys. The private listener also accepts the shared
+Config Sync token and tenant-scoped tokens.
 
 ## Repository layout
 
-```
-cmd/trustgate/        single binary: proxy | admin | mcp | agent | run
+```text
+cmd/trustgate/        single binary: proxy | admin | mcp | agent | worker | run
 pkg/api/              HTTP handlers, middleware, request resolution
 pkg/app/              application services: proxy, routing, plugins, MCP, A2A, auth
 pkg/domain/           entities and ports
-pkg/infra/            providers, plugins, persistence, telemetry, config sync
+pkg/infra/            providers, plugins, persistence, telemetry, Config Sync
 pkg/server/           servers and routers per plane
 tests/functional/     end-to-end tests against the real binary
 frontend/             a standalone admin dashboard

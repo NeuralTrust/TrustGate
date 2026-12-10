@@ -26,12 +26,13 @@ covers what each dialect keeps across providers.
 
 ## Model types
 
-Text models (chat, completions and responses) work with every provider below.
+Text models (Chat Completions, Responses and Messages) work with every provider below.
 The other types are served by the providers that offer them:
 
 | Model type | Endpoints | Providers |
 |---|---|---|
-| Text | Chat Completions, Responses, Messages, Cohere Chat, Gemini, Bedrock Runtime | All providers |
+| Text | Chat Completions, Responses, Messages, Cohere Chat, Gemini | All providers |
+| Text (native) | Bedrock Runtime (Converse, InvokeModel) | AWS Bedrock |
 | Embeddings | `/v1/embeddings`, Gemini `:embedContent` / `:batchEmbedContents`, Vertex `:predict` | OpenAI, Azure OpenAI / Foundry, AWS Bedrock, Vertex AI, Mistral, Cohere, IBM watsonx.ai, OpenAI-compatible endpoints |
 | Reranking | `/v1/rerank` | Cohere |
 | Images | `/v1/images/generations`, `/edits`, `/variations` | OpenAI, Azure OpenAI / Foundry, OpenRouter, OpenAI-compatible endpoints |
@@ -70,12 +71,14 @@ stages before the request, before the response, and on the stream.
 | Group | Policies |
 |---|---|
 | Traffic control | Rate Limiter, Request Size Limiter, Per-Tool Rate Limiter |
-| Quota | LLM Budget (tokens or dollars, per application, per caller or per key) |
+| Quota | LLM Budget (tokens or dollars, shared or per application, group, model or API key) |
 | Routing | Model Allowlist, Tool Allowlist, Semantic Cache |
 | Prompt management | Prompt Template, Prompt Compression |
 | Tool governance | Tool Injection |
-| Guardrails | TrustGuard, OpenAI Moderation, Azure Content Safety, AWS Bedrock Guardrail, Google Model Armor, Regex Replace |
-| Observability | Traffic Labels (classifies traffic, never blocks) |
+| Guardrails | TrustGuard, OpenAI Moderation, Azure Content Safety, AWS Bedrock Guardrail, Google Model Armor, Alinia, Regex Replace |
 
 Each policy can enforce, observe (a dry run that still records), or, for rate
 limits, throttle. Reference: [Policies](https://docs.neuraltrust.ai/trustgate/policies/overview).
+
+Traffic labels, which classify requests without blocking them, are a gateway
+feature rather than a policy: see [traffic-labels.md](traffic-labels.md).

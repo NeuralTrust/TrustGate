@@ -4,19 +4,21 @@ Back to the [README](../README.md).
 
 ## Create a gateway, a provider and an application
 
-The same steps `examples/curl-first-request/first-request.sh` runs, by hand.
+These are the steps that [`first-request.sh`](../examples/curl-first-request/first-request.sh)
+automates, run one at a time. They need `curl`, `jq` and Python with PyJWT
+(`pip install pyjwt`).
 
 ```bash
 make up
 
 ADMIN="http://localhost:8080"
 PROXY="http://localhost:8081"
-TOKEN="$ADMIN_TOKEN"   # see "Admin token" below
+TOKEN="$ADMIN_TOKEN"   # from "Admin token" below
 
 # 1. A gateway
-GW=$(curl -s -X POST "$ADMIN/v1/gateways" \
+GW=$(curl -sf -X POST "$ADMIN/v1/gateways" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"name":"My Gateway","slug":"demo"}')
+  -d '{"slug":"demo"}')
 GW_ID=$(echo "$GW" | jq -r .id); GW_SLUG=$(echo "$GW" | jq -r .slug)
 
 # 2. An upstream provider
@@ -26,7 +28,7 @@ REG=$(curl -s -X POST "$ADMIN/v1/gateways/$GW_ID/registries" \
        "auth":{"type":"api_key","api_key":{"api_key":"'"$OPENAI_API_KEY"'"}}}')
 REG_ID=$(echo "$REG" | jq -r .id)
 
-# 3. An application that may use it
+# 3. An application (the consumers resource) that may use it
 CON=$(curl -s -X POST "$ADMIN/v1/gateways/$GW_ID/consumers" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"name":"my-app","registries":[{"id":"'"$REG_ID"'"}]}')
@@ -47,23 +49,25 @@ curl -s -X POST "$PROXY/$CON_SLUG/v1/chat/completions" \
   -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello!"}]}'
 ```
 
-The gateway can also be named by host instead of the header:
-`{slug}.<GATEWAY_BASE_DOMAIN>`.
+The gateway can also be selected by host instead of the header:
+`<gateway-slug>.<GATEWAY_BASE_DOMAIN>`.
 
 ## Admin token
 
-The admin API takes a JWT (HS256) signed with `SERVER_SECRET_KEY`, carrying a
-`tenant_id` or `"platform_admin": true`.
+The admin API takes a JWT (HS256) signed with `SERVER_SECRET_KEY`. A token with
+a `tenant_id` claim manages that tenant's gateways. A `"platform_admin": true`
+token works across tenants and must send `tenant_id` and `entitlements` when it
+creates a gateway.
 
 ```bash
 export SERVER_SECRET_KEY="$(grep ^SERVER_SECRET_KEY .env | cut -d= -f2-)"
 export ADMIN_TOKEN=$(python3 - <<'PY'
 import jwt, os, time
 secret = os.environ["SERVER_SECRET_KEY"]
-print(jwt.encode({"sub": "admin", "platform_admin": True, "iat": int(time.time()), "exp": int(time.time()) + 3600}, secret, algorithm="HS256"))
+print(jwt.encode({"sub": "admin", "tenant_id": "demo-tenant", "iat": int(time.time()), "exp": int(time.time()) + 3600}, secret, algorithm="HS256"))
 PY
 )
 ```
 
-The full reference is the [Admin API](https://docs.neuraltrust.ai/trustgate/api/credentials)
+The full reference is the [Admin API documentation](https://docs.neuraltrust.ai/trustgate/api)
 and the generated spec in [`openapi.json`](openapi.json).
