@@ -56,26 +56,25 @@ Examples of representing our community include using an official e-mail
 address, posting via an official social media account, or acting as an
 appointed representative at an online or offline event.
 
-In TrustGate, community spaces include the issues, pull requests, discussions
-and comments of the [TrustGate repository](https://github.com/NeuralTrust/TrustGate).
+For TrustGate, community spaces include the issues, pull requests, discussions
+and comments of the [TrustGate repository](https://github.com/NeuralTrust/TrustGate)
+and the
+[NeuralTrust Slack community](https://join.slack.com/t/neuraltrustcommunity/shared_invite/zt-2xl47cag6-_HFNpltIULnA3wh4R6AqBg).
 
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement, the TrustGate
-maintainers, through GitHub. No email address is needed:
-
-* For behavior in an issue, pull request, discussion or comment on GitHub, use
-  GitHub's **Report content** option on that item.
-* Otherwise, contact the maintainers through the
-  [NeuralTrust GitHub organization](https://github.com/NeuralTrust) and say that
-  you want to report a Code of Conduct violation. Please do not include the
-  details in a public issue or pull request.
+maintainers, at [support@neuraltrust.ai](mailto:support@neuraltrust.ai) with the
+subject "Code of Conduct report". For behavior in an issue, pull request,
+discussion or comment on GitHub, you can also use GitHub's **Report content**
+option on that item. Please do not include the details in a public issue or
+pull request.
 
 All complaints will be reviewed and investigated promptly and fairly.
 
-If the report is about a maintainer, report it to a different maintainer. The
-maintainer concerned will not take part in reviewing or deciding on it.
+If the report concerns a maintainer, say so in the report. That maintainer will
+not take part in reviewing or deciding on it.
 
 All community leaders are obligated to respect the privacy and security of the
 reporter of any incident.

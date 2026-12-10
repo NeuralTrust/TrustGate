@@ -1,19 +1,18 @@
 # Security Policy
 
 TrustGate sits between applications, agents, LLM providers and tool servers, so
-we take security reports seriously. Thank you for helping keep TrustGate and its
-users safe.
+security reports get priority attention. Thank you for helping keep TrustGate
+and its users safe.
 
 ## Supported versions
 
-Security fixes land on `main` and ship in the next tagged release. The latest
-release line and `main` receive fixes. Older release lines are supported on a
-best-effort basis, and the fix is to upgrade to the latest release.
+Security fixes are merged into `main` and ship in the next tagged release. Fixes
+are not backported; upgrade to the latest release to receive them.
 
 | Version | Supported |
 |---|---|
 | `main` and the latest release | Yes |
-| Older releases | Best effort |
+| Older releases | No, upgrade to the latest release |
 
 Please check that the issue still reproduces on the latest `main` or the latest
 [tagged release](https://github.com/NeuralTrust/TrustGate/releases) before you
@@ -25,9 +24,10 @@ report it.
 vulnerability.** Public reports put every user at risk before a fix exists.
 
 Report it through NeuralTrust support. Email
-[support@neuraltrust.ai](mailto:support@neuraltrust.ai), which creates a ticket
-in the NeuralTrust Support Portal automatically, or open a request directly in
-the [Support Portal](https://support.neuraltrust.ai). Use a clear subject, for
+[support@neuraltrust.ai](mailto:support@neuraltrust.ai) or open a request in the
+[Support Portal](https://support.neuraltrust.ai), or use GitHub's
+[Report a vulnerability](https://github.com/NeuralTrust/TrustGate/security/advisories/new)
+form. Use a clear subject, for
 example "Security vulnerability in TrustGate". Send the details by email or in
 the private portal request, never in a public GitHub issue.
 
@@ -54,5 +54,5 @@ TrustGate is exposed in a way that needs a fix here.
 
 Please give us a reasonable chance to investigate and fix the issue before you
 disclose it publicly, and avoid accessing data that is not yours or disrupting
-services while you test. We will coordinate the disclosure with you through that
-ticket.
+services while you test. We will coordinate the disclosure with you through your
+report.
