@@ -1,0 +1,56 @@
+# TrustGate overview
+
+A summary of what TrustGate does, its main capabilities and its defaults. Back
+to the [project README](../README.md) or the [documentation index](README.md).
+
+## What TrustGate does
+
+Applications, coding agents and autonomous agents call TrustGate instead of
+calling providers, tool servers and other agents directly. TrustGate decides
+who the caller is, where the call may go, which policies apply, and records what
+happened.
+
+| Traffic | Plane | What clients reach through it |
+|---|---|---|
+| **LLM** | Proxy `:8081` | 17 model providers, through the API dialect the client already speaks. |
+| **MCP** | MCP `:8082` | Upstream MCP servers and OpenAPI services exposed as tools, aggregated behind one endpoint. |
+| **Agents** | Agent `:8084` | Other agents over A2A (0.3 and 1.0), with pinned cards, task ownership and delegated identity. |
+
+All three share one admin API (`:8080`), one identity model, one policy engine
+and one telemetry pipeline.
+
+## Capabilities
+
+- **Any client dialect, any provider.** OpenAI Chat Completions and Responses,
+  Anthropic Messages, Gemini and Vertex AI, Cohere Chat and native Bedrock
+  Runtime calls are translated to whichever provider serves the request,
+  streaming included. Claude Code, Codex, the Gemini CLI and stock SDKs work
+  by changing the base URL.
+- **Routing that survives outages.** Simple routing, fallback chains with
+  triggers and an attempt budget, smart routing across two or three ordered
+  models that keeps a conversation on one and upgrades the harder turns, and
+  load balancing (round-robin, weighted, least connections, random, semantic).
+- **Identity built for agents.** One API key per application, external
+  identity providers (Okta, Entra ID, any OIDC issuer) with client-id
+  bindings and claim rules that keep people's tokens off agent routes, mTLS,
+  personal keys, and end users named by the application.
+- **Policies on the request path.** Rate limits and LLM budgets per
+  application or per caller, model and tool allowlists, guardrails
+  (TrustGuard, OpenAI Moderation, Azure Content Safety, Bedrock Guardrails,
+  Google Model Armor, regex), prompt templates and compression, semantic cache.
+- **Observability you can act on.** Per-gateway OTLP export, request traces with
+  cost per call, an access log that names the authenticated caller, and records
+  that join the client's own W3C trace.
+- **Runs where your data must live.** One binary, one process per plane,
+  Postgres and Redis. Data planes can run without a database, fed by the
+  control plane over config sync.
+
+### Safe by default
+
+| Concern | Default |
+|---|---|
+| Client headers reaching providers | None. A registry lists the ones it forwards (`traceparent`, `tracestate`, …); credentials and gateway headers can never be listed. |
+| Provider retries | None. Each retry is a billable call, and a timeout is never retried on the same backend. |
+| A provider that fails mid-stream | The client gets an error event in its own dialect, never a truncated answer that looks complete. |
+| Management API | Bind address and TLS are configurable (`SERVER_ADMIN_HOST`, `SERVER_ADMIN_TLS_*`). |
+| Rate limits | Counted per application, or per verified caller; never per a header the client can rotate unless you choose so. |

@@ -29,4 +29,4 @@ export OPENAI_API_KEY="sk-..."
 
 ## Manual steps
 
-If you prefer to run commands individually, see the [full Admin API setup](../../README.md#advanced-full-admin-api-setup) in the main README.
+If you prefer to run commands individually, see the [Admin API walkthrough](../../docs/admin-api-walkthrough.md).
