@@ -159,7 +159,3 @@ The answer keeps every field the earlier tools answered with (a link keeps its
 `has_access`, `already_requested`, `unknown_provider`, `choose_registry`,
 `not_available`, `error`). An install or uninstall through it announces
 `tools/list_changed` on the same terms as the Store tools.
-
-## Not done yet
-
-- Shadow comparison of the ranking on real traffic, beyond the funnel metrics.

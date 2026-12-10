@@ -190,9 +190,9 @@ TrustGate-OpenAPI/1.0`). It must reach that URL.
 - **Allowed:** `http` / `https`.
 - **Always blocked:** loopback, link-local (including `169.254.169.254`),
   documentation/benchmark ranges, and **literal** private IP hosts.
-- **Cluster DNS:** names such as `agentgateway-admin.dev.neuraltrust.ai` often
-  resolve to RFC1918 or CGNAT (`100.64/10`). Those destinations are allowed
-  for FQDNs so in-cluster Admin/TrustGuard specs work.
+- **Hostnames:** names such as `gateway-admin.example.com` that resolve to
+  RFC1918 or CGNAT (`100.64/10`) addresses are allowed; only literal private IP
+  hosts are blocked.
 - Redirects: max 3, same host only.
 - Relative `servers[0].url` (for example `"/"`) resolves against the spec
   URL host. Leave **API base URL** empty in that case.

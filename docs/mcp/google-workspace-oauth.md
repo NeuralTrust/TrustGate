@@ -2,8 +2,8 @@
 
 How TrustGate connects to Google’s remote MCP servers (Gmail, Calendar, Drive,
 and future Workspace MCP products), why the UI asks for a **client ID and secret**,
-how that differs from Claude, and how to register a **shared TrustGate OAuth
-app** so end users get a Claude-like one-click connect.
+and how an operator can configure a **shared platform OAuth client** so end users
+do not have to paste credentials.
 
 ## 1. Mental model
 
@@ -29,7 +29,7 @@ sequenceDiagram
 
 | Role | Who |
 |------|-----|
-| OAuth **client** (the registered app) | Whoever owns the GCP OAuth client — customer (BYO) or NeuralTrust (shared) |
+| OAuth **client** (the registered app) | Whoever owns the GCP OAuth client — the customer (BYO) or the gateway operator (shared) |
 | OAuth **authorization server** | Google (`accounts.google.com` / `oauth2.googleapis.com`) |
 | Resource / MCP server | e.g. `https://gmailmcp.googleapis.com/mcp/v1`, `https://calendarmcp.googleapis.com/mcp/v1`, `https://drivemcp.googleapis.com/mcp/v1` |
 | Token broker + vault | TrustGate (`forwarded` MCP auth) |
@@ -44,20 +44,18 @@ Google does **not** support Dynamic Client Registration (DCR) for these MCP
 endpoints. The host cannot invent a client at connect time (unlike Granola,
 Notion-style DCR servers with `registration: "auto"`).
 
-## 2. Why Claude does not ask for client ID / secret
+## 2. Who owns the OAuth client
 
-Claude (and Antigravity) still use a Google OAuth client. Users simply never
-type it:
+Google issues tokens to a registered OAuth client, so one always has to exist.
+In TrustGate it is one of two:
 
-| Path | Who owns the OAuth client? | User sees |
-|------|----------------------------|-----------|
-| Claude built-in / first-party Calendar connect | **Anthropic** (pre-registered) | Sign in + consent only |
-| Claude **custom** connector ([Google docs](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server)) | **You** | Paste client ID + secret |
-| TrustGate without shared-client env | **You** (BYO) | Paste client ID + secret |
-| TrustGate with `GOOGLE_WORKSPACE_MCP_CLIENT_ID` + `_SECRET` | **NeuralTrust** shared app | Sign in + consent only |
+| Setup | Who owns the OAuth client? | User sees |
+|-------|----------------------------|-----------|
+| No shared-client env (default) | **You** (BYO) | Paste client ID + secret |
+| `GOOGLE_WORKSPACE_MCP_CLIENT_ID` + `_SECRET` set (§5) | The **operator** of the gateway (shared) | Sign in + consent only |
 
-TrustGate cannot reuse Claude’s client: OAuth clients are bound to a specific
-application name, redirect URI allowlist, and Google Cloud project.
+OAuth clients are bound to a specific application name, redirect URI allowlist,
+and Google Cloud project, so a client registered for another product cannot be reused.
 
 ## 3. Catalog entries (source of truth)
 
@@ -193,9 +191,9 @@ OAuth consent screen):
    Examples (provider codes match the MCP catalog `code`):
 
    ```text
-   https://gateway-mcp.dev.neuraltrust.ai/oauth/callback/com.google.workspace/calendar
-   https://gateway-mcp.dev.neuraltrust.ai/oauth/callback/com.google.workspace/gmail
-   https://gateway-mcp.dev.neuraltrust.ai/oauth/callback/com.google.workspace/drive
+   https://gateway-mcp.example.com/oauth/callback/com.google.workspace/calendar
+   https://gateway-mcp.example.com/oauth/callback/com.google.workspace/gmail
+   https://gateway-mcp.example.com/oauth/callback/com.google.workspace/drive
    ```
 
    Local / BYO (no `MCP_OAUTH_PUBLIC_BASE_URL`) uses the gateway request host:
@@ -251,7 +249,7 @@ downtime:
    - **BYO client:** the server's registry in the console, on every gateway
      that uses this client.
    - **Shared client (§5):** `GOOGLE_WORKSPACE_MCP_CLIENT_SECRET` in the
-     agentgateway secrets, then restart the MCP plane and the control plane
+     gateway’s secret configuration, then restart the MCP plane and the control plane
      (it is read at start and travels in the config snapshot). With the shared
      client set, a registry whose client ID is the shared one uses this secret,
      not the one on the registry.
@@ -259,63 +257,39 @@ downtime:
 
 ---
 
-## 5. Claude-like path: shared NeuralTrust / TrustGate OAuth app
+## 5. Shared platform OAuth client (optional)
 
-Goal: end users never paste client ID/secret. TrustGate injects a platform-owned
-Google OAuth client the same way Claude injects Anthropic’s.
+Operators can register one Google OAuth client for the whole deployment so end
+users never paste a client ID or secret. This is optional operator configuration;
+without it, the BYO path in §4 applies.
 
-### 5.1 What you register (one-time, platform)
+### 5.1 Operator setup
 
-1. Create a dedicated GCP project, e.g. `neuraltrust-trustgate-mcp`.
-2. Enable Gmail + Calendar + Drive APIs and their MCP services (§4.2).
-3. Consent screen branded as **TrustGate** / **NeuralTrust**:
-   - Homepage, privacy policy, support email (required for verification).
-   - Audience **External** for multi-tenant cloud.
-   - All scopes for every Google Workspace MCP product you will productize.
-4. Create **one** Web OAuth client.
-5. Point TrustGate cloud at a **fixed** connect callback origin and allowlist
-   that host once:
+1. Create the Google OAuth client as in §4.2–§4.4, and allowlist one
+   `/oauth/callback/{provider}` URI per Google MCP product on a fixed host.
+2. Set the connect callback origin on the MCP plane:
 
    ```bash
-   # TrustGate MCP plane env (dev example; prod uses gateway-mcp.neuraltrust.ai)
-   MCP_OAUTH_PUBLIC_BASE_URL=https://gateway-mcp.dev.neuraltrust.ai
+   MCP_OAUTH_PUBLIC_BASE_URL=https://gateway-mcp.example.com
    ```
 
-   Use an existing MCP-plane hostname (e.g. `gateway-mcp.*` already on the
-   HTTPRoute). Wildcard routes accept slashy provider codes.
+   Leave it empty for self-hosted / BYO so `redirect_uri` uses the request gateway
+   host.
 
-   Google OAuth client redirect URIs (one per product, per env):
-
-   ```text
-   https://gateway-mcp.dev.neuraltrust.ai/oauth/callback/com.google.workspace/calendar
-   https://gateway-mcp.dev.neuraltrust.ai/oauth/callback/com.google.workspace/gmail
-   https://gateway-mcp.dev.neuraltrust.ai/oauth/callback/com.google.workspace/drive
-   https://gateway-mcp.neuraltrust.ai/oauth/callback/com.google.workspace/calendar
-   https://gateway-mcp.neuraltrust.ai/oauth/callback/com.google.workspace/gmail
-   https://gateway-mcp.neuraltrust.ai/oauth/callback/com.google.workspace/drive
-   ```
-
-   Self-hosted / BYO: leave `MCP_OAUTH_PUBLIC_BASE_URL` empty so `redirect_uri`
-   uses the request gateway host, and allowlist that customer’s URI (or keep a
-   customer-owned Google OAuth client).
-
-6. Store client ID + secret in platform secrets (never in git or the MCP catalog
-   JSON).
-
-### 5.2 Product behaviour (shipped)
+### 5.2 Product behaviour
 
 Catalog `registration: "manual"` still describes Google’s constraint (no DCR).
-Claude-like UX is **inject + hide fields**, not DCR.
+The platform client works by **injecting the credentials and hiding the fields**, not by DCR.
 
-1. Platform env (never in git or `enterprise-servers.json`):
+1. Gateway environment (never in git or `enterprise-servers.json`):
 
    ```text
    GOOGLE_WORKSPACE_MCP_CLIENT_ID=...
    GOOGLE_WORKSPACE_MCP_CLIENT_SECRET=...
    ```
 
-   Both must be non-empty. Client ID is non-secret (`overlays/*/config.env`);
-   secret lives in the agentgateway `.env` blob.
+   Both must be non-empty. The client ID is not secret; keep the
+   client secret in your secret store.
 
 2. On create/update of `com.google.workspace/gmail`,
    `com.google.workspace/calendar`, and `com.google.workspace/drive`, TrustGate injects those credentials into
@@ -324,7 +298,7 @@ Claude-like UX is **inject + hide fields**, not DCR.
    require rewriting stored registries.
 
 3. `GET /v1/mcp-servers-catalog` then reports `requires_config: false` and
-   `platform_client: true` for those three entries. The App Connect button skips
+   `platform_client: true` for those three entries. The connect button skips
    the config panel (same as DCR auto). TrustGate’s Registry UI hides Client
    ID / Secret.
 
@@ -333,59 +307,9 @@ Claude-like UX is **inject + hide fields**, not DCR.
    - the operator pastes their own `client_id` (not overwritten),
    - the shared redirect URI is not registered for that host.
 
-Suggested product split:
-
-| Deployment | Default |
-|------------|---------|
-| NeuralTrust cloud | Shared TrustGate Google OAuth app (`GOOGLE_WORKSPACE_MCP_*` set) |
-| Self-hosted / enterprise BYO IdP requirements | Customer-provided client (env unset) |
-
-### 5.3 Google verification (required for real customers)
-
-Until the OAuth app is **verified**:
-
-- Only **test users** listed on the consent screen can complete OAuth.
-- Fine for dogfooding; not fine for open signup.
-
-For External apps with Calendar / Gmail / Drive scopes expect:
-
-- OAuth verification in Google Cloud
-- Privacy policy + homepage
-- Possible security assessment for sensitive / restricted scopes
-- Clear branding (“TrustGate wants access to your Google Calendar”)
-
-Plan timeline and legal/privacy review before promising one-click connect in
-production.
-
-### 5.4 Tradeoffs
-
-| | BYO (today) | Shared NeuralTrust client |
-|--|-------------|---------------------------|
-| UX | Paste client + secret | One-click connect |
-| Who owns the GCP project | Customer | NeuralTrust |
-| Consent screen name | Customer’s app | TrustGate / NeuralTrust |
-| Self-hosted | Natural | Shared client usually unfit |
-| Redirect URI ops | Per customer project | Must allowlist every TrustGate host |
-| Compliance | Customer is OAuth app owner | NeuralTrust is the OAuth app / data processor for the grant |
-
 ---
 
-## 6. Operator checklist (shared app launch)
-
-- [ ] GCP project created; Gmail/Calendar/Drive (+ MCP) APIs enabled
-- [ ] Consent screen branded; scopes match catalog (and write tools)
-- [ ] Web client created; per-provider `/oauth/callback/{provider}` URIs allowlisted
-- [ ] `MCP_OAUTH_PUBLIC_BASE_URL` set on cloud MCP plane; DNS points at that plane
-- [ ] Client ID/secret in platform secret store (`GOOGLE_WORKSPACE_MCP_*`)
-- [x] Connect path injects credentials; UI fields hidden when configured
-- [ ] Dogfood with test users
-- [ ] Start Google OAuth verification before GA
-- [ ] Document BYO fallback for self-hosted
-- [ ] Privacy / DPA wording updated for “TrustGate connects to Google on your behalf”
-
----
-
-## 7. Related code & docs
+## 6. Related code & docs
 
 | Area | Location |
 |------|----------|
@@ -397,27 +321,22 @@ production.
 | Shared Google OAuth client | `GOOGLE_WORKSPACE_MCP_CLIENT_ID` / `_SECRET` → `pkg/app/mcpoauth` |
 | Registry inject on create/update | `pkg/app/registry/mcp_catalog_auth.go` |
 | Catalog `requires_config` / `platform_client` overlay | `pkg/app/catalog/mcp_servers.go` |
-| Registry UI (manual client fields) | App `McpServerConfigPanel` / `mcpCatalog.ts`; TrustGate `mcp-registries-view.tsx` |
+| Registry UI (manual client fields) | TrustGate `mcp-registries-view.tsx` |
 | Local MCP plane testing | `docs/mcp/testing-guide.md` |
 | Google Calendar MCP setup | https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server |
 | Google Drive MCP setup | https://developers.google.com/workspace/drive/api/guides/configure-mcp-server |
 
 ---
 
-## 8. Short FAQ
+## 7. Short FAQ
 
 **Why can’t TrustGate DCR against Google like Granola?**  
 Google Workspace remote MCP requires a pre-created Cloud Console OAuth client.
 Catalog marks `dcr: false` / `registration: "manual"`.
 
-**Why does Claude feel easier?**  
-Anthropic already registered Claude with Google. Users authorize Anthropic’s
-app; they never see the client credentials.
-
-**How do we do the same?**  
+**How does an operator enable one-click connect?**  
 Set `GOOGLE_WORKSPACE_MCP_CLIENT_ID` and `GOOGLE_WORKSPACE_MCP_CLIENT_SECRET`
-(§5), allowlist the connect callback URIs, and complete Google verification
-for production users. Leave the env unset for self-hosted BYO.
+(§5) and allowlist the connect callback URIs. Leave the env unset for BYO.
 
-**Can we put the client secret in `enterprise-servers.json`?**  
+**Can the client secret go in `enterprise-servers.json`?**  
 No. Secrets belong in platform config / secret manager, not the public catalog.
