@@ -145,7 +145,7 @@ func TestCompressionSavingsUsesServedRegistryOverlay(t *testing.T) {
 	assert.InDelta(t, 300*compressionInputRate*0.8, float64(*evt.Cost.CompressionSavingsUsd), 1e-12)
 }
 
-func TestPolicyExtraReadsTheLastEntryOfThePlugin(t *testing.T) {
+func TestPolicyExtrasKeepsTheChainOrderOfThePluginAtTheStage(t *testing.T) {
 	t.Parallel()
 	chain := []events.PolicyEntry{
 		{Name: pluginCompression, Stage: "pre_request", Extras: map[string]any{"decision": "no_change"}},
@@ -154,12 +154,65 @@ func TestPolicyExtraReadsTheLastEntryOfThePlugin(t *testing.T) {
 		{Name: pluginCompression, Stage: "post_response", Extras: map[string]any{"decision": "later"}},
 	}
 
-	extras, ok := policyExtra(chain, pluginCompression, policy.StagePreRequest)
+	entries := policyExtras(chain, pluginCompression, policy.StagePreRequest)
 
-	require.True(t, ok)
-	assert.Equal(t, "compressed", extras["decision"])
-	_, ok = policyExtra(chain, "missing", policy.StagePreRequest)
-	assert.False(t, ok)
+	require.Len(t, entries, 2)
+	assert.Equal(t, "no_change", entries[0]["decision"])
+	assert.Equal(t, "compressed", entries[1]["decision"])
+	assert.Empty(t, policyExtras(chain, "missing", policy.StagePreRequest))
+}
+
+func TestCompressionSavingsSpanEveryEnforcedRewrite(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		first  *promptcompression.Data
+		second *promptcompression.Data
+		want   *float64
+	}{
+		{
+			name:   "two enforced rewrites span both",
+			first:  compressionExtras("enforce", "compressed", 12000, 9000),
+			second: compressionExtras("enforce", "compressed", 9000, 6000),
+			want:   avoided(900 * 6000 / 6000 * compressionInputRate),
+		},
+		{
+			name:   "an observing policy after a rewrite keeps the rewrite",
+			first:  compressionExtras("enforce", "compressed", 12000, 9000),
+			second: compressionExtras("observe", "observed", 9000, 8000),
+			want:   avoided(300 * compressionInputRate),
+		},
+		{
+			name:   "a no-change policy after a rewrite keeps the rewrite",
+			first:  compressionExtras("enforce", "compressed", 12000, 9000),
+			second: compressionExtras("enforce", "no_change", 0, 0),
+			want:   avoided(300 * compressionInputRate),
+		},
+		{
+			name:   "only observing policies saved nothing they own",
+			first:  compressionExtras("observe", "observed", 12000, 9000),
+			second: compressionExtras("observe", "no_change", 0, 0),
+			want:   nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rt := compressionTrace(900, tc.first)
+			_ = rt.AddSpan(pluginSpan(pluginCompression,
+				&trace.PluginAttrs{Stage: "pre_request", Extras: tc.second}, 200, time.Millisecond, ""))
+
+			evt := buildCompression(t, newBuilderWithPricing(compressionPricing()), rt)
+
+			require.NotNil(t, evt.Cost)
+			if tc.want == nil {
+				assert.Nil(t, evt.Cost.CompressionSavingsUsd)
+				return
+			}
+			require.NotNil(t, evt.Cost.CompressionSavingsUsd)
+			assert.InDelta(t, *tc.want, float64(*evt.Cost.CompressionSavingsUsd), 1e-12)
+		})
+	}
 }
 
 func TestPluginNameConstantsMatchThePlugins(t *testing.T) {

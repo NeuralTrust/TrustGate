@@ -70,7 +70,7 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `trustgate.usage.total_tokens` | `usage.total_tokens` |
 | `trustgate.usage.cached_input_tokens` | `usage.cached_input_tokens` (when > 0) |
 | `trustgate.usage.reasoning_output_tokens` | `usage.reasoning_output_tokens` (when > 0) |
-| `trustgate.cost.total_usd` | `cost.total_usd` (when cost present; registry pricing + catalog) |
+| `trustgate.cost.total_usd` | `cost.total_usd` (when cost present; registry pricing + catalog; `0` on a served cache hit, which carries no usage group) |
 | `trustgate.cost.prompt_usd` | `cost.prompt_usd` (when cost present) |
 | `trustgate.cost.completion_usd` | `cost.completion_usd` (when cost present) |
 | `trustgate.cost.currency` | `cost.currency` (when cost present) |
@@ -967,7 +967,11 @@ removed. The provider reports the compressed prompt, so the plugin measures the 
 text on the canonical request before and after its transforms (system prompt, every
 message's content, every tool call's arguments and the tool definitions; never the
 encoded JSON body, whose framing and escaping are not tokens) and records them as
-`content_chars_in` / `content_chars_out` on its policy-chain entry.
+`content_chars_in` / `content_chars_out` on its policy-chain entry. Characters are
+Unicode code points, and a run of whitespace counts as one, since it tokenizes as
+roughly one token: without that, padding the plugin strips would read as a saving many
+times the billed prompt. When several compression policies run on one request, the
+saving spans the content before the first enforced rewrite and after the last.
 
 ```
 saved_input_tokens      = round(prompt_tokens * (content_chars_in - content_chars_out) / content_chars_out)
@@ -978,7 +982,7 @@ compression_savings_usd = saved_input_tokens * served_input_rate
 input rate, through the same ladder as `cost` (registry overrides, then catalog ×
 `1 - discount`; plugin custom pricing is not consulted). Characters stand in for
 tokens at the same ratio, so the figure assumes the removed text tokenizes like the
-text that stayed. Two biases are not modelled: the removed tokens are priced at the
+text that stayed, whitespace runs aside. Two biases are not modelled: the removed tokens are priced at the
 plain input rate although some of them might have been provider cache reads, and a
 rewrite can change a cache prefix. The value is never negative.
 
@@ -988,9 +992,11 @@ rewrite can change a cache prefix. The value is never negative.
 would have cost. Routing chooses the route before the cache runs, so the cache prices
 the hit itself: it reads the usage block of the cached body (stored as the client
 received it, so the client's format is tried first, then the provider's) and prices it
-at the chosen route's rates, through the same ladder as `cost` (registry overrides,
-then catalog × `1 - discount`), using the model the cached body names, then the
-resolved, requested and route default models, first that prices. The cache records
+with the chosen route's provider and registry pricing, through the same ladder as
+`cost` (registry overrides, then catalog × `1 - discount`). The model is the one the
+cached body names, which is the model that produced the answer, then the resolved and
+route default models; the model the client requested is consulted only when the body
+names none, since on a hit no upstream validates it. The cache records
 that figure on its policy-chain entry as `avoided_usd`. The event carries a cost group
 with `total_usd`, `prompt_usd` and `completion_usd` at `0` (the hit cost nothing
 upstream) plus the saving, and no usage group, since no tokens were consumed. A cached

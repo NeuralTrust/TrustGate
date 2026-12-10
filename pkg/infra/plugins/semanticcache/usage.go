@@ -23,16 +23,20 @@ import (
 )
 
 // avoidedUsd prices the call a served hit stood in for: the usage the cached
-// body reports, at the rates of the route chosen for this request, which
-// routing stamped before the cache ran. It is nil when the body reports no
-// usage, such as a stream, or no rate prices it.
+// body reports, at the rates of the route routing stamped before the cache ran.
+// The model the client named is only consulted when the cached body names
+// none, since on a hit no upstream ever validates it and each unknown name
+// would cost a catalog lookup.
 func (p *Plugin) avoidedUsd(ctx context.Context, req *infracontext.RequestContext, body []byte) *float64 {
 	usage, model := p.cachedUsage(req, body)
 	if usage == nil {
 		return nil
 	}
-	rates, found := llmcost.Resolve(ctx, p.pricing, nil, llmcost.RatesFromDomain(req.RegistryPricing), req.Provider,
-		model, req.ResolvedModel, req.RequestedModel, req.DefaultModel)
+	models := []string{model, req.ResolvedModel, req.DefaultModel}
+	if model == "" {
+		models = []string{req.ResolvedModel, req.RequestedModel, req.DefaultModel}
+	}
+	rates, found := llmcost.Resolve(ctx, p.pricing, nil, llmcost.RatesFromDomain(req.RegistryPricing), req.Provider, models...)
 	if !found {
 		return nil
 	}

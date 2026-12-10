@@ -124,6 +124,11 @@ func TestAvoidedUsdIsNilWhenTheHitCannotBePriced(t *testing.T) {
 		{name: "not json", plugin: priced, body: `not json`},
 		{name: "empty", plugin: priced, body: ``},
 		{name: "unpriced model", plugin: priced, body: `{"model":"mystery","usage":{"prompt_tokens":10,"completion_tokens":2}}`, mutate: func(r *infracontext.RequestContext) { r.DefaultModel = "" }},
+		{
+			name: "client-named model is ignored when the body names one", plugin: priced,
+			body:   `{"model":"mystery","usage":{"prompt_tokens":10,"completion_tokens":2}}`,
+			mutate: func(r *infracontext.RequestContext) { r.DefaultModel = ""; r.RequestedModel = "gpt-4o" },
+		},
 		{name: "no route stamped", plugin: priced, body: cachedChatCompletion, mutate: func(r *infracontext.RequestContext) { r.Provider = "" }},
 		{name: "no pricing wired", plugin: New(&fakeStore{}, nil, adapter.NewRegistry()), body: cachedChatCompletion},
 		{name: "no adapters", plugin: New(&fakeStore{}, nil, nil, WithPricing(catalog())), body: cachedChatCompletion},

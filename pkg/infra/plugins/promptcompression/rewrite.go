@@ -65,13 +65,12 @@ func rewriteRequest(reg *adapter.Registry, format adapter.Format, original []byt
 			}
 		}
 	}
-	charsIn := contentChars(baseline)
 	if !changed {
-		return rewriteResult{CharsIn: charsIn, CharsOut: charsIn}, nil
+		return rewriteResult{}, nil
 	}
 	body, err := adapter.GraftChangedFields(adp, original, baseline, creq)
 	if err != nil {
 		return rewriteResult{}, err
 	}
-	return rewriteResult{Body: body, Changed: true, CharsIn: charsIn, CharsOut: contentChars(creq)}, nil
+	return rewriteResult{Body: body, Changed: true, CharsIn: contentChars(baseline), CharsOut: contentChars(creq)}, nil
 }

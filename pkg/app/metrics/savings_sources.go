@@ -42,19 +42,16 @@ func (b *Builder) fillSavingSources(
 	req *infracontext.RequestContext,
 	chain []events.PolicyEntry,
 ) {
-	if extras, ok := policyExtra(chain, pluginCompression, policy.StagePreRequest); ok {
-		b.fillCompressionSavings(ctx, evt, served, req, extras)
+	if entries := policyExtras(chain, pluginCompression, policy.StagePreRequest); len(entries) > 0 {
+		b.fillCompressionSavings(ctx, evt, served, req, entries)
 	}
-	if extras, ok := policyExtra(chain, pluginCache, policy.StagePreRequest); ok {
-		fillCacheSavings(evt, served, extras)
+	if entries := policyExtras(chain, pluginCache, policy.StagePreRequest); len(entries) > 0 {
+		fillCacheSavings(evt, served, entries[len(entries)-1])
 	}
 }
 
-// fillCacheSavings records what a served cache hit avoided, as the cache
-// priced it. The hit made no upstream call, so it carries a cost object of
-// zero: the cost group is only emitted, and only projected downstream, when
-// total_usd is present. Usage stays empty, since no tokens were consumed. A
-// request the cache did not answer saved nothing.
+// The cost group is only emitted, and only projected downstream, when total_usd
+// is present, so a served hit carries a cost object of zero to keep its saving.
 func fillCacheSavings(evt *events.Event, served *trace.LLMAttrs, extras map[string]any) {
 	if !plugins.Blocks(policy.Mode(extraString(extras, "policy_mode"))) {
 		return
@@ -75,33 +72,42 @@ func fillCacheSavings(evt *events.Event, served *trace.LLMAttrs, extras map[stri
 	}
 }
 
-// fillCompressionSavings prices the input tokens prompt compression removed.
-// The provider reports the compressed prompt, so the tokens it would have
-// billed without the rewrite are scaled up by the content the plugin measured
-// before and after, and priced at the served model's plain input rate: routing
-// chose the model, compression saved tokens at its price.
+// Several compression policies can run on one request, each rewriting what the
+// previous one left, so the saving spans the content before the first enforced
+// rewrite and after the last.
 func (b *Builder) fillCompressionSavings(
 	ctx context.Context,
 	evt *events.Event,
 	served *trace.LLMAttrs,
 	req *infracontext.RequestContext,
-	extras map[string]any,
+	entries []map[string]any,
 ) {
 	if evt.Cost == nil || served == nil || served.Usage == nil {
 		return
 	}
-	if !plugins.Blocks(policy.Mode(extraString(extras, "mode"))) {
-		return
+	charsIn, charsOut := 0, 0
+	rewrote, decided := false, false
+	for _, extras := range entries {
+		if !plugins.Blocks(policy.Mode(extraString(extras, "mode"))) {
+			continue
+		}
+		switch decision := extraString(extras, "decision"); {
+		case decision == compressionDecisionCompressed:
+			if !rewrote {
+				charsIn = extraInt(extras, "content_chars_in")
+			}
+			charsOut = extraInt(extras, "content_chars_out")
+			rewrote, decided = true, true
+		case decision == compressionDecisionNoChange || strings.HasPrefix(decision, compressionDecisionSkipped):
+			decided = true
+		}
 	}
-	decision := extraString(extras, "decision")
-	if decision != compressionDecisionCompressed {
-		if decision == compressionDecisionNoChange || strings.HasPrefix(decision, compressionDecisionSkipped) {
+	if !rewrote {
+		if decided {
 			evt.Cost.CompressionSavingsUsd = decimalPtr(0)
 		}
 		return
 	}
-	charsIn := extraInt(extras, "content_chars_in")
-	charsOut := extraInt(extras, "content_chars_out")
 	promptTokens := served.Usage.InputTokens
 	if charsOut <= 0 || promptTokens <= 0 {
 		return
@@ -118,17 +124,17 @@ func (b *Builder) fillCompressionSavings(
 	evt.Cost.CompressionSavingsUsd = decimalPtr(saved * rates.Input)
 }
 
-// policyExtra returns the extras of the last chain entry the plugin wrote at
-// the stage, already reduced to JSON values by the sanitizer.
-func policyExtra(chain []events.PolicyEntry, plugin string, stage policy.Stage) (map[string]any, bool) {
-	for i := len(chain) - 1; i >= 0; i-- {
+func policyExtras(chain []events.PolicyEntry, plugin string, stage policy.Stage) []map[string]any {
+	var entries []map[string]any
+	for i := range chain {
 		if chain[i].Name != plugin || chain[i].Stage != string(stage) {
 			continue
 		}
-		extras, ok := chain[i].Extras.(map[string]any)
-		return extras, ok
+		if extras, ok := chain[i].Extras.(map[string]any); ok {
+			entries = append(entries, extras)
+		}
 	}
-	return nil, false
+	return entries
 }
 
 func extraString(extras map[string]any, key string) string {
@@ -137,14 +143,8 @@ func extraString(extras map[string]any, key string) string {
 }
 
 func extraInt(extras map[string]any, key string) int {
-	switch value := extras[key].(type) {
-	case float64:
-		return int(value)
-	case int:
-		return value
-	default:
-		return 0
-	}
+	value, _ := extras[key].(float64)
+	return int(value)
 }
 
 func extraBool(extras map[string]any, key string) bool {

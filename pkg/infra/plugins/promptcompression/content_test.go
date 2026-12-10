@@ -17,6 +17,7 @@ package promptcompression
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
@@ -49,6 +50,35 @@ func TestContentCharsCountsPromptTextOnly(t *testing.T) {
 	assert.Zero(t, contentChars(nil))
 }
 
+func TestTextCharsCountsRunesAndOneCharPerWhitespaceRun(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		in   string
+		want int
+	}{
+		"plain":            {in: "hello", want: 5},
+		"inner run":        {in: "a    b", want: 3},
+		"mixed whitespace": {in: "a \n\t\n b", want: 3},
+		"trailing padding": {in: "hi" + strings.Repeat(" ", 100000), want: 3},
+		"multibyte":        {in: "日本語", want: 3},
+		"empty":            {in: "", want: 0},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, textChars(tc.in))
+		})
+	}
+}
+
+func TestPaddingTheCompressorStripsDoesNotWidenTheRatio(t *testing.T) {
+	t.Parallel()
+	padded := &adapter.CanonicalRequest{Messages: []adapter.CanonicalMessage{{Role: "user", Content: "hi" + strings.Repeat(" ", 1<<20)}}}
+	trimmed := &adapter.CanonicalRequest{Messages: []adapter.CanonicalMessage{{Role: "user", Content: "hi  "}}}
+
+	assert.Equal(t, contentChars(trimmed), contentChars(padded))
+}
+
 func spanEvent() (*trace.Span, *metrics.EventContext) {
 	tr := trace.New("", trace.Metadata{})
 	span := tr.StartSpan(trace.SpanPlugin, PluginName)
@@ -78,7 +108,7 @@ func TestExecuteRecordsContentCharsBeforeAndAfter(t *testing.T) {
 			require.NoError(t, err)
 
 			data := recordedData(t, span)
-			assert.Equal(t, len("You are helpful.")+len(verboseJSON), data.ContentCharsIn)
+			assert.Equal(t, textChars("You are helpful.")+textChars(verboseJSON), data.ContentCharsIn)
 			assert.Less(t, data.ContentCharsOut, data.ContentCharsIn)
 			assert.Positive(t, data.ContentCharsOut)
 			assert.Equal(t, string(mode), data.Mode)
@@ -99,4 +129,16 @@ func TestExecuteNoChangeRecordsNoContentChars(t *testing.T) {
 	assert.Equal(t, decisionNoChange, data.Decision)
 	assert.Zero(t, data.ContentCharsIn)
 	assert.Zero(t, data.ContentCharsOut)
+}
+
+// The metrics builder reads these decision values from the policy chain to tell
+// a saving of zero from no saving, so renaming one changes the telemetry contract.
+func TestDecisionValuesAreReadByTheCostSavings(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "compressed", decisionCompressed)
+	assert.Equal(t, "no_change", decisionNoChange)
+	for _, skipped := range []string{decisionSkipped, decisionSkippedLossy, decisionSkippedFormat} {
+		assert.True(t, strings.HasPrefix(skipped, "skipped_"), skipped)
+	}
+	assert.False(t, strings.HasPrefix(decisionObserved, "skipped_"))
 }

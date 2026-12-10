@@ -16,23 +16,26 @@ package promptcompression
 
 import (
 	"encoding/json"
+	"unicode"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 )
 
 // contentChars measures the prompt text the provider tokenizes, on the
 // canonical request rather than the encoded body, so JSON framing and escaping
-// never count as compressible content.
+// never count as compressible content. A run of whitespace counts as one
+// character, as it tokenizes as roughly one token: otherwise padding the
+// compressor strips would read as a saving many times the billed prompt.
 func contentChars(creq *adapter.CanonicalRequest) int {
 	if creq == nil {
 		return 0
 	}
-	total := len(creq.System)
+	total := textChars(creq.System)
 	for i := range creq.Messages {
 		msg := &creq.Messages[i]
-		total += len(msg.Content)
+		total += textChars(msg.Content)
 		for j := range msg.ToolCalls {
-			total += len(msg.ToolCalls[j].Name) + len(msg.ToolCalls[j].Arguments)
+			total += textChars(msg.ToolCalls[j].Name) + textChars(msg.ToolCalls[j].Arguments)
 		}
 	}
 	for i := range creq.Tools {
@@ -42,11 +45,28 @@ func contentChars(creq *adapter.CanonicalRequest) int {
 }
 
 func toolChars(tool *adapter.CanonicalTool) int {
-	total := len(tool.Name) + len(tool.Description) + len(tool.Format)
+	total := textChars(tool.Name) + textChars(tool.Description) + textChars(string(tool.Format))
 	if len(tool.Schema) > 0 {
 		if raw, err := json.Marshal(tool.Schema); err == nil {
-			total += len(raw)
+			total += textChars(string(raw))
 		}
 	}
 	return total
+}
+
+func textChars(s string) int {
+	n := 0
+	inSpace := false
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			if !inSpace {
+				n++
+			}
+			inSpace = true
+			continue
+		}
+		inSpace = false
+		n++
+	}
+	return n
 }
