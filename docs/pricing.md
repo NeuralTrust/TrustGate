@@ -35,16 +35,17 @@ is the inverse of this contract.
 
 For a given request, input/output rates resolve as:
 
-1. LLM Budget `custom_pricing` on the policy (explicit per-policy overlay)
+1. `custom_pricing` on the `token_rate_limiter` policy (explicit per-policy
+   overlay; the plugin is labelled "LLM Budget" in the plugin catalog)
 2. Registry absolute override (exact slug, then best glob)
 3. Registry `discount` × models.dev catalog price
 4. models.dev catalog as-is
 5. Unpriced (no `cost` on the event; dollar budgets accrue zero)
 
-The same function (`llmcost.Resolve`) is used for:
-
-- per-request metrics `cost.prompt_usd` / `cost.completion_usd` / `cost.total_usd`
-- LLM Budget dollar mode (and cost-cap evaluation)
+The same function (`llmcost.Resolve`) is used for the per-request metrics
+`cost.prompt_usd` / `cost.completion_usd` / `cost.total_usd` and for
+`token_rate_limiter` dollar mode, but step 1 applies to the plugin only. Event
+`cost.*` does not consult plugin `custom_pricing` and starts at step 2.
 
 Two registries can publish different rates for the same model slug. The
 **served** registry (stamped on the request after routing) is the one that
@@ -57,9 +58,9 @@ TrustGate does not compute a monthly invoice. To estimate period spend:
 `sum(usage.tokens × resolved_per_token_rate)` over the window, which is the
 same as summing `cost.total_usd` on telemetry events.
 
-Those estimates match the customer invoice only when registry `pricing`
-matches the contract (enterprise list discount and/or committed per-model
-rates). List prices from models.dev diverge from reserved/committed deals.
+Those estimates match the provider invoice only when registry `pricing`
+matches the rates you are actually billed. List prices from models.dev can
+differ from negotiated rates.
 
 ## Cache tokens
 
@@ -113,37 +114,9 @@ direction for money, and it is no longer silent.
 
 When a consumer's pool uses the `smart-routing` algorithm and the tier table
 chose the route, the event's `cost` object also carries `savings_usd`: the same
-token counts repriced at the **highest configured tier**, minus the actual cost.
-It lives inside `cost` rather than in a block of its own, so the counterfactual
-total is `cost.total_usd + cost.savings_usd`.
-
-The full emission rules — when the field is absent rather than zero, and why —
-live in [the OTLP metadata contract](./telemetry/otlp-metadata-contract.md#savings-semantics).
-What matters for pricing:
-
-- The baseline resolves through the same `llmcost.Resolve` ladder as the actual
-  cost, but with the **baseline tier's own registry** overlay, which is not
-  necessarily the served registry's — a tier can point anywhere in the pool.
-- `discount` applies only to catalog-resolved prices, while explicit `overrides`
-  return before it. If one leg is priced by an override and the other by a
-  discounted catalog rate, the two follow different rules.
-- "Highest tier" means the greatest `min_score`, not the highest price. Nothing
-  validates that the top tier is the most expensive model, so a ladder that puts
-  a premium model at a low threshold produces a negative `savings_usd`. That is
-  left unclamped: it surfaces the misconfiguration instead of hiding it.
-- The baseline prices the whole prompt at the plain input rate, including the
-  share the served request billed as a cache read or write. This is deliberate:
-  the baseline is a route that was never taken, so it had no warm cache to read
-  from. Pricing the counterfactual as if it inherited the served route's cache
-  would credit it a discount it could not have earned.
-- That assumption biases the figure **upward**, and how far depends on the
-  token mix. On a prompt-dominated request that is mostly a cache hit it is worth
-  roughly 10x the reported saving; on an output-dominated one it barely moves.
-  The gap is exactly the cached share repriced from the plain input rate down to
-  the baseline's cache read rate. It is the honest reading of a cold
-  counterfactual, not a conservative one, and it should be read as such.
-
-It is a modelled counterfactual, not a measurement: it assumes the premium model
-would have consumed the same tokens. It will not reconcile against a provider
-invoice, and it does not cover cost-cap model downgrades, which are a different
-mechanism.
+token counts repriced at the **highest configured tier**, minus the actual cost,
+so the counterfactual total is `cost.total_usd + cost.savings_usd`. It is a
+modelled figure, not a measurement, and it will not reconcile against a
+provider invoice. When the field is absent rather than zero, how the baseline
+is priced and its known biases are described in
+[the OTLP metadata contract](./telemetry/otlp-metadata-contract.md#savings-semantics).
