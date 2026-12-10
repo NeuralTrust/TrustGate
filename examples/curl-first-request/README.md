@@ -6,6 +6,7 @@ A shell script that sets up a gateway, registry, consumer, and API key — then 
 
 - TrustGate running locally (`make up` from repo root)
 - `curl` and `jq` installed
+- Python 3 with PyJWT (`pip install pyjwt`), unless `ADMIN_TOKEN` is already set
 - `OPENAI_API_KEY` set in your environment
 
 ## Usage

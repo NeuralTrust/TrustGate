@@ -100,7 +100,7 @@ The gateway records withdrawal intent before deleting a registration. If Redis c
 intent, the DELETE returns HTTP 503 and the same registration access token can retry. If Redis
 deletes the client and quota cleanup fails, a later admission can finish releasing the reservation.
 
-Mint an Admin token the same way as the README “Admin token” section
+Mint an Admin token as in [Admin token](../admin-api-walkthrough.md#admin-token)
 (`SERVER_SECRET_KEY` → HS256 JWT).
 
 ## 3. Happy path (Admin API + curl)

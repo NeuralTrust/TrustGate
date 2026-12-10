@@ -22,28 +22,28 @@ GW=$(curl -sf -X POST "$ADMIN/v1/gateways" \
 GW_ID=$(echo "$GW" | jq -r .id); GW_SLUG=$(echo "$GW" | jq -r .slug)
 
 # 2. An upstream provider
-REG=$(curl -s -X POST "$ADMIN/v1/gateways/$GW_ID/registries" \
+REG=$(curl -sf -X POST "$ADMIN/v1/gateways/$GW_ID/registries" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"name":"openai-primary","provider":"openai",
        "auth":{"type":"api_key","api_key":{"api_key":"'"$OPENAI_API_KEY"'"}}}')
 REG_ID=$(echo "$REG" | jq -r .id)
 
 # 3. An application (the consumers resource) that may use it
-CON=$(curl -s -X POST "$ADMIN/v1/gateways/$GW_ID/consumers" \
+CON=$(curl -sf -X POST "$ADMIN/v1/gateways/$GW_ID/consumers" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"name":"my-app","registries":[{"id":"'"$REG_ID"'"}]}')
 CON_ID=$(echo "$CON" | jq -r .id); CON_SLUG=$(echo "$CON" | jq -r .slug)
 
 # 4. An API key, attached to the application
-AUTH=$(curl -s -X POST "$ADMIN/v1/gateways/$GW_ID/auths" \
+AUTH=$(curl -sf -X POST "$ADMIN/v1/gateways/$GW_ID/auths" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"name":"my-app-key","type":"api_key"}')
 AUTH_ID=$(echo "$AUTH" | jq -r .id); API_KEY=$(echo "$AUTH" | jq -r .api_key)
-curl -s -X POST "$ADMIN/v1/gateways/$GW_ID/consumers/$CON_ID/auths/$AUTH_ID" \
+curl -sf -X POST "$ADMIN/v1/gateways/$GW_ID/consumers/$CON_ID/auths/$AUTH_ID" \
   -H "Authorization: Bearer $TOKEN"
 
 # 5. A request through the proxy
-curl -s -X POST "$PROXY/$CON_SLUG/v1/chat/completions" \
+curl -sf -X POST "$PROXY/$CON_SLUG/v1/chat/completions" \
   -H "X-AG-Gateway-Slug: $GW_SLUG" -H "X-AG-API-Key: $API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello!"}]}'

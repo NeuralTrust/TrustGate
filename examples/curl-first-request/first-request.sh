@@ -43,11 +43,11 @@ if [[ -z "${ADMIN_TOKEN:-}" ]]; then
     elif [[ -f ".env" ]]; then
         export SERVER_SECRET_KEY="$(grep ^SERVER_SECRET_KEY .env | cut -d= -f2-)"
     fi
-    
+
     if [[ -z "${SERVER_SECRET_KEY:-}" ]]; then
         error "SERVER_SECRET_KEY not found. Set ADMIN_TOKEN or ensure .env exists."
     fi
-    
+
     ADMIN_TOKEN=$(python3 - <<'PY'
 import jwt, os, time
 secret = os.environ["SERVER_SECRET_KEY"]
