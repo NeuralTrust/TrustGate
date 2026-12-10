@@ -252,6 +252,8 @@ What this means in practice:
 
 ## 5. `trustgate_list_tools`: the surface a caller cannot otherwise see
 
+> Clients now see `trustgate_search`, `trustgate_call` and `trustgate_access`; see [gateway tools](../mcp/gateway-tools.md). This section describes the behaviour behind the earlier names (`trustgate_list_tools`, `trustgate_store_install`, `trustgate_store_search`), which still answer on `tools/call`.
+
 `tools/list` can only carry the tools of servers that answered discovery. A
 server the user has but has not connected contributes nothing to it — the
 composer skips it on `ConsentRequiredError`, and on `ApplicationNotConnectedError`
@@ -304,7 +306,7 @@ Three decisions worth keeping:
 
 One more thing it has to do, found the first time someone asked a client "what
 do I have in TrustGate?": the client read `tools/list`, found the gateway's own
-four tools in it — they have to be listed to be callable — and reported them to
+tools in it — they have to be listed to be callable — and reported them to
 the user as tools they have, under a heading of their own. They are not: they
 are how the user's surface is managed. MCP has no way to mark a tool as plumbing
 rather than capability, so the only lever is prose, and it is used in three
@@ -315,6 +317,8 @@ saying it is the whole list. The text body carries it, not only
 `structuredContent`, because the text is the part many clients hand the model.
 
 ### 5.1 `trustgate_call_tool`: reaching a tool the client never listed
+
+> Clients now see `trustgate_search`, `trustgate_call` and `trustgate_access`; see [gateway tools](../mcp/gateway-tools.md). This section describes the behaviour behind the earlier names (`trustgate_call_tool`, `trustgate_store_install`, `trustgate_store_search`), which still answer on `tools/call`.
 
 A user who installs or connects a server mid-session gains tools, and the
 gateway announces them with `notifications/tools/list_changed` on every route a
