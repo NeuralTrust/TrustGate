@@ -14055,6 +14055,10 @@ const docTemplate = `{
                     "description": "Selection is why the load balancer sent this attempt to its route, set\nonly for a strategy that explains its choices (lowest-latency): fastest,\nexploration, warmup, retry or last_resort. The set may grow; readers show\nan unknown value as it is. A consumer-fallback attempt has\nnone, since Fallback already says why.",
                     "type": "string"
                 },
+                "sent_model": {
+                    "description": "SentModel is the model this attempt sent upstream, on a lowest-latency\npool: the pinned or chained model, the pool route's model, a group\nmember's own identifier, or the client's when the route deferred to it.\nIt is empty when the attempt failed before any answer came back.",
+                    "type": "string"
+                },
                 "served": {
                     "description": "Served marks the one attempt whose upstream answer the client got, on a\nlowest-latency pool. No attempt carries it when the client got an answer\nthe gateway made itself, or none.",
                     "type": "boolean"

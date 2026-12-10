@@ -4211,6 +4211,13 @@ definitions:
           an unknown value as it is. A consumer-fallback attempt has
           none, since Fallback already says why.
         type: string
+      sent_model:
+        description: |-
+          SentModel is the model this attempt sent upstream, on a lowest-latency
+          pool: the pinned or chained model, the pool route's model, a group
+          member's own identifier, or the client's when the route deferred to it.
+          It is empty when the attempt failed before any answer came back.
+        type: string
       served:
         description: |-
           Served marks the one attempt whose upstream answer the client got, on a
