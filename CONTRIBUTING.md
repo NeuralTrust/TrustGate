@@ -57,6 +57,7 @@ make compose-up
 make run-admin      # admin on :8080
 make run-proxy      # proxy on :8081
 make run-mcp        # mcp on :8082 (optional)
+make run-agent      # agent (A2A) on :8084 (optional)
 ```
 
 Before pushing, run the main checks CI runs:

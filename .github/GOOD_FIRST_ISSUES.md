@@ -6,7 +6,7 @@ If you'd like to work on one, open a GitHub issue referencing this task so other
 
 ---
 
-## 1. Document All Policy Configuration Options
+## 1. Document the Remaining Policy Configuration Options
 
 **Area:** Documentation  
 **Difficulty:** Easy-Medium  

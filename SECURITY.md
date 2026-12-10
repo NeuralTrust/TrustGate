@@ -12,7 +12,7 @@ are not backported; upgrade to the latest release to receive them.
 | Version | Supported |
 |---|---|
 | `main` and the latest release | Yes |
-| Older releases | Upgrade to the latest release |
+| Older releases | No (upgrade to the latest release) |
 
 Please check that the issue still reproduces on the latest `main` or the latest
 [tagged release](https://github.com/NeuralTrust/TrustGate/releases) before you

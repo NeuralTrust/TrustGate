@@ -58,9 +58,9 @@ touch, secure and govern the traffic, then run it in production.
 ### Connect
 
 - **One endpoint for every model.** 17 model providers behind the API dialect
-  your client already speaks (OpenAI, Anthropic, Gemini, Cohere, Bedrock),
-  streaming included. Text, image, speech, embeddings and reranking models share
-  the same gateway, identity and policies
+  your client already speaks (OpenAI, Anthropic, Gemini, Cohere; native Bedrock
+  calls reach AWS Bedrock), streaming included. Text, image, speech,
+  embeddings and reranking models share the same gateway, identity and policies
   ([model types](docs/reference.md#model-types)).
 - **Tools and agents through the same gateway.** Upstream MCP servers and OpenAPI
   services exposed as tools behind one endpoint, and agent-to-agent traffic over
@@ -120,7 +120,7 @@ export OPENAI_API_KEY="sk-..."
 ```
 
 It creates a gateway, registers OpenAI as a provider, creates an application
-(a consumer in the Admin API) with an API key, and sends a chat completion
+(a consumer in the Admin API) with an API key, sends a chat completion
 through the proxy, and prints the application slug and API key to use below.
 The same steps by hand are in the
 [Admin API walkthrough](docs/admin-api-walkthrough.md).
