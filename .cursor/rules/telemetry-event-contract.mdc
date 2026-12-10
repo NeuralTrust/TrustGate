@@ -39,14 +39,15 @@ There is no schema registry and no cross-repo contract test. **This rule and the
 3. **The log body stays empty.** All payload travels in attributes. Do not start using the
    body as an escape hatch for structured data.
 4. **The class partition is load-bearing.** `metadata` records carry no body attributes;
-   `raw` records carry bodies plus join keys only. Consumers separate the two streams by the
+   `raw` records carry bodies plus join keys only (including `trustgate.client_trace_id` and
+   `trustgate.mcp_session_id`). Consumers separate the two streams by the
    presence of `trustgate.request.body` / `trustgate.response.body`, so adding a body
    attribute to a metadata record does not "add a field" — it moves the record.
 5. **Join keys are not optional.** Emit `trustgate.trace_id`, `trustgate.gateway_id` and
    `trustgate.tenant_id` whenever they are known, on both classes. A consumer that keys on
    tenant may drop a record that lacks it.
 6. **Types are part of the key.** Numeric attributes stay numeric, bools stay bools, and
-   the JSON-encoded string attributes (`trustgate.policy_chain`, `trustgate.attempts`) stay
+   the JSON-encoded string attributes (`trustgate.policy_chain`, `trustgate.attempts`, `trustgate.security`) stay
    JSON strings — do not "improve" them into structured attributes.
 7. **`event.name` is the routing key.** It is `trustgate.<schema>.<class>`, derived from
    `events.SchemaVersion`. Bumping that constant changes the event name for every record, so

@@ -2,18 +2,20 @@
 
 ## Metrics
 
-Set `OPS_METRICS_ENABLED=true` to record the AgentGateway operational metrics
+Set `OPS_METRICS_ENABLED=true` to record the TrustGate operational metrics
 through the process-wide OpenTelemetry `MeterProvider`. The default is `false`.
+Some instrument names keep the `agentgateway.` prefix.
 This surface is independent from `TELEMETRY_ENABLED` and the product-event
 pipeline; it never reads or emits request/response bodies, identifiers, hosts,
-addresses, or error text.
+addresses, or error text. The telemetry contract for per-request records is
+[the OTLP metadata contract](./telemetry/otlp-metadata-contract.md).
 
 - `http.server.request.duration` (seconds): bounded method, route, and status class.
 - `agentgateway.request.outcome_total` (`{request}`): `plane`, `route`, and `outcome`.
 
-Planes are `admin`, `proxy`, and `mcp`. Routes are `health`, `version`,
+Planes are `admin`, `proxy`, `mcp`, and `agent`. Routes are `health`, `version`,
 `admin.gateways`, `admin.catalog`, `admin.config_sync`, `admin.docs`,
-`proxy.forward`, `mcp.rpc`, `mcp.oauth`, and `other`. Outcomes are `allowed`,
+`proxy.forward`, `mcp.rpc`, `mcp.oauth`, `agent.card`, `agent.rpc`, and `other`. Outcomes are `allowed`,
 `denied_auth`, `denied_forbidden`, `denied_throttled`, `denied_policy`,
 `client_error`, `server_error`, and `probe`.
 
@@ -99,6 +101,157 @@ naming the program's tool.
 - `trustgate.mcp.code.bytes_returned` (bytes): what programs handed back to
   clients, their logs included. This is what the model read instead.
 
+### Usage records
+
+- `agentgateway.usage.records` (`{record}`): usage records by `outcome`:
+  `emitted`, `dropped`, `skipped` or `export_failed`.
+
+### TrustGuard policy
+
+Reported by the TrustGuard plugin client.
+
+- `trustguard_evaluations_total`: TrustGuard `/v1/evaluate` answers by
+  `plugin`, `engine` (`v1` or `v2`) and `status_class`.
+- `trustguard_evaluate_failures_total`: `/v1/evaluate` call failures by
+  `reason`.
+- `trustguard_stream_evals_total`: per-block evaluations of streamed
+  responses, by `outcome`.
+- `trustguard_stream_responses_total`: streamed responses inspected block by
+  block, by `outcome`.
+- `trustguard_stream_guard_calls_per_response` (histogram): evaluate calls
+  issued per streamed response.
+- `trustguard_stream_added_latency_ms` (histogram, `ms`): per streamed
+  response, the sum of how long each held block waited before its first event
+  reached the client.
+
+### Config Sync and snapshots
+
+Config Sync distributes the runtime configuration snapshot to data planes.
+
+On the data plane:
+
+- `trustgate.configsync.snapshot.loaded` (gauge): `1` when the pod has a
+  snapshot loaded, `0` when it has none.
+- `trustgate.configsync.snapshot.source` (gauge): `1` for the source of the
+  served snapshot (`none`, `lkg` or `live`), `0` for the others. Attribute:
+  `source`. `live` means applied by a successful converge, not currently
+  connected to the control plane.
+- `trustgate.configsync.snapshot.age` (gauge, seconds): since the served
+  snapshot was applied; absent while none is loaded.
+- `trustgate.configsync.secret_refs_on_old_data_plane` (counter): snapshot
+  versions withheld from data planes that do not understand secret
+  references. Attribute: `op`.
+
+On the control plane (admin):
+
+- `trustgate.configsync.admin_snapshot_source` (gauge): `1` for the source of
+  the snapshot the admin serves (`none`, `compiled` or `persisted`), `0` for
+  the others. Attribute: `source`.
+- `trustgate.configsync.admin_snapshot.age` (gauge, seconds): since the served
+  snapshot was compiled; absent while none is served.
+- `trustgate.configsync.admin_lkg.persist` (counter): snapshot persist
+  attempts by `result` (`ok`, `superseded`, `error`).
+- `trustgate.configsync.admin_lkg.load` (counter): persisted snapshot rows
+  seen at boot by `result` (`ok`, `expired`, `key_mismatch`, `undecryptable`,
+  `checksum_mismatch`, `error`).
+- `trustgate.configsync.listener.admissions` (counter): attributes `listener`,
+  `credential_class`, `decision`, `rpc_group`.
+- `trustgate.configsync.legacy_token_accepts` (observable counter): Config
+  Sync RPCs accepted with the previous signing secret or without
+  `instance_id`. Attribute: `event`.
+- `trustgate.configsync.legacy_token_streams` (observable up-down counter):
+  open `Sync` streams authenticated that way. Attribute: `event`.
+- `trustgate.configsync.legacy_token_report_panics` (observable counter):
+  panics swallowed while reporting legacy tokens.
+- `trustgate.configsync.revoked_token.presented` (counter): revoked tokens
+  presented, by `mode` and `reason` (the revocation rule).
+- `trustgate.configsync.revocation.refresh` (counter): revocation reloads by
+  `result`.
+- `trustgate.configsync.revocation.streams_closed` (counter): `Sync` streams
+  closed because their token was revoked.
+
+Snapshot compilation:
+
+- `trustgate.configsnapshot.compiles` (`{compile}`): compiles by `mode`,
+  `reason` (why a full compile ran) and `outcome` (`ok` or `failed`).
+- `trustgate.configsnapshot.compile_stage_duration` (histogram, seconds): time
+  in each compile stage. Attributes: `stage`, `mode`, `outcome`.
+- `trustgate.configsnapshot.encoded_bytes` (gauge, `By`): encoded size of the
+  last published snapshot. Attribute `flavour` is `catalog`, `global` or
+  `scoped`; `scoped` adds `stat` (`max` or `total`).
+- `trustgate.configsnapshot.scopes` (gauge, `{scope}`): scoped snapshots in
+  the last published snapshot.
+- `trustgate.configsnapshot.entities` (gauge, `{entity}`): entities in the last
+  published snapshot. Attribute `kind` is `auths`, `owned_auths`,
+  `personal_consumers` or `personal_links`.
+- `trustgate.configsnapshot.drift` (`{snapshot}`): snapshot flavors whose
+  incremental compile differed from the full compile on the backstop.
+  Attribute `scope_kind` is `global` or `scoped`.
+- `trustgate.configsnapshot.routing.quarantined` (counter): consumers whose
+  smart routing was withheld from a snapshot because it failed admission.
+  Attribute: `stage`.
+- `trustgate.configsnapshot.session_revocations.errors` (counter): session
+  revocation listings that failed during a compile, by `result` (`fallback`
+  reuses the last known set, `fail_closed` refuses the compile).
+- `trustgate.configsnapshot.tenant_caps.errors` (counter): snapshots compiled
+  without fresh tenant plan caps because reading them failed.
+
+### Rate limiting
+
+- `trustgate.ratelimit.fail_open` (counter): requests allowed because
+  enforcement failed open. Attribute: `reason`.
+- `trustgate.ratelimit.sync.duration` (histogram, seconds): one background
+  sync of plan counters to Redis.
+- `trustgate.ratelimit.sync.errors` (counter): failed background syncs;
+  requests keep being served from memory.
+- `trustgate.ratelimit.sync.dropped` (counter): plan units dropped unsent,
+  with `reason` `retention` (Redis stayed unreachable past the retention) or
+  `shutdown` (the shutdown flush ran out of time).
+- `trustgate.ratelimit.sync.kicks` (counter): early syncs requested because a
+  tenant's unsynced usage reached a tenth of its cap.
+- `trustgate.ratelimit.tenant_caps.load_errors` (counter): failed reloads of
+  the tenant plan caps; the last good copy keeps being used.
+- `trustgate.ratelimit.tracked_tenants` (gauge): tenants with an in-memory
+  plan counter on this pod.
+
+### Secrets
+
+Labels never carry a store name, path, field or value.
+
+- `trustgate.secretstore.fetches` (`{fetch}`): secret payload reads by
+  `store_type` and `result` (`ok` or the error class).
+- `trustgate.secretstore.fetch_duration` (histogram, seconds): time to read
+  one payload, by `store_type`.
+- `trustgate.secretstore.stale_served` (`{resolution}`): references resolved
+  with a value past its TTL because the store did not answer, by `store_type`.
+- `trustgate.secretstore.forced_refreshes` (`{refresh}`): payloads re-read
+  because an upstream rejected the credential, by `changed` (whether the value
+  changed).
+- `trustgate.secretstore.probes` (`{probe}`): store credential probes by
+  `store_type` and `result`.
+- `trustgate.secretstore.unresolved_references` (`{reference}`): references
+  left empty while building a gateway's runtime data, by `error_class`.
+- `trustgate.stored_secrets.unreadable_fields` (counter): stored credentials
+  returned empty because they could not be decrypted. Attribute: `table`.
+
+### OAuth
+
+- `trustgate.oauth.known_client_redirect` (counter): authorize requests
+  accepted on an upstream identity provider `client_id`, by `redirect_kind`.
+- `trustgate.oauth.registration.admissions` (counter): dynamic client
+  registrations by quota `outcome`.
+- `trustgate.oauth.registration.accounting_failures` (counter): failed
+  registration quota operations.
+- `trustgate.oauth.registration.renewal_failures` (counter): failed expiry
+  renewals of readable registrations.
+
+### Other
+
+- `trustgate.policy.unreadable_rows` (counter): policy rows skipped from a
+  list because their content could not be decoded. Attribute: `operation`.
+- `trustgate.proxy.max_tokens_clamped` (counter): requests whose max output
+  tokens were clamped to a model limit. Attributes: `provider`, `source`.
+
 Collector/exporter setup is deployment-owned; enabling this flag does not
 change product telemetry exporters.
 
@@ -116,7 +269,7 @@ bounded classification the metrics carry and no request URL. The default is
 | `OPS_TRACES_PROBE_SAMPLING_RATIO` | the `health` route only | `0.01` |
 
 Probes get their own budget because `/health`, `/healthz` and `/readyz` are
-registered on all three planes and polled on a fixed period by every replica. At
+registered on all four planes and polled on a fixed period by every replica. At
 one shared ratio those spans outnumber the request traces an incident actually
 needs, and nothing consumes them: Kubernetes acts on a failed probe itself, and
 freshness monitoring reads metrics rather than spans.
