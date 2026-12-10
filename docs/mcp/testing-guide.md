@@ -27,7 +27,7 @@ flowchart LR
 
 ### Admin objects
 
-1. **Gateway** — owns registries, consumers, auth, roles, policies.
+1. **Gateway** — owns registries, consumers, auth, policies.
 2. **Registry** (`type: mcp`) — either a remote MCP URL
    (`mcp_target.source` omitted/`mcp`) or an OpenAPI document
    (`source: openapi` + `mcp_target.openapi.spec_url`). Auth for MCP URLs:
@@ -35,8 +35,7 @@ flowchart LR
    `client_credentials`. OpenAPI sources: `none` / `static` /
    `client_credentials`.
 3. **Consumer** (`type: mcp`) — binds registries; optional `toolkit`,
-   `fail_mode` (`open` \| `closed`), or `routing_mode: role_based` with
-   `mcp_policies` on roles.
+   `fail_mode` (`open` \| `closed`).
 
 ### Auth (consumer → TrustGate)
 
@@ -120,7 +119,7 @@ GW=$(curl -s -X POST "$ADMIN/v1/gateways" \
   -d '{"slug":"mcp-demo"}')
 GW_ID=$(echo "$GW" | jq -r .id)
 GW_SLUG=$(echo "$GW" | jq -r .slug)
-MCP_HOST=$(echo "$GW" | jq -r .hosts.mcp)   # e.g. mcp-demo.mcp.neuraltrust.sandbox
+MCP_HOST=$(echo "$GW" | jq -r .hosts.mcp)   # e.g. mcp-demo.mcp.example.com
 ```
 
 ### 3.2 MCP registry (upstream)
@@ -327,7 +326,7 @@ Example shape for Cursor `mcp.json` (adjust to your client’s schema):
 Checklist:
 
 1. Client completes `initialize` against TrustGate (not the upstream).
-2. `tools/list` shows only toolkit-/role-allowed tools (and aliases). Each
+2. `tools/list` shows only toolkit-allowed tools (and aliases). Each
    tool's `title` (and `description`, when present) is prefixed with the
    bound registry name so hosts that flatten every upstream under one
    connector — Claude Desktop Connectors, for example — still show which
@@ -370,40 +369,12 @@ make test-functional
 | Fail closed / open | Bind a dead upstream URL | `TestMCPServer_FailModeClosedRejectsWhenUpstreamIsDown`, `TestMCPServer_FailModeOpenSkipsDeadUpstream` |
 | Cross-consumer credential | Key of consumer B on path of consumer A | `TestMCPServer_CredentialOfAnotherConsumerIsRejected` |
 | Unknown / malformed RPC | Bad method / `jsonrpc: "1.0"` | `TestMCPServer_UnknownMethodAndMalformedBody` |
-| Role `mcp_policies` | `routing_mode: role_based` + role toolkit | `TestMCPServer_RoleBasedConsumer*` |
 | OAuth shared host | `/{slug}/mcp` + well-known resource metadata | `tests/functional/mcp_oauth_shared_host_test.go` |
 | Plugin enforce / observe | TrustGuard (or stub) on tool call chain | `tests/functional/mcp_plugin_chain_test.go` |
 | Per-tool rate limit | Rate limiter deny on `tools/call` | `TestPluginE2E_PerToolRateLimiter_MCPToolCallDeny` |
 | DB-less OAuth vault | Redis-backed vault without Postgres session store | `tests/functional/dbless_mcp_vault_test.go` |
-| API-key self-service connect | §5.1 below | `TestMCPAPIKeyConnect_ForwardedFlowEndToEnd` |
-| Shared key reuses one grant | Same key from two clients; second principal gets consent-required | `TestMCPAPIKeyConnect_SharedKeyReusesGrantAndIsolatesPrincipals` |
-| Connect credential rejections | Unknown, unbound, empty key and unknown slug all collapse into an opaque `401` | `TestMCPAPIKeyConnect_RejectsCredentialsWithoutLeaking` |
 
 Living documentation: [`tests/functional/mcp_e2e_test.go`](../../tests/functional/mcp_e2e_test.go).
-
-### 5.1 API-key self-service connect
-
-For an MCP consumer whose registries use `forwarded` auth, the admin sends users
-two URLs and the header. Users authorize their own upstream accounts from the
-browser; no gateway-side OAuth2 IdP is involved.
-
-```text
-MCP URL:            https://{mcp_host}/{slug}/mcp   with  X-AG-API-Key: <key>
-Authorization URL:  https://{mcp_host}/{slug}/connect
-```
-
-Open the authorization URL, submit the key in the form, and the gateway
-redirects to the existing provider page carrying a connect ticket. After
-consenting, a `tools/call` with the same key reaches the upstream carrying the
-stored bearer. Everyone holding that key shares those upstream accounts — one
-key is one principal, as explained in
-[`api-key-auth-and-external-credentials.md`](api-key-auth-and-external-credentials.md).
-
-The connect attempt limiter is disabled in `.env.functional.example`: it allows
-10 attempts per minute per source and every functional request arrives from
-`127.0.0.1`, so the suite would share one bucket. Its coverage lives in
-`pkg/infra/ratelimit/connect_test.go`. Per-user OAuth2 behavior is unchanged and
-stays guarded by `TestMCPOAuth_SharedHostScopesChallengeAndResolvesConsumerIdP`.
 
 ## 6. Catalog health / hide broken vendors
 
@@ -432,10 +403,9 @@ make mcp-catalog-probe ARGS='-out /tmp/mcp-catalog-probe.jsonl -apply'
 | `broken_unsupported` | `transport: sse` (TrustGate only speaks `streamable-http`) | sets `hidden` |
 | `skipped_needs_config` | URL templates / required `url_variables` | no change |
 
-Known seed hides (not shown in catalog API):
-
-- SSE unsupported: Replicate (`com.replicate/mcp`), InVideo (`io.invideo/mcp`)
-- Probe `broken_*`: DocuSign, SonarCloud, Zapier, Rube, Datadog, PayPal
+The entries currently hidden are listed by `grep -n '"hidden": true'` on the
+seed file, each with its `hidden_reason`; run `make mcp-catalog-probe` to
+re-check them.
 
 Figma (`com.figma/mcp`) may return **401** (keep; OAuth) or **403** (vendor
 allowlist) depending on network — only hide when the probe reports
@@ -486,14 +456,6 @@ When a gateway policy runs the TrustGuard plugin on MCP `tools/call`
 (pre-request / pre-response), poisoned tool descriptions and argument
 inspection are product concerns of **TrustGuard**, not this happy path.
 
-Use:
-
-- TrustGuard QA: **RT-UC-07** (poisoned MCP tool description) in that
-  repo’s `docs/qa/runtime-usecases.md`
-- Postman folder **07 — Agent & MCP Security (`tool_guard`)**
-- Payload shapes: TrustGuard `docs/api/provider-signatures.md` (MCP
-  JSON-RPC / tool_guard)
-
 TrustGate’s own plugin-chain behaviour is covered by
 `mcp_plugin_chain_test.go` (enforce block, observe-only, fail-open on
 guard errors).
@@ -504,7 +466,7 @@ guard errors).
 |---------|----------------|
 | HTTP 401 | Missing/wrong `X-AG-API-Key`; auth not attached to this consumer; wrong Host / path so path-first auth cannot scope |
 | HTTP 403 / 401 with another key | Credential of a different consumer (`TestMCPServer_CredentialOfAnotherConsumerIsRejected`) |
-| Empty `tools` | No registry bound; toolkit/role policy denies all; upstream down with `fail_mode=closed` (RPC `-32603`) |
+| Empty `tools` | No registry bound; toolkit denies all; upstream down with `fail_mode=closed` (RPC `-32603`) |
 | Toolkit call error `-32602` | Tool name not in toolkit (use `expose_as` alias if configured) |
 | Resource read error `-32002` | URI outside toolkit resource glob |
 | OAuth / session issues | Set a stable `STS_SIGNING_KEY` (required in prod); DB-less deployments need Redis vault (`dbless_mcp_vault_test.go`) |
