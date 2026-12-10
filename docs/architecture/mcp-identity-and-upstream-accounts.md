@@ -2,7 +2,7 @@
 
 Every MCP request is read for itself: the gateway decides who the caller is from the credential the request carries, not from a setting on the consumer. An application holding a machine credential (API key or client certificate) acts as the application, or as an end user when the `X-NeuralTrust-End-User` header names one; a verified person is whoever their token says. That principal decides which upstream account a call uses and whether Access rules apply.
 
-An application is a console-side grouping of consumers; the gateway only knows consumers. `GET /v1/gateways/{gateway_id}/auths` lists the consumers each key reaches (`consumers`), and `include_synthetic=true` on the consumer list adds the Store consumer.
+In the admin API an application is a consumer. `GET /v1/gateways/{gateway_id}/auths` lists the consumers each key reaches (`consumers`), and `include_synthetic=true` on the consumer list adds the Store consumer.
 
 ## 1. MCP flow matrix
 
@@ -372,8 +372,6 @@ gateway tools either, the rule the connect tool already followed
 (`metaToolsPermitted`). An empty surface is not an exception: the answer carries what the Store lets
 the user add, and "nothing yet, and here is what you may add" is the whole of
 what someone with nothing bound needs.
-Descriptions are truncated per entry: a caller wanting a tool's full schema gets
-it from `tools/list` once the tool is callable.
 
 ## 6. How many instances a server can hold
 
