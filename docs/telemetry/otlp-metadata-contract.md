@@ -364,7 +364,7 @@ Two properties downstream storage can rely on:
 Per-sink example records: [`examples/`](./examples/). These are schema-accurate
 representative records, not a live capture:
 
-- [`sink-1-metadata-otlp.json`](./examples/sink-1-metadata-otlp.json) — OpenAI chat completion flagged by a DLP policy
+- [`sink-1-metadata-otlp.json`](./examples/sink-1-metadata-otlp.json) — OpenAI chat completion flagged by a TrustGuard policy
 - [`sink-2-raw-otlp.json`](./examples/sink-2-raw-otlp.json) — raw body class
 - [`sink-3-mcp-metadata-otlp.json`](./examples/sink-3-mcp-metadata-otlp.json) — MCP `tools/call` with request identity, server, and tool
 
