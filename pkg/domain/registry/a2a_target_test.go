@@ -82,6 +82,8 @@ func TestA2ATargetValidateRefuses(t *testing.T) {
 		{"no card url", A2ATarget{}, "card_url"},
 		{"http url override", A2ATarget{CardURL: "https://a.example.com", URL: "http://a.example.com/rpc"}, "https"},
 		{"bad version", A2ATarget{CardURL: "https://a.example.com", ProtocolVersion: "0.2"}, "protocol_version"},
+		{"negative timeout", A2ATarget{CardURL: "https://a.example.com", TimeoutSeconds: new(-1)}, "timeout_seconds"},
+		{"timeout over the max", A2ATarget{CardURL: "https://a.example.com", TimeoutSeconds: new(MaxA2ATimeoutSeconds + 1)}, "timeout_seconds"},
 		{"method of other version", A2ATarget{CardURL: "https://a.example.com", ProtocolVersion: A2AVersion10, AllowedMethods: []string{"message/send"}}, "allowed_methods"},
 		{"same without credential", A2ATarget{CardURL: "https://a.example.com", CardAuth: A2ACardAuthSame}, "static or client_credentials"},
 		{"same over http", A2ATarget{CardURL: "http://a.example.com", CardAuth: A2ACardAuthSame, Auth: &MCPAuth{Mode: MCPAuthModeStatic, Header: "X-Key", Value: "k"}}, "https"},
@@ -141,6 +143,8 @@ func TestA2ATargetValidateAccepts(t *testing.T) {
 	}{
 		{"delegation without audience", A2ATarget{CardURL: "https://a.example.com", Auth: &MCPAuth{Mode: MCPAuthModeExchange, Pattern: ExchangeDelegation}}},
 		{"token exchange", A2ATarget{CardURL: "https://a.example.com", Auth: &MCPAuth{Mode: MCPAuthModeExchange, Pattern: ExchangeTokenExchange}}},
+		{"own timeout", A2ATarget{CardURL: "https://a.example.com", TimeoutSeconds: new(30)}},
+		{"timeout back to the default", A2ATarget{CardURL: "https://a.example.com", TimeoutSeconds: new(0)}},
 		{"same with static", A2ATarget{CardURL: "https://a.example.com", CardAuth: A2ACardAuthSame, Auth: &MCPAuth{Mode: MCPAuthModeStatic, Header: "X-Key", Value: "k"}}},
 		{"agentcore pod role", A2ATarget{Provider: A2AProviderBedrockAgentCore, Auth: &MCPAuth{Mode: A2AAuthModeCloud},
 			CloudAuth: &A2ACloudAuth{AWS: &A2AAWSAuth{}}, BedrockAgentCore: &AgentCoreLocator{RuntimeARN: agentCoreARNValue}}},
@@ -363,3 +367,13 @@ func TestA2ATargetResolveSecretsFrom(t *testing.T) {
 	changed.ResolveSecretsFrom(prev)
 	assert.Empty(t, changed.Auth.ClientSecret)
 }
+
+func TestA2ATargetTimeout(t *testing.T) {
+	t.Parallel()
+	fallback := 300 * time.Second
+	assert.Equal(t, fallback, (*A2ATarget)(nil).Timeout(fallback))
+	assert.Equal(t, fallback, (&A2ATarget{}).Timeout(fallback))
+	assert.Equal(t, fallback, (&A2ATarget{TimeoutSeconds: new(0)}).Timeout(fallback))
+	assert.Equal(t, 30*time.Second, (&A2ATarget{TimeoutSeconds: new(30)}).Timeout(fallback))
+}
+

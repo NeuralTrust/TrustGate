@@ -339,6 +339,22 @@ func TestForwarderUpstreamTimeout(t *testing.T) {
 	assert.Equal(t, a2a.ReasonUpstreamTimeout, reasonOf(t, rpcErr))
 }
 
+func TestForwarderAgentTimeout(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	ag := newAgent(t, func(http.ResponseWriter, *http.Request) { <-release })
+	defer close(release)
+	h := newHarness(t, a2a.Version03, ag.URL, allow)
+	h.agent.A2ATarget.TimeoutSeconds = new(1)
+	x, rpcErr := h.forwarder.Prepare(context.Background(), h.call(t, readFixture(t, "v03.send.request.json"), nil))
+	require.Nil(t, rpcErr)
+	started := time.Now()
+	_, rpcErr = x.Send(context.Background())
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, a2a.ReasonUpstreamTimeout, reasonOf(t, rpcErr))
+	assert.Less(t, time.Since(started), 10*time.Second)
+}
+
 func TestForwarderPassesTheAgentErrorThrough(t *testing.T) {
 	t.Parallel()
 	ag := newAgent(t, answer(readFixture(t, "v10.task_not_found.response.json")))

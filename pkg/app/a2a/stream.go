@@ -152,7 +152,7 @@ func (x *Exchange) Open(ctx context.Context) (*Stream, *RPCError) {
 
 func (x *Exchange) open(ctx context.Context) (*Stream, *RPCError) {
 	ctx, cancel := context.WithCancel(ctx)
-	opening := time.AfterFunc(streamIdleTimeout, cancel)
+	opening := time.AfterFunc(min(streamIdleTimeout, x.timeout()), cancel)
 	res, err := x.post(ctx, x.header, x.call.Body)
 	if !opening.Stop() {
 		if err == nil {
@@ -171,7 +171,7 @@ func (x *Exchange) open(ctx context.Context) (*Stream, *RPCError) {
 	if translates || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
 		defer cancel()
 		defer func() { _ = res.Body.Close() }()
-		reading := time.AfterFunc(upstreamTimeout, cancel)
+		reading := time.AfterFunc(x.timeout(), cancel)
 		body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
 		if !reading.Stop() {
 			return nil, GatewayFailure(ReasonUpstreamTimeout)

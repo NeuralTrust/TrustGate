@@ -10720,6 +10720,12 @@ const docTemplate = `{
                         "databricks_agent"
                     ]
                 },
+                "timeout_seconds": {
+                    "description": "TimeoutSeconds is how long the gateway waits for the agent, 1 to 300;\n0 sets it back to the default. Omitted keeps the stored value on update.",
+                    "type": "integer",
+                    "maximum": 300,
+                    "minimum": 0
+                },
                 "url": {
                     "type": "string"
                 },
@@ -11087,6 +11093,12 @@ const docTemplate = `{
                         "databricks_agent"
                     ]
                 },
+                "timeout_seconds": {
+                    "description": "TimeoutSeconds is how long the gateway waits for the agent, 1 to 300;\n0 sets it back to the default. Omitted keeps the stored value on update.",
+                    "type": "integer",
+                    "maximum": 300,
+                    "minimum": 0
+                },
                 "url": {
                     "type": "string"
                 },
@@ -11448,6 +11460,10 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_domain_registry.SkillVerdict"
                     }
+                },
+                "timeout_seconds": {
+                    "description": "TimeoutSeconds is the agent's own timeout; 0 is the gateway's default.",
+                    "type": "integer"
                 },
                 "url": {
                     "type": "string"

@@ -50,6 +50,10 @@ const (
 
 var a2aReservedHeaders = []string{"Authorization", "Cookie", "Host", "Content-Length", "A2A-Version"}
 
+// MaxA2ATimeoutSeconds bounds an agent's own timeout: the gateway never waits
+// longer for an agent than it does by default.
+const MaxA2ATimeoutSeconds = 300
+
 // A2ATarget is the agent an A2A registry points at and the card pinned for it.
 type A2ATarget struct {
 	Provider          A2AProvider        `json:"provider,omitempty"`
@@ -67,9 +71,12 @@ type A2ATarget struct {
 	CloudAuth         *A2ACloudAuth      `json:"cloud_auth,omitempty"`
 	CardAuth          A2ACardAuth        `json:"card_auth,omitempty"`
 	AllowedMethods    []string           `json:"allowed_methods,omitempty"`
-	Card              json.RawMessage    `json:"card,omitempty"`
-	CardDigest        string             `json:"card_digest,omitempty"`
-	CardPinnedAt      time.Time          `json:"card_pinned_at,omitzero"`
+	// TimeoutSeconds is how long the gateway waits for the agent to answer a
+	// call. Nil or 0 is the gateway's default.
+	TimeoutSeconds *int            `json:"timeout_seconds,omitempty"`
+	Card           json.RawMessage `json:"card,omitempty"`
+	CardDigest     string          `json:"card_digest,omitempty"`
+	CardPinnedAt   time.Time       `json:"card_pinned_at,omitzero"`
 	// SkillScan is TrustGuard's verdict on each skill of the pinned card. Nil
 	// when the card was not scanned.
 	SkillScan []SkillVerdict `json:"skill_scan,omitempty"`
@@ -227,15 +234,18 @@ func isHTTPSURL(s string) bool {
 	return err == nil && u.Scheme == "https" && u.Host != ""
 }
 
-// Validate checks the provider and its locator, the headers, the auth mode
-// the provider accepts, the card and cloud credentials, and the allowed
-// methods of the pinned version.
+// Validate checks the provider and its locator, the timeout, the headers,
+// the auth mode the provider accepts, the card and cloud credentials, and the
+// allowed methods of the pinned version.
 func (t *A2ATarget) Validate() error {
 	if t == nil {
 		return fmt.Errorf("%w: a2a_target is required for A2A registries", ErrInvalidRegistry)
 	}
 	if err := t.validateLocation(); err != nil {
 		return err
+	}
+	if t.TimeoutSeconds != nil && (*t.TimeoutSeconds < 0 || *t.TimeoutSeconds > MaxA2ATimeoutSeconds) {
+		return fmt.Errorf("%w: timeout_seconds must be between 1 and %d, or 0 for the default", ErrInvalidRegistry, MaxA2ATimeoutSeconds)
 	}
 	if v := t.ProtocolVersion; v != "" && v != A2AVersion03 && v != A2AVersion10 {
 		return fmt.Errorf("%w: protocol_version must be \"0.3\" or \"1.0\"", ErrInvalidRegistry)
@@ -270,6 +280,15 @@ func (t *A2ATarget) Validate() error {
 		}
 	}
 	return nil
+}
+
+// Timeout is how long the gateway waits for the agent: its own timeout when
+// set, else fallback.
+func (t *A2ATarget) Timeout(fallback time.Duration) time.Duration {
+	if t == nil || t.TimeoutSeconds == nil || *t.TimeoutSeconds <= 0 {
+		return fallback
+	}
+	return time.Duration(*t.TimeoutSeconds) * time.Second
 }
 
 func (t *A2ATarget) validateLocation() error {

@@ -1756,6 +1756,13 @@ definitions:
         - agentcore_harness
         - databricks_agent
         type: string
+      timeout_seconds:
+        description: |-
+          TimeoutSeconds is how long the gateway waits for the agent, 1 to 300;
+          0 sets it back to the default. Omitted keeps the stored value on update.
+        maximum: 300
+        minimum: 0
+        type: integer
       url:
         type: string
       vertex_agent_engine:
@@ -2025,6 +2032,13 @@ definitions:
         - agentcore_harness
         - databricks_agent
         type: string
+      timeout_seconds:
+        description: |-
+          TimeoutSeconds is how long the gateway waits for the agent, 1 to 300;
+          0 sets it back to the default. Omitted keeps the stored value on update.
+        maximum: 300
+        minimum: 0
+        type: integer
       url:
         type: string
       vertex_agent_engine:
@@ -2285,6 +2299,10 @@ definitions:
         items:
           $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_domain_registry.SkillVerdict'
         type: array
+      timeout_seconds:
+        description: TimeoutSeconds is the agent's own timeout; 0 is the gateway's
+          default.
+        type: integer
       url:
         type: string
       vertex_agent_engine:

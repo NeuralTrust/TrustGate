@@ -245,6 +245,39 @@ func TestUpdaterA2AHeadersOnlyDoesNotFetch(t *testing.T) {
 	assert.Equal(t, "https://travel.example.com", got.A2ATarget.CardURL)
 }
 
+func TestUpdaterA2ATimeout(t *testing.T) {
+	t.Parallel()
+	update := func(t *testing.T, stored, incoming *int) *int {
+		t.Helper()
+		existing := pinnedA2ARegistry(t)
+		existing.A2ATarget.TimeoutSeconds = stored
+		repo, publisher := expectSavedUpdate(t, existing)
+		updater := appregistry.NewUpdater(repo, newCacheManager(), publisher, newTestLogger(), nil, nil,
+			appregistry.WithAgentCards(appmocks.NewCardFetcher(t), appmocks.NewCardCredentials(t)))
+		got, err := updater.Update(context.Background(), appregistry.UpdateInput{
+			ID: existing.ID,
+			A2ATarget: &domain.A2ATarget{
+				TimeoutSeconds: incoming,
+				Auth:           &domain.MCPAuth{Mode: domain.MCPAuthModeStatic, Header: "X-Key", Value: secret.Mask("stored-key")},
+			},
+		})
+		require.NoError(t, err)
+		return got.A2ATarget.TimeoutSeconds
+	}
+	t.Run("sets it", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, new(30), update(t, nil, new(30)))
+	})
+	t.Run("keeps it when omitted", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, new(45), update(t, new(45), nil))
+	})
+	t.Run("0 goes back to the default", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, new(0), update(t, new(45), new(0)))
+	})
+}
+
 func TestUpdaterA2ARepinsWhenTheCardURLChanges(t *testing.T) {
 	t.Parallel()
 	existing := pinnedA2ARegistry(t)

@@ -199,6 +199,9 @@ func (u *updater) applyA2ATargetUpdate(ctx context.Context, existing *domain.Reg
 	if next.AllowedMethods == nil {
 		next.AllowedMethods = prev.AllowedMethods
 	}
+	if next.TimeoutSeconds == nil {
+		next.TimeoutSeconds = prev.TimeoutSeconds
+	}
 	next.ResolvedCardURL, next.Card, next.CardDigest, next.CardPinnedAt, next.SkillScan = prev.ResolvedCardURL, prev.Card, prev.CardDigest, prev.CardPinnedAt, prev.SkillScan
 	next.Normalize()
 	next.ResolveSecretsFrom(prev)

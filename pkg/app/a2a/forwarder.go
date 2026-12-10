@@ -145,6 +145,10 @@ func (x *Exchange) prepare(ctx context.Context) *RPCError {
 	return nil
 }
 
+func (x *Exchange) timeout() time.Duration {
+	return x.call.Agent.A2ATarget.Timeout(upstreamTimeout)
+}
+
 // Streams reports whether the agent answers the call with an event stream.
 func (x *Exchange) Streams() bool {
 	return x.kind.Streams()
@@ -155,7 +159,7 @@ func (x *Exchange) Streams() bool {
 // *RPCError.
 func (x *Exchange) Send(ctx context.Context) (result json.RawMessage, rpcErr *RPCError) {
 	defer func() { x.finish(rpcErr) }()
-	ctx, cancel := context.WithTimeout(ctx, upstreamTimeout)
+	ctx, cancel := context.WithTimeout(ctx, x.timeout())
 	defer cancel()
 	for attempt := 0; ; attempt++ {
 		result, rpcErr = x.attempt(ctx)

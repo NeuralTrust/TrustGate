@@ -35,6 +35,9 @@ type A2ATargetRequest struct {
 	CloudAuth         *A2ACloudAuthRequest      `json:"cloud_auth,omitempty"`
 	CardAuth          string                    `json:"card_auth,omitempty" enums:"same,client_credentials,cloud"`
 	AllowedMethods    []string                  `json:"allowed_methods,omitempty"`
+	// TimeoutSeconds is how long the gateway waits for the agent, 1 to 300;
+	// 0 sets it back to the default. Omitted keeps the stored value on update.
+	TimeoutSeconds *int `json:"timeout_seconds,omitempty" minimum:"0" maximum:"300"`
 }
 
 func (t *A2ATargetRequest) ToDomain() *domain.A2ATarget {
@@ -56,5 +59,6 @@ func (t *A2ATargetRequest) ToDomain() *domain.A2ATarget {
 		CloudAuth:         t.CloudAuth.toDomain(),
 		CardAuth:          domain.A2ACardAuth(t.CardAuth),
 		AllowedMethods:    t.AllowedMethods,
+		TimeoutSeconds:    t.TimeoutSeconds,
 	}
 }

@@ -40,9 +40,11 @@ type A2ATargetResponse struct {
 	CloudAuth         *A2ACloudAuthResponse     `json:"cloud_auth,omitempty"`
 	CardAuth          string                    `json:"card_auth,omitempty"`
 	AllowedMethods    []string                  `json:"allowed_methods"`
-	Card              json.RawMessage           `json:"card,omitempty" swaggertype:"object"`
-	CardDigest        string                    `json:"card_digest,omitempty"`
-	CardPinnedAt      time.Time                 `json:"card_pinned_at,omitzero"`
+	// TimeoutSeconds is the agent's own timeout; 0 is the gateway's default.
+	TimeoutSeconds int             `json:"timeout_seconds"`
+	Card           json.RawMessage `json:"card,omitempty" swaggertype:"object"`
+	CardDigest     string          `json:"card_digest,omitempty"`
+	CardPinnedAt   time.Time       `json:"card_pinned_at,omitzero"`
 	// SkillScan is TrustGuard's indirect prompt injection verdict on each skill
 	// of the pinned card; absent when the card was not scanned.
 	SkillScan []domain.SkillVerdict `json:"skill_scan,omitempty"`
@@ -73,9 +75,17 @@ func fromA2ATarget(t *domain.A2ATarget) *A2ATargetResponse {
 		CloudAuth:         fromA2ACloudAuth(t.CloudAuth),
 		CardAuth:          string(t.CardAuth),
 		AllowedMethods:    methods,
+		TimeoutSeconds:    timeoutSeconds(t.TimeoutSeconds),
 		Card:              t.Card,
 		CardDigest:        t.CardDigest,
 		CardPinnedAt:      t.CardPinnedAt,
 		SkillScan:         t.SkillScan,
 	}
+}
+
+func timeoutSeconds(v *int) int {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
