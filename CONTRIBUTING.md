@@ -42,36 +42,41 @@ Pull requests are the best way to propose changes. We actively welcome your PRs:
 git clone https://github.com/YOUR_USERNAME/TrustGate.git
 cd TrustGate
 
-# Copy the env template
-cp .env.example .env
+# Add the upstream repository and branch from develop (a fork copies only main by default)
+git remote add upstream https://github.com/NeuralTrust/TrustGate.git
+git fetch upstream develop
+git checkout -b feat/my-change upstream/develop
+
+# Create .env from .env.example and generate SERVER_SECRET_KEY
+make env
 
 # Boot the local dev infra (Postgres, Redis)
 make compose-up
 
-# Run the admin and proxy in two separate terminals
+# Run each plane in its own terminal
 make run-admin      # admin on :8080
 make run-proxy      # proxy on :8081
 make run-mcp        # mcp on :8082 (optional)
 ```
 
-Before pushing, run the same checks CI runs:
+Before pushing, run the main checks CI runs:
 
 ```bash
+make tools          # install the pinned dev tools (golangci-lint, mockery, swag, addlicense)
 make fmt            # gofmt + go vet
 make lint           # golangci-lint
 make test           # unit tests
 make test-race      # unit tests with the race detector
+make license-check  # Apache 2.0 headers on source files
 ```
 
-Install the git hooks (pre-commit framework, see `.pre-commit-config.yaml`) to run these automatically:
+Install the git hooks (pre-commit framework, see `.pre-commit-config.yaml`) to run linting, formatting checks and unit tests automatically:
 
 ```bash
 make install-pre-commit
 ```
 
 Commit subjects follow Conventional Commits and branches are named `<type>/<slug>`, for example `feat/add-routing-rule`. Never commit or push with `--no-verify`: when a hook fails, fix the cause.
-
-Read [`.agents/AGENTS.md`](.agents/AGENTS.md) for the code layout, the architecture rules and the git workflow.
 
 ## Project Architecture
 
@@ -89,7 +94,7 @@ pkg/container/  # dig DI modules
 ```
 
 Key principles:
-- Dependencies point inward (domain has no external deps)
+- Dependencies point inward (`domain` does not import `app`, `infra` or `api`)
 - Dependency injection via [`dig`](https://github.com/uber-go/dig) under `pkg/container/modules/`
 - Prefer self-documenting code over comments
 
@@ -142,4 +147,5 @@ We use GitHub issues to track bugs. Report one by [opening a new issue](https://
 
 - [Slack](https://join.slack.com/t/neuraltrustcommunity/shared_invite/zt-2xl47cag6-_HFNpltIULnA3wh4R6AqBg) — Questions, discussions, help
 - [GitHub Issues](https://github.com/NeuralTrust/TrustGate/issues) — Bugs and feature requests
+- [GitHub Discussions](https://github.com/NeuralTrust/TrustGate/discussions) — Questions and ideas
 - [Documentation](https://docs.neuraltrust.ai) — Guides and API reference

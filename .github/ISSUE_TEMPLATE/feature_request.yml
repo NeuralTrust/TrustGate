@@ -47,6 +47,7 @@ body:
         - Admin API / Gateway Configuration
         - Proxy / Routing
         - MCP Plane
+        - Agent / A2A Plane
         - Plugins / Policies
         - Providers
         - Observability / Telemetry

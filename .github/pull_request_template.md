@@ -22,6 +22,7 @@
 - [ ] Tests added or updated for the change
 - [ ] `make fmt` run and the result committed
 - [ ] `make lint` passes
+- [ ] License headers present on new source files (`make license`, `make license-check`)
 - [ ] `make test` passes
 - [ ] API docs regenerated with `make docs` (if handlers or annotations changed)
 - [ ] Mocks regenerated with `make gen-mocks` (if a mocked interface changed)

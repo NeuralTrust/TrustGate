@@ -48,6 +48,7 @@ body:
         - Admin (:8080)
         - Proxy (:8081)
         - MCP (:8082)
+        - Agent / A2A (:8084)
         - All / Multiple
         - Not sure
     validations:

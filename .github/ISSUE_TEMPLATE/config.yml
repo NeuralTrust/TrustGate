@@ -6,6 +6,9 @@ contact_links:
   - name: Documentation
     url: https://docs.neuraltrust.ai
     about: Check the official documentation for guides and API reference.
+  - name: GitHub Discussions
+    url: https://github.com/NeuralTrust/TrustGate/discussions
+    about: Ask questions and share ideas.
   - name: Slack Community
     url: https://join.slack.com/t/neuraltrustcommunity/shared_invite/zt-2xl47cag6-_HFNpltIULnA3wh4R6AqBg
     about: Join the Slack community for questions and discussions.
