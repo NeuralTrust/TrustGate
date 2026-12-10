@@ -31,18 +31,21 @@ func TestResolveRates(t *testing.T) {
 	custom := map[string]llmcost.CustomPrice{"client-model": {Input: 1, Output: 1}}
 	overlay := &llmcost.RegistryRates{Overrides: map[string]llmcost.CustomPrice{"member-model": {Input: 9, Output: 9}}}
 
-	rates, ok := resolveRates(ctx, nil, custom, overlay, "openai", &infracontext.RequestContext{}, "client-model")
+	rates, ok, memberUnpriced := resolveRates(ctx, nil, custom, overlay, "openai", &infracontext.RequestContext{}, "client-model")
 	require.True(t, ok)
+	assert.False(t, memberUnpriced)
 	assert.InDelta(t, 1.0, rates.Input, 1e-9, "a call sent with the client's model is priced on it")
 
 	member := &infracontext.RequestContext{UpstreamModel: "member-model"}
-	rates, ok = resolveRates(ctx, nil, custom, overlay, "openai", member, "client-model")
+	rates, ok, memberUnpriced = resolveRates(ctx, nil, custom, overlay, "openai", member, "client-model")
 	require.True(t, ok)
+	assert.False(t, memberUnpriced)
 	assert.InDelta(t, 9.0, rates.Input, 1e-9,
 		"the member's registry override wins over a custom price on the client's model")
 
 	unpriced := &infracontext.RequestContext{UpstreamModel: "unknown-member"}
-	rates, ok = resolveRates(ctx, nil, custom, overlay, "openai", unpriced, "client-model")
+	rates, ok, memberUnpriced = resolveRates(ctx, nil, custom, overlay, "openai", unpriced, "client-model")
 	require.True(t, ok)
 	assert.InDelta(t, 1.0, rates.Input, 1e-9, "an unpriced member falls back to the client's names")
+	assert.True(t, memberUnpriced, "the fallback is reported so the charge can be flagged")
 }

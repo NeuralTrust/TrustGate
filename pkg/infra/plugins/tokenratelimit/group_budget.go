@@ -135,6 +135,10 @@ type KeyGroupBudgetData struct {
 	CostMicroUSD     int64  `json:"cost_micro_usd,omitempty"`
 	LimitExceeded    bool   `json:"limit_exceeded"`
 	Unpriced         bool   `json:"unpriced,omitempty"`
+	// MemberUnpriced marks a group member's call whose own model has no
+	// price at charge time, charged at the price of another model name of the request (the
+	// client's or the one the provider reported).
+	MemberUnpriced bool `json:"member_unpriced,omitempty"`
 	// FailureReason, FailureDetail and FailureErrorClass are set only when the
 	// counter store could not be read or written, as on token_rate_limiter.
 	FailureReason     string `json:"failure_reason,omitempty"`
@@ -307,7 +311,7 @@ func (g *GroupBudget) charge(ctx context.Context, run groupRun, req *infracontex
 	model := chargedModel(req, true)
 	data := run.data(policy.StagePostResponse, req, model)
 	usage, servedModel := g.base.extractUsageAndModel(req, resp)
-	rates, found := g.rates(ctx, req, model, servedModel)
+	rates, found, memberUnpriced := g.rates(ctx, req, model, servedModel)
 	if !found {
 		g.logger.WarnContext(ctx, "key_group_budget: unpriced model, accruing zero",
 			slog.String("provider", data.Provider),
@@ -326,6 +330,10 @@ func (g *GroupBudget) charge(ctx context.Context, run groupRun, req *infracontex
 		return &appplugins.Result{}, nil
 	}
 	data.CostMicroUSD = micros
+	if memberUnpriced {
+		warnMemberUnpriced(ctx, g.logger, "key_group_budget: group member's model unpriced, priced by the request's other model names", req)
+		data.MemberUnpriced = true
+	}
 
 	for i, w := range run.windows {
 		total, err := recordScript.Run(ctx, g.base.redis, []string{w.key}, micros, run.ttl).Int64()
@@ -344,11 +352,11 @@ func (g *GroupBudget) charge(ctx context.Context, run groupRun, req *infracontex
 }
 
 func (g *GroupBudget) priced(ctx context.Context, req *infracontext.RequestContext, model string) bool {
-	_, found := g.rates(ctx, req, model)
+	_, found, _ := g.rates(ctx, req, model)
 	return found
 }
 
-func (g *GroupBudget) rates(ctx context.Context, req *infracontext.RequestContext, models ...string) (llmcost.Rates, bool) {
+func (g *GroupBudget) rates(ctx context.Context, req *infracontext.RequestContext, models ...string) (rates llmcost.Rates, found, memberUnpriced bool) {
 	provider, requested := "", ""
 	var overlay *llmcost.RegistryRates
 	if req != nil {
