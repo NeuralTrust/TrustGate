@@ -53,7 +53,7 @@ Add a Python example showing how to use the Anthropic SDK through TrustGate's `/
 
 ### References
 
-- [Providers table in README](../README.md#providers)
+- [Providers table in docs/reference.md](../docs/reference.md#providers)
 - [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python)
 
 ---
@@ -79,7 +79,7 @@ Create a comprehensive plugin configuration reference documenting all available 
 ### References
 
 - [Plugin source](../pkg/infra/plugins/)
-- [Plugins table in README](../README.md#plugins)
+- [Policies table in docs/reference.md](../docs/reference.md#policies)
 
 ---
 
@@ -142,4 +142,4 @@ Audit Admin API endpoints and improve error messages to be more actionable. Many
 3. **Follow the development setup** in [CONTRIBUTING.md](../CONTRIBUTING.md)
 4. **Open a PR** referencing the issue
 
-Questions? Join our [Slack community](https://join.slack.com/t/neuraltrustcommunity/shared_invite/zt-2xl47cag6-_HFNpltIULnA3wh4R6AqBg).
+Questions? Join our [Slack community](https://join.slack.com/t/neuraltrustcommunity/shared_invite/zt-2xl47cag6-_HFNpltIULnA3wh4R6AqBg), ask on the issue you picked, or see [SUPPORT.md](../SUPPORT.md).

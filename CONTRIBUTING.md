@@ -15,6 +15,11 @@ We love your input! Whether it's:
 - [`.github/GOOD_FIRST_ISSUES.md`](.github/GOOD_FIRST_ISSUES.md) — Curated starter tasks with clear acceptance criteria
 - [`examples/`](examples/) — Runnable examples you can extend
 
+## Code of Conduct
+
+This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md).
+By participating, you agree to uphold it.
+
 ## We Develop with GitHub
 
 We use GitHub to host code, track issues and feature requests, and accept pull requests.
@@ -23,12 +28,12 @@ We use GitHub to host code, track issues and feature requests, and accept pull r
 
 Pull requests are the best way to propose changes. We actively welcome your PRs:
 
-1. Fork the repo and create your branch from `main`.
+1. Fork the repo and create your branch from `develop`.
 2. If you've added code that should be tested, add tests.
 3. If you've changed APIs, update the documentation (`make docs`).
 4. Ensure the test suite passes (`make test`).
 5. Make sure your code lints (`make lint`) and is formatted (`make fmt`).
-6. Issue that pull request!
+6. Open the pull request against `develop`.
 
 ## Development Setup
 
@@ -66,7 +71,11 @@ make install-pre-commit
 
 Commit subjects follow Conventional Commits and branches are named `<type>/<slug>`, for example `feat/add-routing-rule`. Never commit or push with `--no-verify`: when a hook fails, fix the cause.
 
+AI coding agents and new contributors should read [`.agents/AGENTS.md`](.agents/AGENTS.md) first: it describes the layout, the architecture rules and the git workflow.
+
 ## Project Architecture
+
+The planes, how they connect and the full code layout are in [`docs/architecture.md`](docs/architecture.md).
 
 The codebase follows a **hexagonal architecture**:
 
@@ -100,6 +109,19 @@ If you change an interface that has a mock:
 ```bash
 make gen-mocks
 ```
+
+## Releases and versioning
+
+Releases follow [semantic versioning](https://semver.org/) and are tagged `vMAJOR.MINOR.PATCH`. Contributors do not tag releases:
+
+- A push to `main` runs the [Auto Release](.github/workflows/auto-release.yml) workflow, which picks the next version from the commits since the last release, then creates the tag and the GitHub release.
+- Publishing a release runs the [Release](.github/workflows/release.yml) workflow.
+
+Changes are listed in [CHANGELOG.md](CHANGELOG.md); the [releases page](https://github.com/NeuralTrust/TrustGate/releases) has the published releases.
+
+## Security
+
+Do not report vulnerabilities in public issues or pull requests; follow [SECURITY.md](SECURITY.md). For questions and help, see [SUPPORT.md](SUPPORT.md).
 
 ## License
 
