@@ -110,8 +110,8 @@ func TestLBStrategy_LowestLatencyExplainsEachRoute(t *testing.T) {
 	assert.True(t, known[headers.Get("X-Selected-Reason")], "a streamed answer carries the reason too: %q", headers.Get("X-Selected-Reason"))
 
 	require.Eventually(t, func() bool {
-		return receiver.contains(`"selection":"fastest"`) && receiver.contains(`"estimate_metric":"e2e"`) && receiver.contains(`"served":true`)
-	}, 30*time.Second, 250*time.Millisecond, "trustgate.attempts carries the selection reason, its estimate and the served attempt")
+		return receiver.contains(`"selection":"fastest"`) && receiver.contains(`"estimate_metric":"e2e"`) && receiver.contains(`"served":true`) && receiver.contains(`"sent_model":"`+firstPoolModel+`"`)
+	}, 30*time.Second, 250*time.Millisecond, "trustgate.attempts carries the selection reason, its estimate, the served attempt and the model it sent")
 	assert.True(t, receiver.contains(`"selection":"warmup"`), "the first requests rotate while nothing is measured")
 }
 
@@ -170,7 +170,7 @@ func TestLBStrategy_RoundRobinAttemptsCarryNoSelectionFields(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, "body: %s", body)
 	require.Eventually(t, func() bool { return receiver.contains(`"registry_id"`) }, 30*time.Second, 250*time.Millisecond,
 		"the usage event is exported")
-	for _, field := range []string{`"selection"`, `"estimate"`, `"served"`} {
+	for _, field := range []string{`"selection"`, `"estimate"`, `"served"`, `"sent_model"`} {
 		assert.False(t, receiver.contains(field), "round-robin attempts carry no %s", field)
 	}
 }

@@ -363,6 +363,11 @@ type Attempt struct {
 	// lowest-latency pool. No attempt carries it when the client got an answer
 	// the gateway made itself, or none.
 	Served bool `json:"served,omitempty"`
+	// SentModel is the model this attempt sent upstream, on a lowest-latency
+	// pool: the pinned or chained model, the pool route's model, a group
+	// member's own identifier, or the client's when the route deferred to it.
+	// It is empty when the attempt failed before any answer came back.
+	SentModel string `json:"sent_model,omitempty"`
 }
 
 type PolicyEntry struct {

@@ -223,6 +223,10 @@ func (b *Builder) foldLLMSpans(requestTrace *trace.RequestTrace) (*trace.LLMAttr
 			continue
 		}
 		estimate, estimateMetric := roundedEstimate(attrs.Estimate, attrs.EstimateMetric)
+		sentModel := ""
+		if attrs.ReportsRouting {
+			sentModel = attrs.SentModel
+		}
 		attempts = append(attempts, events.Attempt{
 			RegistryID:     attrs.RegistryID,
 			Provider:       attrs.Provider,
@@ -238,6 +242,7 @@ func (b *Builder) foldLLMSpans(requestTrace *trace.RequestTrace) (*trace.LLMAttr
 			Estimate:       estimate,
 			EstimateMetric: estimateMetric,
 			Served:         attrs.Served,
+			SentModel:      sentModel,
 		})
 	}
 	served, ok := requestTrace.ServedLLMAttrs()

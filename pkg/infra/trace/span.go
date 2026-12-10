@@ -83,6 +83,9 @@ type LLMAttrs struct {
 	// Served marks the attempt whose upstream answer the client got, set only
 	// where the pool explains its routing (lowest-latency).
 	Served bool
+	// ReportsRouting marks an attempt of a pool that reports how it routed
+	// (lowest-latency), whose event then names the model the attempt sent.
+	ReportsRouting bool
 }
 
 type PluginAttrs struct {

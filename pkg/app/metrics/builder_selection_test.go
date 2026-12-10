@@ -103,3 +103,26 @@ func TestRoundedEstimate(t *testing.T) {
 		})
 	}
 }
+
+func TestBuilder_AttemptsNameTheModelTheySentOnlyWhereThePoolReportsRouting(t *testing.T) {
+	rt := trace.New("trace-sent", trace.Metadata{GatewayID: "gw-1"})
+	_ = rt.AddSpan(llmSpan("openai", &trace.LLMAttrs{
+		RegistryID: "reg-1", Provider: "openai", Outcome: "success", Attempt: 1, SentModel: "gpt-4o-mini", ReportsRouting: true, Served: true,
+	}, 200, 5*time.Millisecond, ""))
+	other := trace.New("trace-other", trace.Metadata{GatewayID: "gw-1"})
+	_ = other.AddSpan(llmSpan("openai", &trace.LLMAttrs{
+		RegistryID: "reg-1", Provider: "openai", Outcome: "success", Attempt: 1, SentModel: "gpt-4o-mini",
+	}, 200, 5*time.Millisecond, ""))
+	req := &infracontext.RequestContext{GatewayID: "gw-1", Method: "POST", Path: "/v1/chat/completions"}
+	resp := &infracontext.ResponseContext{StatusCode: 200}
+	start := time.UnixMilli(1_000_000)
+
+	evt := newBuilder(appcatalog.Pricing{}).Build(context.Background(), rt, req, resp, start, start.Add(20*time.Millisecond))
+	require.Len(t, evt.Attempts, 1)
+	assert.Equal(t, "gpt-4o-mini", evt.Attempts[0].SentModel)
+
+	plain := newBuilder(appcatalog.Pricing{}).Build(context.Background(), other, req, resp, start, start.Add(20*time.Millisecond))
+	raw, err := json.Marshal(plain.Attempts)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "sent_model", "a pool that does not report its routing keeps its attempts as they were")
+}

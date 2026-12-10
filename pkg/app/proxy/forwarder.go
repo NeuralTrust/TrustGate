@@ -138,6 +138,9 @@ type forwardRequestDTO struct {
 	routeSlug   string
 	selection   routingdomain.Selection
 	span        *trace.Span
+	// reportsRouting is set when the Application's pool reports how it routed
+	// each attempt (lowest-latency), so the attempts record what they sent.
+	reportsRouting bool
 }
 
 //go:generate mockery --name=Forwarder --dir=. --output=./mocks --filename=forwarder_mock.go --case=underscore --with-expecter
@@ -366,6 +369,8 @@ func (f *forwarder) Forward(ctx context.Context, in ForwardInput) (*ForwardResul
 		baseHeaders: cloneHeaders(resp.Headers),
 		baseline:    route.baseline,
 		routeSlug:   cmp.Or(in.RouteSlug, in.Consumer.Consumer.Slug),
+
+		reportsRouting: in.Consumer.Consumer.LBConfig.UsesLowestLatency(),
 	}
 	stream := DetectStream(dto.request)
 
@@ -1006,6 +1011,7 @@ func (f *forwarder) recordSpan(
 			Selection:         string(dto.selection.Reason),
 			Estimate:          dto.selection.Estimate,
 			EstimateMetric:    string(dto.selection.Metric),
+			ReportsRouting:    dto.reportsRouting,
 		},
 	}
 	if resp != nil {

@@ -37,6 +37,7 @@ import (
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer/latency"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
 )
 
@@ -425,4 +426,88 @@ func TestForward_ManagedSkipIntoTheLastResort(t *testing.T) {
 	_, got := forwardTracedIn(t, tenantContext("tenant-blocked"), fwd, appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
 	assert.Equal(t, []attemptReason{{registry: own, selection: "last_resort", served: true}}, got,
 		"skipping the blocked route lands on the route down longest, and the attempt says so")
+}
+
+func sentModels(t *testing.T, rt *trace.RequestTrace) []string {
+	t.Helper()
+	var out []string
+	for _, span := range rt.Spans() {
+		attrs, ok := span.LLMAttrsCopy()
+		if !ok {
+			continue
+		}
+		if !attrs.ReportsRouting {
+			out = append(out, "(not reported)")
+			continue
+		}
+		out = append(out, attrs.SentModel)
+	}
+	return out
+}
+
+func TestForward_LowestLatencyAttemptsReportTheModelTheySent(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	only := backendFor(gatewayID, "openai")
+	rc := withoutExploration(lowestLatencyConsumer(gatewayID, only))
+	rc.Consumer.ModelPolicies[only.ID] = domainconsumer.ModelPolicy{Default: latencyModel, Allowed: []string{latencyModel, "gpt-4o-mini"}}
+
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, _ *registrydomain.Registry, req *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+			model, err := adapter.ExtractModel(req.Body)
+			require.NoError(t, err)
+			return &appproxy.ProviderResponse{StatusCode: 200, Body: []byte("{}"), SentModel: model}, nil
+		}).Times(2)
+
+	var got []string
+	for _, model := range []string{"@openai/" + latencyModel, "@openai/gpt-4o-mini"} {
+		rt := trace.New("trace-sent-"+model, trace.Metadata{GatewayID: gatewayID.String()})
+		_, err := setup.forwarder(invoker).Forward(trace.NewContext(context.Background(), rt), appproxy.ForwardInput{
+			GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{Body: []byte(`{"model":"` + model + `"}`)},
+		})
+		require.NoError(t, err)
+		got = append(got, sentModels(t, rt)...)
+	}
+	assert.Equal(t, []string{latencyModel, "gpt-4o-mini"}, got, "two pinned models on one registry are told apart by what they sent")
+}
+
+func TestForward_FailoverAttemptsEachReportTheirOwnModel(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	fast, slow := backendFor(gatewayID, "openai"), backendFor(gatewayID, "openai")
+	setup.seed(fast, latencyModel, 100)
+	setup.seed(slow, latencyModel, 400)
+	rc := withoutExploration(lowestLatencyConsumer(gatewayID, fast, slow))
+	rc.Consumer.Fallback = enabledFallback()
+
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, reg *registrydomain.Registry, _ *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+			if reg.ID == fast.ID {
+				return &appproxy.ProviderResponse{StatusCode: 503, Body: []byte("down"), SentModel: "fast-model"}, nil
+			}
+			return &appproxy.ProviderResponse{StatusCode: 200, Body: []byte("{}"), SentModel: "slow-model"}, nil
+		}).Twice()
+
+	rt := trace.New("trace-sent-failover", trace.Metadata{GatewayID: gatewayID.String()})
+	_, err := setup.forwarder(invoker).Forward(trace.NewContext(context.Background(), rt), appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"fast-model", "slow-model"}, sentModels(t, rt))
+}
+
+func TestForward_OtherAlgorithmsDoNotReportTheModelTheySent(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	rc := routableConsumerWith(gatewayID, backendFor(gatewayID, "openai"))
+	rc.Consumer.LBConfig.Enabled = true
+
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).
+		Return(&appproxy.ProviderResponse{StatusCode: 200, Body: []byte("{}"), SentModel: "gpt-4o"}, nil).Once()
+
+	rt := trace.New("trace-sent-rr", trace.Metadata{GatewayID: gatewayID.String()})
+	_, err := setup.forwarder(invoker).Forward(trace.NewContext(context.Background(), rt), appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"(not reported)"}, sentModels(t, rt))
 }
