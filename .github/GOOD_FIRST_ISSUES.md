@@ -14,12 +14,12 @@ If you'd like to work on one, open a GitHub issue referencing this task so other
 
 ### Description
 
-Create a comprehensive policy configuration reference documenting all available settings for each built-in policy.
+Document the settings of the built-in policies that [`docs/policies.json`](../docs/policies.json) does not describe yet.
 
 ### Acceptance Criteria
 
 - [ ] Create a `docs/policies/` directory
-- [ ] Add individual docs for: `ratelimit`, `tokenratelimit`, `requestsize`, `semanticcache`, `modelallowlist`
+- [ ] Add individual docs for: `model_allowlist`, `tool_allowlist`, `per_tool_rate_limiter`, `prompt_template`, `prompt_compression`
 - [ ] Document all configuration fields with types and defaults
 - [ ] Include example JSON snippets for each policy
 - [ ] Link from the Policies section of `docs/reference.md`
@@ -39,11 +39,11 @@ Create a comprehensive policy configuration reference documenting all available 
 
 ### Description
 
-Audit Admin API endpoints and improve error messages to be more actionable. Each error should explain what went wrong and how to fix it.
+Find the remaining Admin API errors that return a bare code without a hint, and add an actionable message to each. Each error should explain what went wrong and how to fix it.
 
 ### Acceptance Criteria
 
-- [ ] Identify 5+ endpoints with unclear error responses
+- [ ] Identify 5+ endpoints whose errors lack an actionable hint
 - [ ] Update error messages to include:
   - What failed
   - Why it failed (validation, not found, auth)
@@ -54,7 +54,7 @@ Audit Admin API endpoints and improve error messages to be more actionable. Each
 ### References
 
 - [API handlers](../pkg/api/handler/http/)
-- [Domain errors](../pkg/domain/)
+- [Error mapping](../pkg/api/handler/http/httpio/errors.go)
 
 ---
 
