@@ -268,4 +268,3 @@ proxies. The `proxy` and `run` planes run both the intake and a worker.
 
 - Per gateway: `traffic_labeling.enabled = false`, or clear it.
 - Per consumer: `PUT .../label-sets` with `{"label_sets": []}`.
-- Globally: revert the deploy.

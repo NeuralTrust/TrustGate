@@ -102,11 +102,6 @@ Which guardrail findings map to which code:
 | `trustgate_managed_limit` | 402 | The organization reached its monthly limit for NeuralTrust-provided models. |
 | `trustgate_plan_limit_reached` | 402 | The organization's free plan reached its monthly limit. |
 | `trustgate_insufficient_funds` | 402 | The organization's prepaid balance is exhausted. |
-
-The three 402 codes come from the tenant's plan usage. They are returned only
-when usage enforcement is on (`USAGE_SYSTEM_ENABLED`, off by default), which
-needs NeuralTrust's usage service; a gateway without it does not return them.
-
 | `trustgate_not_found` | 404 | No route, resource or model matched the request. |
 | `trustgate_model_not_supported` | 404 | No registry serves the requested model. |
 | `trustgate_method_not_allowed` | 405 | The route does not accept this HTTP method. |
@@ -123,6 +118,10 @@ needs NeuralTrust's usage service; a gateway without it does not return them.
 | `trustgate_unsupported_content_encoding` | 415 | The request body uses a Content-Encoding the gateway does not decode. |
 | `trustgate_wrong_data_plane` | 421 | The gateway is served by its own data plane; send the request to that data plane's proxy. |
 | `trustgate_request_headers_too_large` | 431 | The request headers exceed the gateway's limit. |
+
+The three 402 codes come from the tenant's plan usage. They are returned only
+when usage enforcement is on (`USAGE_SYSTEM_ENABLED`, off by default), which
+needs NeuralTrust's usage service; a gateway without it does not return them.
 
 ### Gateway and upstream failures (5xx)
 

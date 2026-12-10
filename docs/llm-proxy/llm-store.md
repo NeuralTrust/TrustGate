@@ -282,18 +282,14 @@ the OpenAI catalog, so `/store/v1/models` gains it.
 The same key opens its owner's MCP Store, `https://<gateway>.<MCP_BASE_DOMAIN>/store/mcp`,
 sent in any of the key headers above. It is the Store a signed-in session gets:
 what the owner installed, narrowed by the Store grants and access policies that
-name them or one of their groups, with the `trustgate_store_*` and
-`trustgate_list_tools` tools, and every call made with the owner's own
-upstream accounts. `trustgate_list_agents` and `trustgate_call_agent` reach the
-A2A agents published to the owner (see "Agents in the Employee portal" in
-`docs/a2a.md`).
+name them or one of their groups, with the consolidated `trustgate_search`,
+`trustgate_call` and `trustgate_access` tools (see
+[gateway tools](../mcp/gateway-tools.md)), and every call made with the owner's
+own upstream accounts. The A2A agents published to the owner are found with
+`trustgate_search` and called with `trustgate_call` (see "Agents in the
+Employee portal" in `docs/a2a.md`).
 
-`store` is a reserved consumer slug, not a dedicated route: `/store/v1/*` is
-served by the proxy plane's catch-all handler (`app.All("/*")` in
-`pkg/server/router/proxy_router.go`, which picks the personal consumer in
-`pkg/api/handler/http/proxy`), and `/store/mcp` by the MCP plane's wildcard
-routes (`pkg/server/router/mcp_router.go`), where the path resolver answers the
-slug with the synthetic Store consumer (`pkg/app/consumer/path_resolver.go`).
+`store` is a reserved consumer slug, not a dedicated route: the proxy plane serves `/store/v1/*` and the MCP plane serves `/store/mcp`, each answering with the Store's personal consumer.
 
 - The principal is the key's owner (`subject` = `owner_id`), method
   `personal_key`, with the groups recorded by `PUT …/auths/{auth_id}/groups` as
@@ -542,7 +538,7 @@ unavailable the request is allowed through with decision `failed_open` and
 
 The cap counts only requests served by gateways that know `max_parallel`: while
 a rolling update replaces older pods, their requests take no slot and the cap
-admits more than it should until the rollout ends.
+admits more than it should until every pod runs the new version.
 
 ## Group budgets
 

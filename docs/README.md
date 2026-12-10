@@ -35,8 +35,8 @@ specifications. Back to the [project README](../README.md).
 | [llm-proxy/smart-routing.md](llm-proxy/smart-routing.md) | Smart routing: how a conversation stays on one model and when a harder turn is upgraded. |
 | [llm-proxy/pricing.md](llm-proxy/pricing.md) | How model prices in a registry are configured and how per-request cost estimates are computed. |
 | [error-codes.md](error-codes.md) | The stable error codes on gateway error responses. |
-| [llm-proxy/traffic-labels.md](llm-proxy/traffic-labels.md) |
-| [llm-proxy/llm-store.md](llm-proxy/llm-store.md) | The LLM Store: personal and group keys, budgets, `limit_per`, `max_parallel` and the MCP Store's key page. | Labelling chat requests with a consumer's label sets. |
+| [llm-proxy/traffic-labels.md](llm-proxy/traffic-labels.md) | Labelling chat requests with a consumer's label sets. |
+| [llm-proxy/llm-store.md](llm-proxy/llm-store.md) | The LLM Store: personal and group keys, budgets, `limit_per`, `max_parallel` and the MCP Store's key page. |
 
 ## MCP and agents
 
