@@ -59,6 +59,7 @@ flowchart LR
     ADMIN -. config .-> AGENT
     ADMIN --- PG
     PROXY --- RD
+    MCP --- RD
     AGENT --- RD
 ```
 

@@ -24,8 +24,9 @@ and one telemetry pipeline.
 - **Any client dialect, any provider.** OpenAI Chat Completions and Responses,
   Anthropic Messages, Gemini and Vertex AI, and Cohere Chat are translated to
   whichever provider serves the request, streaming included; native Bedrock
-  Runtime calls are relayed unchanged to AWS Bedrock. Claude Code, Codex, the Gemini CLI and stock SDKs work
-  by changing the base URL.
+  Runtime calls are forwarded to AWS Bedrock without translation (policies can
+  still mask text in them). Claude Code, Codex, the Gemini CLI and stock SDKs
+  work by changing the base URL.
 - **Routing that survives outages.** Single-model routing, fallback chains with
   triggers and an attempt budget, smart routing across two or three ordered
   models that keeps a conversation on one and upgrades the harder turns, and
