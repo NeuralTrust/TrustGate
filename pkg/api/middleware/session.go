@@ -83,7 +83,7 @@ var (
 )
 
 // SessionMiddleware resolves the conversation id of every proxied request.
-// See docs/sessions.md for the resolution order.
+// See docs/llm-proxy/sessions.md for the resolution order.
 type SessionMiddleware struct {
 	logger   *slog.Logger
 	finder   appgateway.Finder
