@@ -706,7 +706,7 @@ FROM lvl GROUP BY 1,2,3,4 HAVING count(*) > 1;
 > guardrail at all**, not with one of the two, and the only trace is a warning
 > in the load log.
 
-### MCP-wide placement (RUN-1746)
+### MCP-wide placement
 
 The `policies.mcp_wide` column is additive, exclusive with `global` through a
 CHECK, and rides in the snapshot's policy JSON, so the proto does not change.

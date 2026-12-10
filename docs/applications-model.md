@@ -148,14 +148,14 @@ differs per plane and what people copy:
 ```
 Routing
 
-  Tools                          gw-….mcp.dev.neuraltrust.ai/1AxuXSNi/mcp   ⧉
+  Tools                          gw-….mcp.example.com/1AxuXSNi/mcp   ⧉
   ┌──────────────────────────────────────────────────────────────────┐
   │ ⬤ Notion      Connected    45 tools                         ⋯    │
   │ ⬤ Linear      Connected    80 tools                         ⋯    │
   └──────────────────────────────────────────────────────────────────┘
   + Add server
 
-  Models                         gw-….llm.dev.neuraltrust.ai/sdk-llm/v1     ⧉
+  Models                         gw-….llm.example.com/sdk-llm/v1     ⧉
   ┌──────────────────────────────────────────────────────────────────┐
   │ ⬤ OpenAI      Healthy      gpt-5.2, gpt-5-mini              ⋯    │
   │ ⬤ Anthropic   Healthy      claude-opus-5                    ⋯    │
