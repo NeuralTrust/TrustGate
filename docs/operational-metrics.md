@@ -17,7 +17,7 @@ Planes are `admin`, `proxy`, and `mcp`. Routes are `health`, `version`,
 `denied_auth`, `denied_forbidden`, `denied_throttled`, `denied_policy`,
 `client_error`, `server_error`, and `probe`.
 
-Traffic labeling (see [traffic labels](traffic-labels.md)) adds its own
+Traffic labeling (see [traffic labels](llm-proxy/traffic-labels.md)) adds its own
 instruments. `outcome` is their only label, so they stay bounded whatever the
 number of gateways, consumers or label sets; per-request detail lives in the
 `traffic_labels` events.

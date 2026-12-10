@@ -119,4 +119,4 @@ so the counterfactual total is `cost.total_usd + cost.savings_usd`. It is a
 modelled figure, not a measurement, and it will not reconcile against a
 provider invoice. When the field is absent rather than zero, how the baseline
 is priced and its known biases are described in
-[the OTLP metadata contract](./telemetry/otlp-metadata-contract.md#savings-semantics).
+[the OTLP metadata contract](../telemetry/otlp-metadata-contract.md#savings-semantics).

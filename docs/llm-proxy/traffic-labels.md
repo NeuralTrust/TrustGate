@@ -243,7 +243,7 @@ It never goes through the consumer or plugin pipeline.
 - **To the OTel collector**: one result per evaluated label set (set id and
   name, and the label or `""`), the trace and consumer ids, the registry and
   model and the call's usage, never the prompt. See the
-  [event contract](telemetry/otlp-metadata-contract.md#traffic-labels-event).
+  [event contract](../telemetry/otlp-metadata-contract.md#traffic-labels-event).
 
 ## Masking and PII plugins
 

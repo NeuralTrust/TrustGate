@@ -82,4 +82,4 @@ Per-Tool Rate Limiter and Tool Injection only enforce, and Rate Limiter can also
 throttle. Reference: [Policies](https://docs.neuraltrust.ai/trustgate/policies/overview).
 
 Traffic labels, which classify requests without blocking them, are a gateway
-feature rather than a policy: see [traffic-labels.md](traffic-labels.md).
+feature rather than a policy: see [traffic-labels.md](llm-proxy/traffic-labels.md).
