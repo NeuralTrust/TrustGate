@@ -1,0 +1,226 @@
+// Copyright 2026 NeuralTrust
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package proxy
+
+import (
+	"bytes"
+	"context"
+	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
+	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
+	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/algorithm"
+	cachemocks "github.com/NeuralTrust/TrustGate/pkg/infra/cache/mocks"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer/latency"
+)
+
+func newBreakerTestPool(t *testing.T) (*loadbalancer.LoadBalancer, routingdomain.Route) {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cacheClient := cachemocks.NewClient(t)
+	cacheClient.EXPECT().RedisClient().Return(nil).Maybe()
+	reg, err := registrydomain.NewLLMRegistry(ids.New[ids.GatewayKind](), "pool-member", "",
+		&registrydomain.LLMTarget{Provider: "openai", Auth: registrydomain.NewAPIKeyAuth("sk-1")})
+	require.NoError(t, err)
+	route := routingdomain.RouteForRegistry(reg)
+	route.Default = "gpt-4o"
+	lb, err := loadbalancer.NewLoadBalancer(
+		loadbalancer.NewBaseFactory(nil, nil, nil, nil, logger),
+		loadbalancer.Pool{ID: "pool", Routes: []routingdomain.Route{route}, Algorithm: algorithm.LowestLatency},
+		logger, cacheClient,
+	)
+	require.NoError(t, err)
+	t.Cleanup(lb.Close)
+	return lb, route
+}
+
+func TestReportResult_SkipsFallbackCalls(t *testing.T) {
+	lb, route := newBreakerTestPool(t)
+	failed := &ProviderResponse{StatusCode: 500}
+
+	for range latency.FailureThreshold {
+		reportResult(lb, route, true, true, failed, nil, nil, 0, new(bool))
+	}
+	assert.False(t, routeEjected(lb, route, false), "a consumer fallback call never feeds the pool's breaker")
+
+	for range latency.FailureThreshold {
+		reportResult(lb, route, false, true, failed, nil, nil, 0, new(bool))
+	}
+	assert.True(t, routeEjected(lb, route, false))
+	assert.False(t, routeEjected(lb, route, true), "a fallback route is never treated as ejected")
+	assert.False(t, routeEjected(nil, route, false))
+	reportResult(nil, route, false, true, failed, nil, nil, 0, new(bool))
+}
+
+func TestAdmitCall_RefusesAnEjectedRouteUnlessLastResort(t *testing.T) {
+	lb, route := newBreakerTestPool(t)
+	_, ok := admitCall(lb, route, false, false)
+	require.True(t, ok, "a closed route takes every call")
+	for range latency.FailureThreshold {
+		reportResult(lb, route, false, true, &ProviderResponse{StatusCode: 500}, nil, nil, 0, new(bool))
+	}
+
+	_, ok = admitCall(lb, route, false, false)
+	assert.False(t, ok, "a route chosen before it was ejected is not called after")
+	_, ok = admitCall(lb, route, true, false)
+	assert.True(t, ok, "a consumer fallback call is not the breaker's to refuse")
+	_, ok = admitCall(nil, route, false, false)
+	assert.True(t, ok)
+
+	probe, ok := admitCall(lb, route, false, true)
+	require.True(t, ok, "a last resort goes out although the route is ejected")
+	require.NotZero(t, probe, "and it is the route's probe")
+	reportResult(lb, route, false, true, &ProviderResponse{StatusCode: 200}, nil, nil, probe, new(bool))
+	assert.False(t, routeEjected(lb, route, false), "the last resort's success readmits the route")
+}
+
+type testClock struct{ now time.Time }
+
+func (c *testClock) Now() time.Time { return c.now }
+
+// newClockedPool builds a lowest-latency pool of the named members whose
+// breaker runs on clock, and returns where its logger writes.
+func newClockedPool(t *testing.T, clock *testClock, names ...string) (*loadbalancer.LoadBalancer, map[string]routingdomain.Route, *bytes.Buffer) {
+	t.Helper()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	cacheClient := cachemocks.NewClient(t)
+	cacheClient.EXPECT().RedisClient().Return(nil).Maybe()
+	gatewayID := ids.New[ids.GatewayKind]()
+	routes := make(map[string]routingdomain.Route, len(names))
+	pool := make([]routingdomain.Route, 0, len(names))
+	for _, name := range names {
+		reg, err := registrydomain.NewLLMRegistry(gatewayID, name, "",
+			&registrydomain.LLMTarget{Provider: "openai", Auth: registrydomain.NewAPIKeyAuth("sk-1")})
+		require.NoError(t, err)
+		route := routingdomain.RouteForRegistry(reg)
+		route.Default = "gpt-4o"
+		routes[name] = route
+		pool = append(pool, route)
+	}
+	breaker := latency.NewBreaker(latency.WithBreakerClock(clock.Now))
+	lb, err := loadbalancer.NewLoadBalancer(
+		loadbalancer.NewBaseFactory(nil, nil, nil, nil, logger, loadbalancer.WithRouteBreaker(breaker)),
+		loadbalancer.Pool{ID: "pool", Routes: pool, Algorithm: algorithm.LowestLatency},
+		logger, cacheClient,
+	)
+	require.NoError(t, err)
+	t.Cleanup(lb.Close)
+	return lb, routes, &logs
+}
+
+func TestPreferServing_FailoverSkipsTheRouteToProbe(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	lb, routes, _ := newClockedPool(t, clock, "failed", "healthy", "recovering")
+	recovering := routes["recovering"]
+	for range latency.FailureThreshold {
+		lb.ReportResult(recovering, routingdomain.CallResult{Kind: routingdomain.CallFailure})
+	}
+	clock.now = clock.now.Add(latency.Cooldown)
+	ctx := context.Background()
+	req := &infracontext.RequestContext{}
+
+	excluded := map[routingdomain.RouteKey]struct{}{routes["failed"].Key(): {}}
+	got := preferServing(ctx, lb, req, excluded, &recovering)
+	assert.Equal(t, "healthy", got.Registry.Name, "a failover attempt goes to a serving route before the one to probe")
+	assert.Len(t, excluded, 1, "the caller's exclusions are left as they were")
+
+	excluded[routes["healthy"].Key()] = struct{}{}
+	got = preferServing(ctx, lb, req, excluded, &recovering)
+	assert.Equal(t, "recovering", got.Registry.Name, "with no serving route left, the failover probes")
+
+	healthy := routes["healthy"]
+	assert.Same(t, &healthy, preferServing(ctx, lb, req, nil, &healthy), "a serving pick is kept")
+}
+
+func TestPreferServing_KeepsThePickWhenOnlyProbesAreLeft(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	lb, routes, _ := newClockedPool(t, clock, "failed", "first", "second")
+	for _, name := range []string{"first", "second"} {
+		for range latency.FailureThreshold {
+			lb.ReportResult(routes[name], routingdomain.CallResult{Kind: routingdomain.CallFailure})
+		}
+	}
+	clock.now = clock.now.Add(latency.Cooldown)
+	first := routes["first"]
+	excluded := map[routingdomain.RouteKey]struct{}{routes["failed"].Key(): {}}
+
+	assert.Same(t, &first, preferServing(context.Background(), lb, &infracontext.RequestContext{}, excluded, &first),
+		"another route waiting for its probe is no better than the one picked")
+}
+
+func TestLoadBalancer_LogsEjectionAndReadmission(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	lb, routes, logs := newClockedPool(t, clock, "member")
+	member := routes["member"]
+
+	for range latency.FailureThreshold {
+		lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure})
+	}
+	assert.Equal(t, 1, strings.Count(logs.String(), "circuit breaker ejected a route"), logs.String())
+	assert.Contains(t, logs.String(), "registry_id="+member.RegistryID().String())
+
+	assert.Contains(t, logs.String(), "model=gpt-4o", "a route keyed by its default model logs that model")
+	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure})
+	assert.Equal(t, 1, strings.Count(logs.String(), "circuit breaker ejected a route"), "a failure while out changes nothing")
+
+	clock.now = clock.now.Add(latency.Cooldown)
+	probe, ok := lb.AdmitCall(member, false)
+	require.True(t, ok)
+	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallNeutral, Probe: probe})
+	assert.Equal(t, 1, strings.Count(logs.String(), "circuit breaker ejected a route"), "a neutral probe changes nothing")
+
+	probe, ok = lb.AdmitCall(member, false)
+	require.True(t, ok)
+	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure, Probe: probe})
+	assert.Equal(t, 2, strings.Count(logs.String(), "circuit breaker ejected a route"), "a failed probe takes the route out again")
+	assert.Contains(t, logs.String(), "probe=true")
+
+	clock.now = clock.now.Add(latency.Cooldown)
+	stale := probe
+	probe, ok = lb.AdmitCall(member, false)
+	require.True(t, ok)
+	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure, Probe: stale})
+	assert.Equal(t, 2, strings.Count(logs.String(), "circuit breaker ejected a route"), "a stale probe's failure is not an ejection")
+
+	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallSuccess, Probe: probe})
+	assert.Equal(t, 1, strings.Count(logs.String(), "circuit breaker readmitted a route"))
+}
+
+func TestPreferServing_SkipsEveryRouteWaitingForItsProbe(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	lb, routes, _ := newClockedPool(t, clock, "failed", "healthy", "first", "second")
+	for _, name := range []string{"first", "second"} {
+		for range latency.FailureThreshold {
+			lb.ReportResult(routes[name], routingdomain.CallResult{Kind: routingdomain.CallFailure})
+		}
+	}
+	clock.now = clock.now.Add(latency.Cooldown)
+	first := routes["first"]
+	excluded := map[routingdomain.RouteKey]struct{}{routes["failed"].Key(): {}}
+
+	got := preferServing(context.Background(), lb, &infracontext.RequestContext{}, excluded, &first)
+	assert.Equal(t, "healthy", got.Registry.Name, "with two routes waiting for a probe, the failover still goes to the serving one")
+}

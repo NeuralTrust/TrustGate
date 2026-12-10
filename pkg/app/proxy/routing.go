@@ -54,6 +54,9 @@ type routedBackend struct {
 	// The load balancer never picks them, but they do not count as tried for
 	// the consumer's fallback chain.
 	outsideGroup map[routingdomain.RouteKey]struct{}
+	// lastResort marks a route taken although every pool route was out, so
+	// the call goes out even when the route's circuit breaker is open.
+	lastResort bool
 }
 
 // CandidateFilter keeps the routing candidates a store link may use.
@@ -484,7 +487,7 @@ func (f *forwarder) routeBackend(
 			}, nil
 		}
 		if last := lb.LastResort(ctx, excluded); last != nil {
-			return routedBackend{lb: lb, route: *last, excluded: excluded, baseline: baseline}, nil
+			return routedBackend{lb: lb, route: *last, excluded: excluded, baseline: baseline, lastResort: true}, nil
 		}
 		return routedBackend{}, fmt.Errorf("%w: %s", ErrNoBackendAvailable, err.Error())
 	}

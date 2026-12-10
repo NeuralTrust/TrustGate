@@ -17,15 +17,23 @@ package adapter
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 )
 
 // UpstreamStreamError is the error object an upstream sent as a stream
 // payload, as OpenAI-wire providers do when they fail after the response has
 // started. A decoder reports it on CanonicalStreamChunk.UpstreamError.
+//
+// Cause is what the upstream's own error said about itself in structured
+// fields, its type, code and status joined, and empty when it named itself
+// only in prose. It is kept apart from the fields a decoder fills with its own
+// wording, so a reader can tell an overloaded upstream from a rejected request
+// whatever the client is told.
 type UpstreamStreamError struct {
 	Type           string
 	Code           string
 	Message        string
+	Cause          string `json:"-"`
 	decoderFailure bool
 }
 
@@ -54,6 +62,7 @@ func (c *CanonicalStreamChunk) UpstreamErrorOnly() bool {
 type streamErrorBody struct {
 	Type    string          `json:"type"`
 	Code    json.RawMessage `json:"code"`
+	Status  string          `json:"status"`
 	Message string          `json:"message"`
 }
 
@@ -78,15 +87,68 @@ func decodeStreamError(raw json.RawMessage) *UpstreamStreamError {
 	if json.Unmarshal(raw, &body) != nil {
 		return &UpstreamStreamError{Message: string(raw)}
 	}
-	code := string(bytes.Trim(body.Code, `"`))
-	switch code {
-	case "null", "0", "false":
-		code = ""
-	}
+	code := errorCode(body.Code)
 	if body.Message == "" && code == "" {
 		return nil
 	}
-	return &UpstreamStreamError{Type: body.Type, Code: code, Message: body.Message}
+	return &UpstreamStreamError{
+		Type:    body.Type,
+		Code:    code,
+		Message: body.Message,
+		Cause:   errorCause(body.Type, code, body.Status),
+	}
+}
+
+// errorCode returns an error's code as text, whether the upstream sent it as
+// a string or a number, and empty for null, 0 or false.
+func errorCode(raw json.RawMessage) string {
+	code := string(bytes.Trim(bytes.TrimSpace(raw), `"`))
+	switch code {
+	case "null", "0", "false":
+		return ""
+	}
+	return code
+}
+
+// errorCause is the cause of an upstream error: the structured fields that
+// name it, such as its type, code and status, joined. It never falls back to
+// the error's message, whose text may quote the caller's own input, so an
+// error that names itself only in prose has no cause.
+func errorCause(fields ...string) string {
+	var parts []string
+	for _, f := range fields {
+		if f != "" {
+			parts = append(parts, f)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// ErrorBodyCause returns the cause of the error under the top-level "error"
+// key of a provider's JSON body, read the way the stream decoders read an
+// in-band error, so a buffered answer and a stream that carry the same error
+// get the same cause. ok is false when body carries no such error.
+func ErrorBodyCause(body []byte) (cause string, ok bool) {
+	var envelope struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(body, &envelope) != nil {
+		return "", false
+	}
+	e := decodeStreamError(envelope.Error)
+	if e == nil {
+		return "", false
+	}
+	return e.Cause, true
+}
+
+// streamErrorCause returns the cause of the error object under raw's "error"
+// key, empty when there is none.
+func streamErrorCause(raw json.RawMessage) string {
+	if e := decodeStreamError(raw); e != nil {
+		return e.Cause
+	}
+	return ""
 }
 
 // HasStreamError reports whether a chunk's top-level "error" value carries an

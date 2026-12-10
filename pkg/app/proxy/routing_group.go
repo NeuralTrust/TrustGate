@@ -114,6 +114,7 @@ func (f *forwarder) routeGroup(
 	}
 	if last := pool.lb.LastResort(ctx, poolExcluded); last != nil {
 		routed.route = *last
+		routed.lastResort = true
 		return routed, true
 	}
 	return routedBackend{}, false

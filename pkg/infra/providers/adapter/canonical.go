@@ -390,6 +390,10 @@ type CanonicalStreamChunk struct {
 	// UpstreamError is the error object the upstream sent in this chunk's
 	// payload, if any.
 	UpstreamError *UpstreamStreamError `json:"-"`
+	// PromptBlocked is why the upstream refused the prompt itself and answered
+	// nothing, such as Gemini's promptFeedback blockReason. Encoders do not
+	// read it: it tells the gateway the upstream ended its answer on purpose.
+	PromptBlocked string `json:"-"`
 	// ContentBlockIndex is the index of the content block this chunk belongs
 	// to, for the dialects that number blocks on the wire. Only Anthropic does;
 	// every other encoder ignores it. The zero value is the first block, so a

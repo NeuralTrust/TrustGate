@@ -28,7 +28,10 @@ import (
 // left out, so a slow client does not make the provider look slow. It wraps the
 // provider stream itself, so a stream drained after a plugin stopped the
 // response is still measured, while a stream the client abandoned or that
-// failed yields no measurement.
+// failed yields no measurement. ending, when the stream passed through
+// adaptStream, reports one that ended on an in-band upstream error or before
+// its terminal event although its sequence ended cleanly; it yields no
+// measurement either.
 //
 // A stream that times out midway calls timedOut once, unless most of its time
 // went downstream: the stream deadline counts the client's time too. A native
@@ -38,6 +41,7 @@ func measureStream(
 	stream iter.Seq2[[]byte, error],
 	rawFrames bool,
 	startedAt time.Time,
+	ending *streamEnding,
 	done func(total time.Duration),
 	timedOut func(),
 ) iter.Seq2[[]byte, error] {
@@ -62,7 +66,7 @@ func measureStream(
 			}
 			downstream += time.Since(handedAt)
 		}
-		if failed || (rawFrames && adapter.IsBedrockExceptionFrame(last)) {
+		if failed || ending.failed() || (rawFrames && adapter.IsBedrockExceptionFrame(last)) {
 			return
 		}
 		done(time.Since(startedAt) - downstream)
