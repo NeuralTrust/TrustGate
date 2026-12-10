@@ -46,7 +46,10 @@ specifications. Back to the [project README](../README.md).
 | [mcp/code-mode.md](mcp/code-mode.md) | Code Mode and the `trustgate_execute` tool. |
 | [mcp/api-key-auth-and-external-credentials.md](mcp/api-key-auth-and-external-credentials.md) | Inbound API-key auth versus the credentials used against external MCP servers. |
 | [mcp/testing-guide.md](mcp/testing-guide.md) | Exercising the MCP plane locally. |
-| [mcp-policy-scope.md](mcp-policy-scope.md) | `mcp_scope`: narrowing a policy to a registry, a tool or a group. |
+| [mcp/openapi.md](mcp/openapi.md) | Exposing an OpenAPI service as MCP tools: versions, authentication, limits and how operations become tools. |
+| [mcp/google-workspace-oauth.md](mcp/google-workspace-oauth.md) | Connecting Gmail, Calendar and Drive through Google's MCP servers: OAuth clients, scopes and setup. |
+| [policies/mcp-scope.md](policies/mcp-scope.md) | `mcp_scope`: narrowing a policy to a registry, a tool or a group. |
+| [policies/execution-order.md](policies/execution-order.md) | In which order plugins run in a policy chain, how rewrites are handed on and how streamed responses are windowed. |
 | [a2a.md](a2a.md) | The A2A agent plane. |
 
 ## Telemetry and operations
