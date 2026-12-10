@@ -71,7 +71,7 @@ make install-pre-commit
 
 Commit subjects follow Conventional Commits and branches are named `<type>/<slug>`, for example `feat/add-routing-rule`. Never commit or push with `--no-verify`: when a hook fails, fix the cause.
 
-AI coding agents and new contributors should read [`.agents/AGENTS.md`](.agents/AGENTS.md) first: it describes the layout, the architecture rules and the git workflow.
+Read [`.agents/AGENTS.md`](.agents/AGENTS.md) for the code layout, the architecture rules and the git workflow.
 
 ## Project Architecture
 
@@ -96,9 +96,9 @@ Key principles:
 ## Adding Examples
 
 We especially welcome new examples! Good candidates:
-- Language SDKs (TypeScript, Go, Java, Ruby)
+- Language SDKs (Java, Ruby, .NET)
 - Framework integrations (LangChain, LlamaIndex, CrewAI)
-- Specific provider setups (Anthropic, Bedrock, Azure)
+- Specific provider setups (Bedrock, Azure OpenAI, Vertex AI)
 
 See [`examples/README.md`](examples/README.md) for the existing structure.
 
@@ -110,11 +110,11 @@ If you change an interface that has a mock:
 make gen-mocks
 ```
 
-## Releases and versioning
+## Releases and Versioning
 
-Releases follow [semantic versioning](https://semver.org/) and are tagged `vMAJOR.MINOR.PATCH`. Contributors do not tag releases:
+Releases follow [Semantic Versioning](https://semver.org/) and are tagged `vMAJOR.MINOR.PATCH`. Contributors do not tag releases:
 
-- A push to `main` runs the [Auto Release](.github/workflows/auto-release.yml) workflow, which picks the next version from the commits since the last release, then creates the tag and the GitHub release.
+- A push to `main` that changes the product (anything outside `k8s/` and `.github/`) runs the [Auto Release](.github/workflows/auto-release.yml) workflow, which picks the next version from the commits since the last release, then creates the tag and the GitHub release.
 - Publishing a release runs the [Release](.github/workflows/release.yml) workflow.
 
 Changes are listed in [CHANGELOG.md](CHANGELOG.md); the [releases page](https://github.com/NeuralTrust/TrustGate/releases) has the published releases.

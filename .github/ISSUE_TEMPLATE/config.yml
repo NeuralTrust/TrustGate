@@ -1,6 +1,6 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Report a security vulnerability
+  - name: Report a Security Vulnerability
     url: https://support.neuraltrust.ai
     about: Email support@neuraltrust.ai or open a Support Portal request with a subject like "Security vulnerability in TrustGate". Do not open a public issue.
   - name: Documentation

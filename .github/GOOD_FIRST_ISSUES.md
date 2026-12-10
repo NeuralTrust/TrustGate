@@ -6,59 +6,7 @@ If you'd like to work on one, open a GitHub issue referencing this task so other
 
 ---
 
-## 1. Add TypeScript/Node.js SDK Example
-
-**Area:** Examples  
-**Difficulty:** Easy  
-**Skills:** TypeScript, Node.js
-
-### Description
-
-Add a TypeScript example showing how to use the OpenAI Node.js SDK through TrustGate, similar to the existing Python example.
-
-### Acceptance Criteria
-
-- [ ] Create `examples/openai-sdk-typescript/` directory
-- [ ] Add `README.md` with setup and usage instructions
-- [ ] Add `chat.ts` that mirrors the Python `chat.py` functionality
-- [ ] Add `package.json` with `openai` dependency
-- [ ] Add `tsconfig.json` for TypeScript compilation
-- [ ] Test that it works against a running TrustGate instance
-
-### References
-
-- [Existing Python example](../examples/openai-sdk/)
-- [OpenAI Node.js SDK](https://github.com/openai/openai-node)
-
----
-
-## 2. Add Anthropic SDK Example
-
-**Area:** Examples  
-**Difficulty:** Easy  
-**Skills:** Python
-
-### Description
-
-Add a Python example showing how to use the Anthropic SDK through TrustGate's `/v1/messages` endpoint.
-
-### Acceptance Criteria
-
-- [ ] Create `examples/anthropic-sdk/` directory
-- [ ] Add `README.md` explaining Anthropic routing through TrustGate
-- [ ] Add `chat.py` using the Anthropic Python SDK
-- [ ] Add `requirements.txt` with `anthropic` dependency
-- [ ] Document registry setup for Anthropic provider
-- [ ] Test against a running TrustGate with Anthropic registry
-
-### References
-
-- [Providers table in docs/reference.md](../docs/reference.md#providers)
-- [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python)
-
----
-
-## 3. Document All Plugin Configuration Options
+## 1. Document All Policy Configuration Options
 
 **Area:** Documentation  
 **Difficulty:** Easy-Medium  
@@ -66,49 +14,24 @@ Add a Python example showing how to use the Anthropic SDK through TrustGate's `/
 
 ### Description
 
-Create a comprehensive plugin configuration reference documenting all available settings for each built-in plugin.
+Create a comprehensive policy configuration reference documenting all available settings for each built-in policy.
 
 ### Acceptance Criteria
 
-- [ ] Create `docs/plugins/` directory
-- [ ] Add individual docs for: `ratelimit`, `tokenratelimit`, `requestsize`, `semanticcache`, `cors`
+- [ ] Create a `docs/policies/` directory
+- [ ] Add individual docs for: `ratelimit`, `tokenratelimit`, `requestsize`, `semanticcache`, `modelallowlist`
 - [ ] Document all configuration fields with types and defaults
-- [ ] Include example JSON snippets for each plugin
-- [ ] Link from main README's Plugins section
+- [ ] Include example JSON snippets for each policy
+- [ ] Link from the Policies section of `docs/reference.md`
 
 ### References
 
-- [Plugin source](../pkg/infra/plugins/)
+- [Policy source](../pkg/infra/plugins/)
 - [Policies table in docs/reference.md](../docs/reference.md#policies)
 
 ---
 
-## 4. Add Go Client Example
-
-**Area:** Examples  
-**Difficulty:** Medium  
-**Skills:** Go
-
-### Description
-
-Add a Go example showing how to call TrustGate's proxy using the `sashabaranov/go-openai` library or standard `net/http`.
-
-### Acceptance Criteria
-
-- [ ] Create `examples/go-client/` directory
-- [ ] Add `README.md` with setup instructions
-- [ ] Add `main.go` demonstrating a chat completion
-- [ ] Add `go.mod` with dependencies
-- [ ] Show how to set custom headers (`X-AG-Gateway-Slug`, `X-AG-API-Key`)
-- [ ] Test against a running TrustGate
-
-### References
-
-- [go-openai library](https://github.com/sashabaranov/go-openai)
-
----
-
-## 5. Improve Error Messages in Admin API
+## 2. Improve Error Messages in Admin API
 
 **Area:** Core / Admin API  
 **Difficulty:** Medium  
@@ -116,7 +39,7 @@ Add a Go example showing how to call TrustGate's proxy using the `sashabaranov/g
 
 ### Description
 
-Audit Admin API endpoints and improve error messages to be more actionable. Many current errors are generic; they should explain what went wrong and how to fix it.
+Audit Admin API endpoints and improve error messages to be more actionable. Each error should explain what went wrong and how to fix it.
 
 ### Acceptance Criteria
 
@@ -138,7 +61,7 @@ Audit Admin API endpoints and improve error messages to be more actionable. Many
 ## How to Contribute
 
 1. **Comment on or open an issue** indicating you want to work on a task
-2. **Fork the repository** and create a branch
+2. **Fork the repository** and create a branch from `develop`
 3. **Follow the development setup** in [CONTRIBUTING.md](../CONTRIBUTING.md)
 4. **Open a PR** referencing the issue
 

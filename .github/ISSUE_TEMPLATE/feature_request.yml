@@ -14,9 +14,9 @@ body:
       label: Problem or Use Case
       description: What problem does this feature solve? Describe the use case.
       placeholder: |
-        I'm trying to [do something] but currently TrustGate [limitation].
-        
-        Example: I want to route requests to different providers based on model name, but currently I have to create separate consumers.
+        I'm trying to [do something] and would like TrustGate to [capability].
+
+        Example: I want a per-application budget alert before the LLM Budget limit is reached.
     validations:
       required: true
 

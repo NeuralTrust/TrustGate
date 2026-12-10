@@ -20,7 +20,7 @@
 - [ ] My branch is created from `develop` and named `<type>/<slug>`
 - [ ] Commit subjects follow Conventional Commits
 - [ ] Tests added or updated for the change
-- [ ] `make fmt` passes
+- [ ] `make fmt` run and the result committed
 - [ ] `make lint` passes
 - [ ] `make test` passes
 - [ ] API docs regenerated with `make docs` (if handlers or annotations changed)

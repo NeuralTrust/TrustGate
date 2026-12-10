@@ -12,7 +12,7 @@ before 1.3.0 are not listed here; see the releases page.
 
 ### Added
 
-- `SECURITY.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `SUPPORT.md`, `CHANGELOG.md`, `.editorconfig` and a pull request template.
+- `SECURITY.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `SUPPORT.md`, `CHANGELOG.md` and a pull request template.
 - `docs/README.md`, an index of the documentation folder, and `docs/architecture.md`, which holds the architecture material that used to be in the README.
 
 ### Changed
