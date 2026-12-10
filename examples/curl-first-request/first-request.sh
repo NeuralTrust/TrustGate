@@ -43,15 +43,15 @@ if [[ -z "${ADMIN_TOKEN:-}" ]]; then
     elif [[ -f ".env" ]]; then
         export SERVER_SECRET_KEY="$(grep ^SERVER_SECRET_KEY .env | cut -d= -f2-)"
     fi
-    
+
     if [[ -z "${SERVER_SECRET_KEY:-}" ]]; then
         error "SERVER_SECRET_KEY not found. Set ADMIN_TOKEN or ensure .env exists."
     fi
-    
+
     ADMIN_TOKEN=$(python3 - <<'PY'
 import jwt, os, time
 secret = os.environ["SERVER_SECRET_KEY"]
-print(jwt.encode({"sub": "admin", "iat": int(time.time()), "exp": int(time.time()) + 3600}, secret, algorithm="HS256"))
+print(jwt.encode({"sub": "admin", "tenant_id": "demo-tenant", "iat": int(time.time()), "exp": int(time.time()) + 3600}, secret, algorithm="HS256"))
 PY
 )
 fi
@@ -62,7 +62,7 @@ info "Creating gateway 'demo'..."
 GW=$(curl -sf -X POST "$ADMIN/v1/gateways" \
     -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H "Content-Type: application/json" \
-    -d '{"name":"Demo Gateway","slug":"demo"}') || error "Failed to create gateway"
+    -d '{"slug":"demo"}') || error "Failed to create gateway"
 GW_ID=$(echo "$GW" | jq -r .id)
 GW_SLUG=$(echo "$GW" | jq -r .slug)
 ok "Gateway created: $GW_SLUG (ID: $GW_ID)"
