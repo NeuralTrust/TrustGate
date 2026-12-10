@@ -40,12 +40,8 @@ type LatencyStore interface {
 }
 
 // Selection is a route with the reason it was chosen and the latency estimate
-// it was chosen on, in the metric's units (zero when the route had no data).
-type Selection struct {
-	Route    *routingdomain.Route
-	Reason   routingdomain.SelectionReason
-	Estimate float64
-}
+// it was chosen on.
+type Selection = routingdomain.Selection
 
 // LowestLatency sends each request to a route the provider is serving fastest.
 // Routes within TolerancePct of the fastest share the traffic in proportion to
@@ -238,11 +234,11 @@ func (s *LowestLatency) index(n int) int {
 }
 
 func (s *LowestLatency) selection(sr scoredRoute, reason routingdomain.SelectionReason) Selection {
-	estimate := 0.0
+	sel := Selection{Route: pick(sr.route), Reason: reason}
 	if sr.known {
-		estimate = sr.value
+		sel.Estimate, sel.Metric = sr.value, s.cfg.Metric
 	}
-	return Selection{Route: pick(sr.route), Reason: reason, Estimate: estimate}
+	return sel
 }
 
 func (s *LowestLatency) key(route routingdomain.Route) latency.Key {

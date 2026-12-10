@@ -102,9 +102,10 @@ func (f *forwarder) routeGroup(
 		outsideGroup: pool.outside,
 	}
 	poolExcluded := withOutsideGroup(excluded, pool.outside)
-	route, err := timedNextRoute(ctx, pool.lb, req, poolExcluded)
+	sel, err := timedNextRoute(ctx, pool.lb, req, poolExcluded)
 	if err == nil {
-		routed.route = *route
+		routed.route = *sel.Route
+		routed.selection = sel
 		return routed, true
 	}
 	if fallback := firstAvailableFallback(rc, excluded); fallback != nil {
@@ -114,6 +115,7 @@ func (f *forwarder) routeGroup(
 	}
 	if last := pool.lb.LastResort(ctx, poolExcluded); last != nil {
 		routed.route = *last
+		routed.lastResort = true
 		return routed, true
 	}
 	return routedBackend{}, false

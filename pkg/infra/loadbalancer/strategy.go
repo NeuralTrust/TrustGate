@@ -59,6 +59,12 @@ type LatencyObserver interface {
 	Observe(route routingdomain.Route, obs latency.Observation)
 }
 
+// Explainer strategies report why they picked a route and the latency
+// estimate they picked it on.
+type Explainer interface {
+	Select(exclude map[routingdomain.RouteKey]struct{}) routingdomain.Selection
+}
+
 type StrategyInput struct {
 	Algorithm          string
 	Routes             []routingdomain.Route

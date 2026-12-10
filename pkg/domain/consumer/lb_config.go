@@ -63,6 +63,13 @@ func (l *LBConfig) UsesLowestLatency() bool {
 	return l != nil && l.Enabled && l.Algorithm == algorithm.LowestLatency
 }
 
+// ExposesRoute reports whether a lowest-latency pool returns, in the response
+// headers, the route that served a request and why. A pool with no latency
+// settings runs the defaults, which expose it.
+func (l *LBConfig) ExposesRoute() bool {
+	return l.UsesLowestLatency() && (l.Latency == nil || l.Latency.ExposeRouteHeader)
+}
+
 // Normalize stores the default latency settings on a lowest-latency pool that
 // has none, so the API and the config snapshot show what the strategy runs.
 func (l *LBConfig) Normalize() {

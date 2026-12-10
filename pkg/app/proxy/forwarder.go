@@ -22,7 +22,10 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
@@ -108,6 +111,16 @@ type ForwardResult struct {
 	// the body and the errcode.Header header. It is empty on everything the
 	// provider answered, so a relayed provider error never carries a code.
 	ErrorCode errcode.Code
+	// headBlocked marks a stream a block verdict cut at its head: the client
+	// gets the block, none of the upstream's text.
+	headBlocked bool
+}
+
+// gatewayAnswered reports an answer the gateway made itself instead of
+// relaying the upstream's: an error it raised, or a stream it blocked before
+// any of the upstream's text went out.
+func (r *ForwardResult) gatewayAnswered() bool {
+	return r.ErrorCode != "" || r.headBlocked
 }
 
 type forwardRequestDTO struct {
@@ -123,6 +136,8 @@ type forwardRequestDTO struct {
 	baseline    *trace.RouteBaseline
 	tierRouted  bool
 	routeSlug   string
+	selection   routingdomain.Selection
+	span        *trace.Span
 }
 
 //go:generate mockery --name=Forwarder --dir=. --output=./mocks --filename=forwarder_mock.go --case=underscore --with-expecter
@@ -354,7 +369,73 @@ func (f *forwarder) Forward(ctx context.Context, in ForwardInput) (*ForwardResul
 	}
 	stream := DetectStream(dto.request)
 
-	return f.invokeWithFailover(ctx, in.Consumer, dto, stream, route)
+	result, err := f.invokeWithFailover(ctx, in.Consumer, dto, stream, route)
+	stampRouteHeaders(result, in.Consumer.Consumer.LBConfig, dto)
+	markServed(result, in.Consumer.Consumer.LBConfig, dto)
+	return result, err
+}
+
+// markServed flags, on a lowest-latency pool, the attempt whose upstream answer
+// the client got, by the same rule as the route header: an answer the gateway
+// made itself has none.
+func markServed(result *ForwardResult, lbCfg *consumerdomain.LBConfig, dto *forwardRequestDTO) {
+	if result == nil || result.gatewayAnswered() || !lbCfg.UsesLowestLatency() {
+		return
+	}
+	dto.span.MarkServed()
+}
+
+// fallbackRouteReason is the route header's reason for an answer from the
+// consumer's fallback chain, which the load balancer did not choose.
+const fallbackRouteReason = "fallback"
+
+// stampRouteHeaders sets, on the answer of a lowest-latency pool, why the
+// route that sent it was chosen, next to the provider and model headers. A
+// pool that does not expose its routes gets none of the three. An answer the
+// gateway made itself (an error, or a stream blocked at its head), or one from
+// a route with no reason (a pinned or chained registry), gets no reason.
+func stampRouteHeaders(result *ForwardResult, lbCfg *consumerdomain.LBConfig, dto *forwardRequestDTO) {
+	if result == nil || !lbCfg.UsesLowestLatency() {
+		return
+	}
+	if !lbCfg.ExposesRoute() {
+		result.Headers = withoutHeaders(result.Headers, headerSelectedProvider, headerSelectedModel, headerSelectedReason)
+		return
+	}
+	reason := string(dto.selection.Reason)
+	if dto.request.FallbackLeg {
+		reason = fallbackRouteReason
+	}
+	if reason == "" || result.gatewayAnswered() {
+		return
+	}
+	headers := maps.Clone(result.Headers)
+	if headers == nil {
+		headers = make(map[string][]string)
+	}
+	setResponseHeader(headers, headerSelectedReason, reason)
+	result.Headers = headers
+}
+
+// withoutHeaders returns headers without names, whatever case either is
+// spelled in. The answer's map is copied, never
+// edited, and only when it holds one of them; the value slices are shared,
+// since nothing writes to them.
+func withoutHeaders(headers map[string][]string, names ...string) map[string][]string {
+	var out map[string][]string
+	for key := range headers {
+		if !slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, key) }) {
+			continue
+		}
+		if out == nil {
+			out = maps.Clone(headers)
+		}
+		delete(out, key)
+	}
+	if out == nil {
+		return headers
+	}
+	return out
 }
 
 // ambiguousChatBody reports a chat request whose body the decoder may read
@@ -437,6 +518,8 @@ func (f *forwarder) invokeWithFailover(
 	var misses []modelMiss
 	current := route.route
 	fromFallback := route.fromFallback
+	lastResort, picked := route.lastResort, route.selection
+	explains := lb != nil && lb.Explains()
 	sequential := len(route.chain) > 0
 	modelMissOnly := sequential
 	managedSkipped := false
@@ -448,11 +531,11 @@ func (f *forwarder) invokeWithFailover(
 			if route.pinned {
 				break
 			}
-			next, viaFallback := f.nextCandidate(ctx, rc, dto.request, route, excluded, true)
-			if next == nil {
+			next, ok := f.nextCandidate(ctx, rc, dto.request, route, excluded, true)
+			if !ok {
 				break
 			}
-			current, fromFallback = *next, viaFallback
+			current, fromFallback, lastResort, picked = next.route, next.fromFallback, next.lastResort, next.selection
 			continue
 		}
 		for r := 0; r < attemptsPerBackend; r++ {
@@ -477,6 +560,7 @@ func (f *forwarder) invokeWithFailover(
 			dto.request.NativeMask.Reset(policydomain.StagePreResponse)
 			dto.request.FallbackLeg = fromFallback
 			dto.request.SentModel = ""
+			dto.selection = attemptSelection(explains, picked, fromFallback, lastResort, r)
 			startedAt := time.Now()
 			resp, err := f.invokeOnce(ctx, bk, dto.request, stream)
 			refreshed := false
@@ -491,6 +575,7 @@ func (f *forwarder) invokeWithFailover(
 			elapsed := time.Since(startedAt)
 			outcome := classifyOutcome(resp, err, triggers)
 			span := f.recordSpan(ctx, dto, current, fromFallback, budget.attempts, outcome, resp, elapsed)
+			dto.span = span
 			measured := lb != nil && lb.ObservesLatency() && !refreshed
 			if measured && err != nil && isTimeoutError(err) {
 				lb.ReportLatency(current, latency.Observation{TimedOut: true})
@@ -582,11 +667,11 @@ func (f *forwarder) invokeWithFailover(
 		if route.pinned {
 			break
 		}
-		next, viaFallback := f.nextCandidate(ctx, rc, dto.request, route, excluded, triggers.allowsFallback(lastKind))
-		if next == nil {
+		next, ok := f.nextCandidate(ctx, rc, dto.request, route, excluded, triggers.allowsFallback(lastKind))
+		if !ok {
 			break
 		}
-		current, fromFallback = *next, viaFallback
+		current, fromFallback, lastResort, picked = next.route, next.fromFallback, next.lastResort, next.selection
 	}
 
 	if managedSkipped && budget.attempts == 0 {
@@ -699,6 +784,7 @@ func keptRejection(dto *forwardRequestDTO, span *trace.Span, result *ForwardResu
 func (s failoverState) settle(dto *forwardRequestDTO) {
 	s.attempt.restore(dto)
 	s.span.MarkRelayed()
+	dto.span = s.span
 }
 
 // attemptStamp holds the per-attempt routing fields the failover loop sets on
@@ -717,6 +803,7 @@ type attemptStamp struct {
 	resolvedModel string
 	sentModel     string
 	fallbackLeg   bool
+	selection     routingdomain.Selection
 }
 
 func stampOf(dto *forwardRequestDTO) attemptStamp {
@@ -735,6 +822,7 @@ func stampOf(dto *forwardRequestDTO) attemptStamp {
 		resolvedModel: req.ResolvedModel,
 		sentModel:     req.SentModel,
 		fallbackLeg:   req.FallbackLeg,
+		selection:     dto.selection,
 	}
 }
 
@@ -756,6 +844,7 @@ func (s attemptStamp) restore(dto *forwardRequestDTO) {
 	req.ResolvedModel = s.resolvedModel
 	req.SentModel = s.sentModel
 	req.FallbackLeg = s.fallbackLeg
+	dto.selection = s.selection
 	if dto.response != nil {
 		dto.response.RegistryID = s.registryID
 	}
@@ -796,6 +885,16 @@ func (f *forwarder) attemptsPerBackend() int {
 	return f.maxRetries + 1
 }
 
+// candidate is the route the failover loop moves on to and how it was
+// reached: the load balancer's pick and why, the consumer's fallback chain, or
+// the last resort.
+type candidate struct {
+	route        routingdomain.Route
+	fromFallback bool
+	lastResort   bool
+	selection    routingdomain.Selection
+}
+
 func (f *forwarder) nextCandidate(
 	ctx context.Context,
 	rc *appconsumer.RoutableConsumer,
@@ -803,34 +902,59 @@ func (f *forwarder) nextCandidate(
 	route routedBackend,
 	excluded map[routingdomain.RouteKey]struct{},
 	allowChain bool,
-) (*routingdomain.Route, bool) {
+) (candidate, bool) {
 	if len(route.chain) > 0 {
-		return nextChainRoute(route.chain, excluded), false
+		if next := nextChainRoute(route.chain, excluded); next != nil {
+			return candidate{route: *next}, true
+		}
+		return candidate{}, false
 	}
 	lb := route.lb
 	poolExcluded := withOutsideGroup(excluded, route.outsideGroup)
 	if lb != nil {
-		if next, err := timedNextRoute(ctx, lb, req, poolExcluded); err == nil && next != nil {
-			if _, seen := poolExcluded[next.Key()]; !seen {
-				return next, false
+		if sel, err := timedNextRoute(ctx, lb, req, poolExcluded); err == nil && sel.Route != nil {
+			if _, seen := poolExcluded[sel.Route.Key()]; !seen {
+				return candidate{route: *sel.Route, selection: sel}, true
 			}
 		}
 		if lb.Algorithm() == algorithm.SmartRouting {
-			return nil, false
+			return candidate{}, false
 		}
 	}
 	if allowChain {
 		if bk := firstAvailableFallback(rc, excluded); bk != nil {
-			fallback := routingdomain.RouteForRegistry(bk)
-			return &fallback, true
+			return candidate{route: routingdomain.RouteForRegistry(bk), fromFallback: true}, true
 		}
 	}
 	if lb != nil {
 		if last := lb.LastResort(ctx, poolExcluded); last != nil {
-			return last, false
+			return candidate{route: *last, lastResort: true}, true
 		}
 	}
-	return nil, false
+	return candidate{}, false
+}
+
+// attemptSelection is why an attempt went to its route, for a load balancer
+// that explains its choices: a further call to the same route is a retry, the
+// route taken when every pool route was out is the last resort, and any other
+// pool route keeps the reason the balancer picked it for. An attempt on the
+// consumer's fallback chain, or behind a balancer that does not explain its
+// choices, has none.
+func attemptSelection(
+	explains bool,
+	picked routingdomain.Selection,
+	fromFallback, lastResort bool,
+	retry int,
+) routingdomain.Selection {
+	switch {
+	case !explains || fromFallback:
+		return routingdomain.Selection{}
+	case retry > 0:
+		return routingdomain.Selection{Reason: routingdomain.SelectionRetry}
+	case lastResort:
+		return routingdomain.Selection{Reason: routingdomain.SelectionLastResort}
+	}
+	return routingdomain.Selection{Reason: picked.Reason, Estimate: picked.Estimate, Metric: picked.Metric}
 }
 
 func reportSuccess(lb *loadbalancer.LoadBalancer, bk *domain.Registry) {
@@ -879,6 +1003,9 @@ func (f *forwarder) recordSpan(
 			ServedPricing:     bk.Pricing(),
 			ServedModelLabels: bk.ModelLabels(),
 			TierApplied:       dto.tierRouted,
+			Selection:         string(dto.selection.Reason),
+			Estimate:          dto.selection.Estimate,
+			EstimateMetric:    string(dto.selection.Metric),
 		},
 	}
 	if resp != nil {
@@ -1048,6 +1175,7 @@ func (f *forwarder) finalizeStream(
 	var cutBarrier func() <-chan struct{}
 	var wasCut func() bool
 	var finalInspected func() bool
+	headBlocked := false
 	if guard := f.newStreamGuard(dto, pluginResp); guard != nil {
 		remaining, pe := guard.Run(ctx, stream)
 		if pe != nil {
@@ -1060,6 +1188,7 @@ func (f *forwarder) finalizeStream(
 		wasCut = guard.wasCut
 		finalInspected = guard.wasFinalInspected
 		if guard.cutAtHead() {
+			headBlocked = true
 			// The block replaced a 403 that carried the direction header,
 			// and the status has not gone out yet, so the header still can.
 			// It is spelled as WithBlockDirection spells it on the 403.
@@ -1082,6 +1211,7 @@ func (f *forwarder) finalizeStream(
 		Upstream:      native,
 		RawFrames:     providerResp.RawFrames,
 		StreamView:    providerResp.StreamView,
+		headBlocked:   headBlocked,
 	}
 }
 
