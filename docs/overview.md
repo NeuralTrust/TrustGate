@@ -41,8 +41,8 @@ and one telemetry pipeline.
   (TrustGuard, OpenAI Moderation, Azure Content Safety, AWS Bedrock Guardrail,
   Google Model Armor, Alinia, regex), prompt templates and compression, semantic cache.
 - **Observability you can act on.** Per-gateway OTLP export, request traces with
-  cost per call, an access log that names the authenticated caller, and records
-  that join the client's own W3C trace.
+  cost per call, an access log that identifies the authenticated caller, and, for raw-class
+  exporters, records that join the client's own W3C trace.
 - **Runs where your data must live.** One binary that runs each plane as its
   own process, with Postgres and Redis. Data planes can run without a database,
   fed by the control plane over Config Sync.

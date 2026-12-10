@@ -80,9 +80,12 @@ The admin plane serves Config Sync on a private port (`:8083`,
 `CONFIG_SYNC_GRPC_LISTEN_ADDR`), which data planes in the same network use for
 the full sync on first boot and on reconnect. Setting
 `CONFIG_SYNC_GRPC_PUBLIC_LISTEN_ADDR` enables a second, TLS-only listener for
-data planes outside that network. On the public listener (in the default `enforce` mode) every RPC requires a
-verified instance token whose `product` claim is `trustgate` and whose
-`instance_id` names one gateway. This covers snapshots, fragments, MCP Store
+data planes outside that network. The public listener needs
+`CONFIG_SYNC_GRPC_TLS_CERT` and `CONFIG_SYNC_GRPC_TLS_KEY`. In the default
+`CONFIG_SYNC_GRPC_PUBLIC_MODE=enforce` (the other value is `observe`), it also
+needs `CONFIG_SYNC_AUTH_MODE` set to `signed` or `composite`, and every RPC
+requires a verified instance token whose `product` claim is `trustgate` and
+whose `instance_id` names one gateway. This covers snapshots, fragments, MCP Store
 installations and personal keys. The private listener also accepts the shared
 Config Sync token and tenant-scoped tokens.
 
@@ -93,11 +96,11 @@ cmd/trustgate/        single binary: proxy | admin | mcp | agent | worker | run
 pkg/api/              HTTP handlers, middleware, request resolution
 pkg/app/              application services: proxy, routing, plugins, MCP, A2A, auth
 pkg/domain/           entities and ports
-pkg/infra/            providers, plugins, persistence, telemetry, Config Sync
+pkg/infra/            providers, plugins, repositories, database, telemetry, Config Sync
 pkg/server/           servers and routers per plane
 tests/functional/     end-to-end tests against the real binary
 frontend/             a standalone admin dashboard
 examples/             runnable client examples
-docs/                 API specs and design notes (see docs/README.md)
+docs/                 guides and API specs (see docs/README.md)
 k8s/                  Kubernetes manifests
 ```

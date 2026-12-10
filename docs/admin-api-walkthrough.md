@@ -6,7 +6,7 @@ Back to the [README](../README.md).
 
 These are the steps that [`first-request.sh`](../examples/curl-first-request/first-request.sh)
 automates, run one at a time. They need `curl`, `jq` and Python with PyJWT
-(`pip install pyjwt`).
+(`pip install pyjwt`), and `OPENAI_API_KEY` exported in your shell.
 
 ```bash
 make up

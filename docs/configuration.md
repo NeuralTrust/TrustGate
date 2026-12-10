@@ -14,10 +14,10 @@ documents most of them. The ones you are most likely to set:
 | `SERVER_ADMIN_HOST` | every interface | Bind the admin API to one address, such as `127.0.0.1`. |
 | `SERVER_ADMIN_TLS_CERT_FILE`, `SERVER_ADMIN_TLS_KEY_FILE` | unset | Serve the admin API over HTTPS. |
 | `DB_*`, `REDIS_*` | localhost | Postgres and Redis. |
-| `PROVIDER_REQUEST_TIMEOUT` | `60s` | Upper bound on a provider call. |
+| `PROVIDER_REQUEST_TIMEOUT` | `60s` (`.env.example` sets `300s`) | Upper bound on a provider call. |
 | `PROVIDER_MAX_RETRIES` | `0` | Extra attempts on the same backend after a transport error, 5xx, 429 or 408. Timeouts are never retried. |
 | `OUTBOUND_ALLOW_PRIVATE_NETWORKS` | `true` | Set to `false` on multi-tenant deployments so that gateway configuration cannot target private or internal network addresses. |
-| `LOG_LEVEL`, `LOG_FORMAT` | `INFO`, `json` | At `INFO`, one `http access` line per request names the caller, TrustGate's `trace_id` and the client's `client_trace_id`. |
+| `LOG_LEVEL`, `LOG_FORMAT` | `INFO`, `json` | At `INFO`, one `http access` line per request identifies the caller, TrustGate's `trace_id` and the client's `client_trace_id`. |
 
 ## Observability
 

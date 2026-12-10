@@ -5,7 +5,7 @@ TrustGate has its own section, the [TrustGate overview](https://docs.neuraltrust
 with the guides and the API reference.
 
 The files in this folder are the engineering documentation maintained with the
-code: the architecture, guides for individual features and the generated API
+code: the architecture, guides for individual features and the API
 specifications. Back to the [project README](../README.md).
 
 ## Guides
@@ -55,7 +55,7 @@ specifications. Back to the [project README](../README.md).
 
 ## API specifications
 
-`make docs` regenerates `swagger.json`, `swagger.yaml`, `docs.go` and `openapi.json` from the API annotations in the code; edit the annotations, not these files.
+`make docs` regenerates `swagger.json`, `swagger.yaml`, `docs.go` and `openapi.json` from the API annotations in the code; edit the annotations, not those files. `policies.json` is maintained by hand.
 
 | File | What it is |
 |---|---|
