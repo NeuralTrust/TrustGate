@@ -120,7 +120,8 @@ Which guardrail findings map to which code:
 | `trustgate_request_headers_too_large` | 431 | The request headers exceed the gateway's limit. |
 
 The three 402 codes come from the tenant's plan usage. They are returned only
-when usage enforcement is on (`USAGE_SYSTEM_ENABLED`, off by default), which
+when usage enforcement is on (`USAGE_SYSTEM_ENABLED`, off by default; on data
+planes without a database, the snapshot's `usage_enforcement` flag), which
 needs NeuralTrust's usage service; a gateway without it does not return them.
 
 ### Gateway and upstream failures (5xx)

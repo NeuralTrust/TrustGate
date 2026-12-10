@@ -18,7 +18,8 @@ documents most of them. The ones you are most likely to set:
 | `PROVIDER_MAX_RETRIES` | `0` | Extra attempts on the same backend after a transport error, 5xx, 429 or 408. Timeouts are never retried. |
 | `OUTBOUND_ALLOW_PRIVATE_NETWORKS` | `true` | Set to `false` on multi-tenant deployments so that gateway configuration cannot target private or internal network addresses. |
 | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_SYNC_INTERVAL`, `RATE_LIMIT_SYNC_TIMEOUT`, `RATE_LIMIT_COLD_READ_TIMEOUT`, `RATE_LIMIT_FAILED_RETENTION` | `true`, `1s`, `200ms`, `1s`, `30s` | The per-tenant plan limiter and its background sync to Redis. See [plan rate limiting](architecture/plan-rate-limiting.md). |
-| `CONSOLE_EVENTS_URL`, `CONSOLE_MODEL_REQUESTS_URL` | unset | Where the gateway posts signed events about personal keys and model-access requests of the MCP Store. Empty: it posts nothing. See [LLM Store](llm-proxy/llm-store.md). |
+| `CONSOLE_EVENTS_URL` | unset | Where the gateway posts signed events: personal keys created, rotated or revoked on the MCP Store, and the first time a group budget's monthly limit is reached. Empty: it posts nothing. See [LLM Store](llm-proxy/llm-store.md). |
+| `CONSOLE_MODEL_REQUESTS_URL` | unset | Where the Store's model-request tool asks about a request for a provider's models and files it, signed like the events. Empty: the Store offers no request tool. See [LLM Store](llm-proxy/llm-store.md). |
 | `LOG_LEVEL`, `LOG_FORMAT` | `INFO`, `json` | At `INFO`, one `http access` line per request identifies the caller, TrustGate's `trace_id` and the client's `client_trace_id`. |
 
 ## Client IP resolution
