@@ -25,7 +25,7 @@
 ---
 
 <p align="center">
-  <img alt="TrustGate architecture: apps and agents (homegrown agents, developer IDEs, third-party agents, shadow agents) call the TrustGate agent gateway, which has Admin, AI, MCP and A2A planes, and reaches models (GPT, Claude, router, hosted), tools and MCP servers (data, docs, chat, code) and other agents (Vertex AI, Foundry, custom)." src="assets/trustgate-architecture-dark.svg" width="800">
+  <img alt="TrustGate architecture: apps and agents (homegrown agents, developer IDEs, third-party agents, shadow agents) call the TrustGate agent gateway, which has Admin, LLM proxy, MCP and A2A agent planes, and reaches models (GPT, Claude, router, hosted), tools and MCP servers (data, docs, chat, code) and other agents (Vertex AI, Foundry, custom)." src="assets/trustgate-architecture-dark.svg" width="800">
 </p>
 
 <br>
@@ -82,7 +82,7 @@ touch, secure and govern the traffic, then run it in production.
 - **Reliable under failure.** Fallback chains, smart routing across models and
   load balancing; unhealthy providers are taken out of rotation.
 - **Observable.** Per-gateway OTLP export, request traces with cost per call,
-  and an access log that names the authenticated caller.
+  and an access log that identifies the authenticated caller.
 - **Yours to run.** Self-hosted and open source: one binary that runs each plane as
   its own process, backed by Postgres and Redis.
 
@@ -98,7 +98,7 @@ curl -fsSL https://raw.githubusercontent.com/NeuralTrust/TrustGate/main/scripts/
 ```
 
 The script clones the repository, seeds `.env` (including `SERVER_SECRET_KEY`),
-starts Postgres, Redis and every plane with Docker Compose, and installs the
+starts Postgres, Redis and the admin, proxy, MCP and agent planes with Docker Compose, and installs the
 `trustgate` CLI when Go is available. From an existing clone, `make up` starts
 the same stack.
 
@@ -111,7 +111,7 @@ curl localhost:8084/healthz   # agent (A2A)
 
 ### 2. Your first request
 
-The script needs `curl`, `jq` and Python 3 with PyJWT (`pip install pyjwt`).
+`first-request.sh` needs `curl`, `jq` and Python 3 with PyJWT (`pip install pyjwt`).
 
 ```bash
 cd TrustGate   # the repository root (the installer clones into ./TrustGate)
@@ -171,7 +171,7 @@ and the full list is in the [provider reference](docs/reference.md#providers).
 | [FAQ](docs/faq.md) | Common questions. |
 | [Examples](examples/) | Runnable clients. |
 
-The [documentation index](docs/README.md) lists the main guides and design documents in `docs/`.
+The [documentation index](docs/README.md) lists the main guides in `docs/`.
 
 ## Contributing
 
