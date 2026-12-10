@@ -66,12 +66,12 @@ What each one needs is in [Model providers](https://docs.neuraltrust.ai/trustgat
 ## Policies
 
 A policy is attached to applications, or to all traffic, and runs in ordered
-stages before the request, before the response, and on the stream.
+stages before and after the request and the response, including on each streamed chunk.
 
 | Group | Policies |
 |---|---|
 | Traffic control | Rate Limiter, Request Size Limiter, Per-Tool Rate Limiter |
-| Quota | LLM Budget (tokens or dollars, shared or per application, group, model or API key) |
+| Quota | LLM Budget (tokens or dollars, shared or per application, model or API key) |
 | Routing | Model Allowlist, Tool Allowlist, Semantic Cache |
 | Prompt management | Prompt Template, Prompt Compression |
 | Tool governance | Tool Injection |

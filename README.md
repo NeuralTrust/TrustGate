@@ -121,7 +121,8 @@ export OPENAI_API_KEY="sk-..."
 
 It creates a gateway, registers OpenAI as a provider, creates an application
 (a consumer in the Admin API) with an API key, and sends a chat completion
-through the proxy. The same steps by hand are in the
+through the proxy, and prints the application slug and API key to use below.
+The same steps by hand are in the
 [Admin API walkthrough](docs/admin-api-walkthrough.md).
 
 ### 3. Point your client at it
@@ -130,7 +131,7 @@ through the proxy. The same steps by hand are in the
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="http://localhost:8081/my-app/v1",
+    base_url="http://localhost:8081/<application slug>/v1",  # printed by first-request.sh
     api_key="<application API key>",
     default_headers={"X-AG-Gateway-Slug": "demo"},
 )
@@ -170,7 +171,7 @@ and the full list is in the [provider reference](docs/reference.md#providers).
 | [FAQ](docs/faq.md) | Common questions. |
 | [Examples](examples/) | Runnable clients. |
 
-The [documentation index](docs/README.md) lists the guides and design documents in `docs/`.
+The [documentation index](docs/README.md) lists the main guides and design documents in `docs/`.
 
 ## Contributing
 

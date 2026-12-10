@@ -5,7 +5,7 @@ Back to the [README](../README.md).
 ## Configuration
 
 Everything is configured through environment variables; [`.env.example`](../.env.example)
-documents them. The ones you are most likely to set:
+documents most of them. The ones you are most likely to set:
 
 | Variable | Default | Purpose |
 |---|---|---|

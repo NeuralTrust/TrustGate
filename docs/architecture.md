@@ -11,7 +11,7 @@ Each plane runs as its own process from the same binary, so each scales on its o
 
 ```bash
 ./trustgate              # LLM proxy (default)
-./trustgate admin        # admin API, migrations, Config Sync
+./trustgate admin        # admin API, Config Sync
 ./trustgate mcp          # MCP plane
 ./trustgate agent        # A2A agent plane
 ./trustgate worker       # traffic-label worker
@@ -62,7 +62,7 @@ flowchart LR
 
 | Plane | Port | Responsibilities |
 |---|---|---|
-| **Admin** | `8080` | Gateways, registries, applications, identity providers, policies, catalog. Database migrations. Config Sync to remote data planes. |
+| **Admin** | `8080` | Gateways, registries, applications, identity providers, policies, catalog. Config Sync to remote data planes. |
 | **Proxy** | `8081` | Authentication, routing, policy stages, dialect translation, provider calls, streaming. |
 | **MCP** | `8082` | MCP aggregation and the MCP Store, per-user upstream credentials and OAuth. See [mcp/](mcp/). |
 | **Agent** | `8084` | A2A agents behind the gateway (A2A 0.3 and 1.0), with pinned cards, task ownership and delegated identity. See [a2a.md](a2a.md). |
@@ -77,7 +77,7 @@ The admin plane serves Config Sync on a private port (`:8083`,
 `CONFIG_SYNC_GRPC_LISTEN_ADDR`), which data planes in the same network use for
 the full sync on first boot and on reconnect. Setting
 `CONFIG_SYNC_GRPC_PUBLIC_LISTEN_ADDR` enables a second, TLS-only listener for
-data planes outside that network. On the public listener every RPC requires a
+data planes outside that network. On the public listener (in the default `enforce` mode) every RPC requires a
 verified instance token whose `product` claim is `trustgate` and whose
 `instance_id` names one gateway. This covers snapshots, fragments, MCP Store
 installations and personal keys. The private listener also accepts the shared

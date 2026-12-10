@@ -53,5 +53,5 @@ and one telemetry pipeline.
 | Client headers reaching providers | Allow-list only. A registry lists the ones it forwards (`traceparent`, `tracestate`, …); credentials and gateway headers can never be listed. |
 | Provider retries | Off by default. Each retry is a billable call, and a timeout is never retried on the same backend. |
 | A provider that fails mid-stream | The client gets an error event in its own dialect, never a truncated answer that looks complete. |
-| Management API | Every call requires a signed admin token. Bind address and TLS are set with `SERVER_ADMIN_HOST` and `SERVER_ADMIN_TLS_CERT_FILE` / `SERVER_ADMIN_TLS_KEY_FILE`. |
-| Rate limits | Counted per application or per verified caller, never per a client-controlled header unless configured to. |
+| Management API | Every `/v1` management call requires a signed admin token; only health, version and API-docs routes are public. Bind address and TLS are set with `SERVER_ADMIN_HOST` and `SERVER_ADMIN_TLS_CERT_FILE` / `SERVER_ADMIN_TLS_KEY_FILE`. |
+| Rate limits | Counted per application by default (per gateway for a global policy), or per verified caller when configured; never per a client-controlled header unless configured to. |
