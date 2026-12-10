@@ -1,9 +1,9 @@
-# Frozen cold-point smart routing
+# Smart routing
 
 Smart routing has one policy. Its default keeps the conversation's committed
 model while warm (`K=0`). The optional escape hatch permits one one-rung upgrade
 on a harder distinct new user turn (`K=1`). Both settings use the same frozen
-scorer; new two/three-model ladders use fixed cuts. The internal `sr1` envelope remains for API
+scorer; new two/three-model ladders use fixed cuts. The `smart_routing.sr1` object remains for API
 compatibility:
 
 ```json
@@ -30,45 +30,36 @@ Each tier must match a member with the same registry and model. The Admin API
 response retains `smart_routing.sr1` with an explicit `escape_hatch_enabled`
 boolean. New API writes default an omitted flag to false; a null flag is invalid.
 
+
 For two models use cuts `0` and `0.45`. For three use `0`, `0.187` and `0.45`.
 Models must be concrete, with distinct registry/model pairs. The owner supplies
-increasing capability order. The four frozen difficulty bands (`0.187`,
-`0.3037`, `0.45`) map to rungs `[0,0,0,1]` or `[0,1,1,2]`. Cut equality enters
-the higher band.
+increasing capability order. A score selects the highest tier whose `min_score`
+it reaches; a score equal to a cut enters the higher tier.
 
-## Historical configurations
+## Upgrading from the earlier configuration
 
-The registered `20261007120000_canonicalize_smart_routing` database migration
-preflights every stored smart configuration, including disabled pools, inside a
-transaction. Supported historical two/three-model ladders without an `sr1`
-envelope receive fixed cuts by threshold rank; JSON array order, route targets
-and unrelated metadata are preserved. Their hatch defaults to false and their
-lifetime to 300 seconds. An existing explicit envelope with an omitted hatch
-flag retains its historical true setting only during this migration. Valid
-stored lifetimes remain unchanged. A single unambiguous historical tier becomes
-a one-member pinned fixed pool and no longer needs the scorer. Historical ladders
-with four or more tiers retain every original threshold, route and array position;
-the stored `legacy_thresholds` marker enables the same conversation policy on
-those retained cuts, including nonzero lowest cuts. The follow-up
-`20261008150000_preserve_legacy_smart_routing` applies this translation in databases
-that already ran the first migration.
+The `20261007120000_canonicalize_smart_routing` database migration rewrites
+stored smart configurations into the canonical form above, and
+`20261008150000_preserve_legacy_smart_routing` applies the same translation in
+databases that already ran the first one. Supported two/three-model ladders
+without an `sr1` object receive the fixed cuts by threshold rank, with a
+300-second lifetime and the escape hatch off. A single unambiguous tier becomes
+a one-member pinned fixed pool and no longer needs the scorer. Ladders with four
+or more tiers keep their original thresholds and routes, and the stored
+`legacy_thresholds` marker applies the same conversation policy to those cuts.
+The migration rejects empty ladders, ambiguous models, invalid explicit cuts and
+unresolved registry references before writing any consumer, and it backs up the
+original and canonical JSON. Reading, validating and serializing configurations
+never migrate them.
 
-A missing historical model pin resolves only from one unambiguous declared
-member, a compatible explicit consumer default, or a singleton concrete member
-model list. The migration rejects empty ladders, ambiguous models, invalid
-explicit cuts and unresolved registry references before writing any consumer.
-Owners must repair unresolved configurations before rollout. The migration backs up
-original and canonical JSON plus update timestamps. Its transactional rollback
-refuses to overwrite later edits or deletions.
-
-Reading, validating and serializing configurations never migrate them. Disabled
-stored pools permit unrelated consumer edits without rewriting routing. Explicit API routing edits must be canonical even when disabled, including
+Disabled stored pools permit unrelated consumer edits without rewriting routing.
+Explicit API routing edits must be canonical even when disabled, including
 changes to model policies, registry associations and fallback references. Clients
 cannot create a retained-threshold ladder or change its migrated cuts/routes under
-the compatibility marker. Unchanged updates inherit that internal marker from
-storage even if clients omit it. Removing a registry preserves all surviving
-retained cuts; a sole survivor becomes the pinned fixed route. The previous
-per-request smart router is no longer a serving option.
+the compatibility marker. Unchanged updates inherit that marker from storage even
+if clients omit it. Removing a registry preserves all surviving retained cuts; a
+sole survivor becomes the pinned fixed route. The previous per-request smart
+router is no longer a serving option.
 
 ## Conversation state
 
@@ -76,8 +67,7 @@ Configure session extraction and send a stable `X-Session-Id` for the whole
 conversation. Without a reusable session ID each request is a cold decision.
 Redis state is scoped by gateway, consumer, session and ladder configuration,
 including the hatch setting; no message text is stored. Changing the ladder or
-hatch starts a fresh lifetime. The console manages new lifetimes automatically;
-operators can retain a valid provider-specific lifetime of 1–86400 seconds.
+hatch starts a fresh lifetime. Operators can retain a valid provider-specific lifetime of 1–86400 seconds.
 Each distinct client-supplied session ID can create another Redis key. TTL bounds
 retention, not key creation rate or cardinality. Require authenticated consumers
 and configure the gateway's rate and plan limits; reuse IDs per conversation and
@@ -107,10 +97,14 @@ available rung for that request and creates no commitment.
 
 ## Failures and bounds
 
-Scoring requires raw scores matching `FIREWALL_COMPLEXITY_MODEL_REVISION`,
-which defaults to the frozen revision
-`9619f81d9db28141fc1cc0a3833c8446260ce603`. The routing client never sends a
-Firewall conversation ID or consumes a session-modulated score. Missing
+Routing scores a turn through an external complexity-scoring service (the
+Firewall Complexity API, configured with the `FIREWALL_*` settings), which rates
+how hard the latest user message is on a 0 to 1 scale. Scoring requires raw
+scores whose revision matches `FIREWALL_COMPLEXITY_MODEL_REVISION`. That setting
+pins the scorer model revision the gateway accepts; a response reporting any
+other revision is treated as a scorer failure. It defaults to the frozen
+revision `9619f81d9db28141fc1cc0a3833c8446260ce603`. The routing client never
+sends a conversation ID or consumes a session-modulated score. Missing
 provenance, invalid cold input, scorer failures and Redis failures use the
 strongest configured available rung. When state remains readable, failures
 respect its committed floor and cannot spend a quality escape. A failed cold
@@ -144,28 +138,15 @@ commitment has no eligible provider, return policy exhaustion rather than change
 its floor. Choose resilient providers within the declared ladder.
 
 This routes demand and does not verify answers or guarantee output quality.
-Deploy the compatible scorer first, then the gateway migration and runtime, then
-the console. Roll out the admin plane first and verify its compiled snapshots
-contain canonical configurations before new proxies accept traffic. Snapshot
-admission validates the canonical routing contract for live updates and restored
-snapshots, including explicit lifetime and escape settings; it never migrates
-historical data. Admission quarantines a consumer, never the snapshot: a consumer
-that fails it is published without its ladder, so its smart pool fails closed
-while every other consumer and tenant keeps receiving configuration. Each
+
+Snapshot admission validates the canonical routing contract for live updates and
+restored snapshots, including explicit lifetime and escape settings; it never
+migrates historical data. Admission quarantines a consumer, never the snapshot: a
+consumer that fails it is published without its ladder, so its smart pool fails
+closed while every other consumer and tenant keeps receiving configuration. Each
 quarantine logs the gateway and consumer and increments
 `trustgate.configsnapshot.routing.quarantined` (attribute `stage`: `encode` on
-the admin, `decode` on readers); alert on any increase and repair the consumer.
-Admins advertise readiness after a successful compilation following migration,
-or while serving a restored last-good snapshot because compiling fails.
-
-Roll back proxies no later than the admin. A previous admin publishes smart
-routing without `sr1`, which new proxies quarantine, and its edits rewrite
-`lb_config` without `sr1`. After an image-only rollback, run the migration's
-`Down` before the previous admin accepts writes, or repair the consumers it
-edited once the new admin reports their quarantine.
-
-Development Firewall already serves the frozen revision; no HF `production` ref
-change is needed for this development rollout. Production promotion remains
-separate. Preserve matching prior image digests and the migration backup for
-rollback. Removing `sr1` cannot restore the retired router;
-new API writes without a canonical session configuration are rejected.
+the admin, `decode` on readers). Admins advertise readiness after a successful
+compilation following migration, or while serving a restored last-good snapshot
+because compiling fails. New API writes without a canonical session configuration
+are rejected.
