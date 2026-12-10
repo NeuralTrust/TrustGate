@@ -93,11 +93,20 @@ Config Sync token and tenant-scoped tokens.
 
 ```text
 cmd/trustgate/        single binary: proxy | admin | mcp | agent | worker | run
+cmd/mcp-catalog-probe/  probes the catalog's MCP servers and checks their docs links and tool lists
 pkg/api/              HTTP handlers, middleware, request resolution
 pkg/app/              application services: proxy, routing, plugins, MCP, A2A, auth
 pkg/domain/           entities and ports
 pkg/infra/            providers, plugins, repositories, database, telemetry, Config Sync
 pkg/server/           servers and routers per plane
+pkg/config/           environment-variable configuration
+pkg/container/        dependency-injection wiring of each plane
+pkg/runtimeconfig/    the snapshot data plane that runs without Postgres
+pkg/metrics/          storage schema of the telemetry rows
+config/               telemetry exporter and collector configuration
+seed/                 the MCP server catalog
+scripts/              helper scripts: local setup, telemetry checks, plugin catalog
+tools/                development tools, including the git hook checks
 tests/functional/     end-to-end tests against the real binary
 frontend/             a standalone admin dashboard
 examples/             runnable client examples
