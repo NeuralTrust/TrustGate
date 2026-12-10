@@ -211,7 +211,7 @@ OAuth consent screen):
 
 5. Create → copy **Client ID** and **Client secret**.
 
-### 4.5 Connect in TrustGate / App Registry
+### 4.5 Connect in TrustGate / Registry
 
 1. Open the MCP catalog → Gmail, Google Calendar, or Google Drive.
 2. When prompted for manual OAuth, paste:
