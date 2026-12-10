@@ -51,7 +51,7 @@ if [[ -z "${ADMIN_TOKEN:-}" ]]; then
     ADMIN_TOKEN=$(python3 - <<'PY'
 import jwt, os, time
 secret = os.environ["SERVER_SECRET_KEY"]
-print(jwt.encode({"sub": "admin", "iat": int(time.time()), "exp": int(time.time()) + 3600}, secret, algorithm="HS256"))
+print(jwt.encode({"sub": "admin", "tenant_id": "demo-tenant", "iat": int(time.time()), "exp": int(time.time()) + 3600}, secret, algorithm="HS256"))
 PY
 )
 fi
