@@ -18,7 +18,7 @@
   <a href="https://docs.neuraltrust.ai/trustgate/overview">Documentation</a> &nbsp;|&nbsp;
   <a href="#getting-started">Getting started</a> &nbsp;|&nbsp;
   <a href="examples/">Examples</a> &nbsp;|&nbsp;
-  <a href="docs/architecture.md">Architecture</a> &nbsp;|&nbsp;
+  <a href="docs/architecture/README.md">Architecture</a> &nbsp;|&nbsp;
   <a href="https://join.slack.com/t/neuraltrustcommunity/shared_invite/zt-2xl47cag6-_HFNpltIULnA3wh4R6AqBg">Community</a>
 </p>
 
@@ -164,7 +164,7 @@ and the full list is in the [provider reference](docs/reference.md#providers).
 |---|---|
 | [NeuralTrust documentation](https://docs.neuraltrust.ai/trustgate/overview) | Guides and the API reference. |
 | [Overview](docs/overview.md) | What TrustGate does, its capabilities and safe defaults. |
-| [Architecture](docs/architecture.md) | The planes, Config Sync and the code layout. |
+| [Architecture](docs/architecture/README.md) | The planes, Config Sync and the code layout. |
 | [Reference](docs/reference.md) | Endpoints and API dialects, supported model types, providers and the policy catalog. |
 | [Configuration](docs/configuration.md) | Environment variables and OTLP export. |
 | [Admin API walkthrough](docs/admin-api-walkthrough.md) | Create a gateway, a provider and an application with `curl`. |

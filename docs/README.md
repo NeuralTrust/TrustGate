@@ -22,7 +22,9 @@ specifications. Back to the [project README](../README.md).
 
 | File | What it covers |
 |---|---|
-| [architecture.md](architecture.md) | The planes, how they connect, Config Sync listeners, and the code layout. |
+| [architecture/README.md](architecture/README.md) | The planes, how they connect, Config Sync listeners, and the code layout. |
+| [architecture/mcp-identity-and-upstream-accounts.md](architecture/mcp-identity-and-upstream-accounts.md) | Who an MCP caller is, which upstream account a call uses, and how Access governs the Store. |
+| [architecture/plan-rate-limiting.md](architecture/plan-rate-limiting.md) | The per-tenant plan limiter: in-memory counters, background sync and failure behaviour. |
 
 ## LLM proxy
 

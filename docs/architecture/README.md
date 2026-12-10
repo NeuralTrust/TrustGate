@@ -3,7 +3,7 @@
 How TrustGate is put together: the planes it runs as, how a data plane gets its
 configuration, and where the code lives. Guides and API reference are in the
 [NeuralTrust documentation](https://docs.neuraltrust.ai); the other files in
-this folder are listed in [README.md](README.md).
+this folder are listed in the [documentation index](../README.md).
 
 ## Planes
 
@@ -67,8 +67,8 @@ flowchart LR
 |---|---|---|
 | **Admin** | `8080` | Gateways, registries, applications, identity providers, policies, catalog. Config Sync to remote data planes. |
 | **Proxy** | `8081` | Authentication, routing, policy stages, dialect translation, provider calls, streaming. |
-| **MCP** | `8082` | MCP aggregation and the MCP Store, per-user upstream credentials and OAuth. See [mcp/](mcp/). |
-| **Agent** | `8084` | A2A agents behind the gateway (A2A 0.3 and 1.0), with pinned cards, task ownership and delegated identity. See [a2a.md](a2a.md). |
+| **MCP** | `8082` | MCP aggregation and the MCP Store, per-user upstream credentials and OAuth. See [mcp/](../mcp/). |
+| **Agent** | `8084` | A2A agents behind the gateway (A2A 0.3 and 1.0), with pinned cards, task ownership and delegated identity. See [a2a.md](../a2a.md). |
 
 A **data plane** (proxy, MCP or agent) can run without Postgres. It receives its
 configuration from the admin plane over Config Sync and keeps a last-known-good

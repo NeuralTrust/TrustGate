@@ -81,7 +81,7 @@ Commit subjects follow Conventional Commits and branches are named `<type>/<slug
 
 ## Project Architecture
 
-The planes, how they connect and the full code layout are in [`docs/architecture.md`](docs/architecture.md).
+The planes, how they connect and the full code layout are in [`docs/architecture/README.md`](docs/architecture/README.md).
 
 The codebase follows a **hexagonal architecture**:
 
