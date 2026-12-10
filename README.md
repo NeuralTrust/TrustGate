@@ -56,32 +56,42 @@ and one telemetry pipeline.
 ## Key features
 
 Adopting TrustGate follows one path: connect everything your agents touch,
-secure the traffic, govern how it is used, keep it reliable, see what happened,
-and run it yourself.
+secure and govern the traffic, and run it in production.
 
-- **One endpoint for every model**: 17 model providers behind the API dialect
-  your client already speaks (OpenAI, Anthropic, Gemini, Cohere, Bedrock),
-  streaming included. Text, image, speech (text-to-speech and speech-to-text),
-  embeddings and reranking models go through the same gateway, identity and
-  policies; the providers behind each type are in the
-  [reference](docs/reference.md#model-types).
-- **Tools and agents behind the same door**: upstream MCP servers and OpenAPI
-  services exposed as tools behind one endpoint, and agent-to-agent traffic
-  over A2A 0.3 and 1.0, with pinned agent cards and task ownership.
-- **Secured in both directions**: guardrails filter content with TrustGuard,
-  OpenAI Moderation, Azure Content Safety, Bedrock Guardrails, Google Model
-  Armor or regex rules, and sensitive data can be masked before it reaches the
-  model. Tool allowlists limit what an agent may call.
-- **Identity for agents**: one API key per application, external OIDC identity
-  providers such as Okta and Entra ID, mTLS, and delegated identity for agents.
-- **Governed by policy**: rate limits and LLM budgets per application, per
-  caller or per key group, plus model allowlists.
-- **Reliable under failure**: fallback chains, smart routing across models and
-  load balancing; unhealthy providers are taken out of rotation.
-- **Observable**: per-gateway OTLP export, request traces with cost per call,
-  and an access log that names the authenticated caller.
-- **Yours to run**: self-hosted and open source, one binary per plane, backed by
-  Postgres and Redis.
+### Connect
+
+**One endpoint for every model.** 17 model providers behind the API dialect your
+client already speaks (OpenAI, Anthropic, Gemini, Cohere, Bedrock), streaming
+included. Text, image, speech, embeddings and reranking models share the same
+gateway, identity and policies ([model types](docs/reference.md#model-types)).
+
+**Tools and agents behind the same door.** Upstream MCP servers and OpenAPI
+services exposed as tools behind one endpoint, and agent-to-agent traffic over
+A2A 0.3 and 1.0, with pinned agent cards and task ownership.
+
+### Secure and govern
+
+**Secured in both directions.** Guardrails filter content with TrustGuard,
+OpenAI Moderation, Azure Content Safety, Bedrock Guardrails, Google Model Armor
+or regex rules, and sensitive data can be masked before it reaches the model.
+Tool allowlists limit what an agent may call.
+
+**Identity for agents.** One API key per application, external OIDC identity
+providers such as Okta and Entra ID, mTLS, and delegated identity for agents.
+
+**Governed by policy.** Rate limits and LLM budgets per application, per caller
+or per key group, plus model allowlists.
+
+### Run it in production
+
+**Reliable under failure.** Fallback chains, smart routing across models and
+load balancing; unhealthy providers are taken out of rotation.
+
+**Observable.** Per-gateway OTLP export, request traces with cost per call, and
+an access log that names the authenticated caller.
+
+**Yours to run.** Self-hosted and open source, one binary per plane, backed by
+Postgres and Redis.
 
 The full list, and the defaults TrustGate ships with, are in the
 [overview](docs/overview.md).
