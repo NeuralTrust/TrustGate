@@ -38,6 +38,7 @@ Each gateway exports a record per request to the OTLP collectors you configure:
 A record carries the application, the caller, the model, tokens, cost and
 latency. Raw-class exporters also get the payloads and the client's trace id as
 the record's own trace context, so it shows inside the caller's trace. See
-[`docs/telemetry/otlp-metadata-contract.md`](telemetry/otlp-metadata-contract.md),
-[`pricing.md`](pricing.md) for how cost is computed, and
-[`config/telemetry.example.yaml`](../config/telemetry.example.yaml).
+[`pricing.md`](pricing.md) for how cost is computed,
+[`config/telemetry.example.yaml`](../config/telemetry.example.yaml) for an
+example configuration, and the example records in
+[`telemetry/examples`](telemetry/examples/README.md).
