@@ -117,7 +117,7 @@ Releases follow [Semantic Versioning](https://semver.org/) and are tagged `vMAJO
 - A push to `main` that changes the product (anything outside `k8s/` and `.github/`) runs the [Auto Release](.github/workflows/auto-release.yml) workflow, which picks the next version from the commits since the last release, then creates the tag and the GitHub release.
 - Publishing a release runs the [Release](.github/workflows/release.yml) workflow.
 
-Changes are listed in [CHANGELOG.md](CHANGELOG.md); the [releases page](https://github.com/NeuralTrust/TrustGate/releases) has the published releases.
+Release notes and published releases are on the [releases page](https://github.com/NeuralTrust/TrustGate/releases).
 
 ## Security
 

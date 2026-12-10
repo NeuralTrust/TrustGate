@@ -169,7 +169,6 @@ and the full list is in the [provider reference](docs/reference.md#providers).
 | [Admin API walkthrough](docs/admin-api-walkthrough.md) | Create a gateway, a provider and an application with `curl`. |
 | [FAQ](docs/faq.md) | Common questions. |
 | [Examples](examples/) | Runnable clients. |
-| [Changelog](CHANGELOG.md) | Release notes. |
 
 The [documentation index](docs/README.md) lists the guides and design documents in `docs/`.
 
@@ -188,7 +187,7 @@ on the [NeuralTrust blog](https://neuraltrust.ai/blog).
 
 ## Releases
 
-Release notes are in [CHANGELOG.md](CHANGELOG.md), and published releases are on the
+Release notes and published releases are on the
 [releases page](https://github.com/NeuralTrust/TrustGate/releases).
 
 ## Security
