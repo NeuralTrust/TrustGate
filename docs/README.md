@@ -56,6 +56,8 @@ specifications. Back to the [project README](../README.md).
 
 | File | What it covers |
 |---|---|
+| [telemetry/otlp-metadata-contract.md](telemetry/otlp-metadata-contract.md) | The OTLP record emitted for each request: attributes, latency and savings semantics, the raw stream, severity and the traffic labels event. |
+| [telemetry/policy-chain-extras.md](telemetry/policy-chain-extras.md) | The values a policy records in its policy chain entry when it fails, degrades or is skipped. |
 | [telemetry/examples/README.md](telemetry/examples/README.md) | Example OTLP records for each export sink. |
 | [operational-metrics.md](operational-metrics.md) | Operational metrics and traces. |
 
