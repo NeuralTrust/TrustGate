@@ -183,7 +183,7 @@ so raw addresses and consumer IDs never reach Redis:
 When `MCP_CONNECT_TRUSTED_PROXY_CIDRS` is empty, the source is the client IP the
 plane resolves everywhere else (`ORIGINAL_REQUEST_IP_MODE` and
 `ORIGINAL_REQUEST_TRUSTED_PROXY_CIDRS`, see
-[trustguard-original-request.md](../trustguard-original-request.md)). Behind a GCP
+[Client IP resolution](../configuration.md#client-ip-resolution)). Behind a GCP
 Application Load Balancer, leave it empty and use `ORIGINAL_REQUEST_IP_MODE=gcp`:
 the socket peer is one of several managed proxies, so counting by peer splits one
 caller across buckets, and the chain ends with the forwarding rule's address,
