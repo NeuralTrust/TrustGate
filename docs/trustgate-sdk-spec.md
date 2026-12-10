@@ -1,6 +1,6 @@
 # TrustGate SDK — specification
 
-Status: proposed, not implemented · Owner: [@vgmartinez](https://github.com/vgmartinez) · Date: 2026-09-08
+Status: proposed, not implemented · Owner: victor.garcia@neuraltrust.ai · Date: 2026-09-08
 Revised: 2026-09-17 — the application actor (§3, §4.3, §5) after a survey of
 Composio and Arcade; see §12.
 Revised: 2026-09-22 — a consumer no longer declares who its callers are, and an
@@ -402,7 +402,7 @@ Only a call to that server answers it (`tools/call`, `prompts/get`). Listings
 never do: `tools/list`, `prompts/list` and `resources/list` leave the server
 out and list the rest plus the gateway's own tools, and `trustgate_list_tools`
 reports it as `needs_connect` with cause `end_user_not_named` or
-`shared_account_not_connected`.
+`shared_account_not_connected` (ENG-1787).
 
 ### `GET {host}/whoami` → `200`
 

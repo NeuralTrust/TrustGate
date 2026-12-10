@@ -1,6 +1,6 @@
 # Consumers & identity — target model
 
-Status: gateway and app implemented (see §10) · Owner: [@vgmartinez](https://github.com/vgmartinez) · Date: 2026-09-07
+Status: gateway and app implemented (see §10) · Owner: victor.garcia@neuraltrust.ai · Date: 2026-09-07
 
 > **Read §11, §12.3 and §14.3 for the model as it stands.** Two things named
 > throughout §§2–10 no longer exist. A consumer used to *declare* who its
@@ -221,7 +221,7 @@ Access, not routing.
 | Field | Recommendation |
 |---|---|
 | Issuer | Required; the only thing the customer types. JWKS, algorithms and endpoints come from `/.well-known/openid-configuration`. |
-| Audience | Required, one value, **proposed by us**: a fixed identifier per gateway (e.g. `https://<gateway-host>`, or the default IdP's). Shown pre-filled and copyable: "register this as an API / app registration in your IdP and request tokens for it". |
+| Audience | Required, one value, **proposed by us**: a fixed identifier per gateway (e.g. `https://<slug>.mcp.neuraltrust.ai`, or the default IdP's). Shown pre-filled and copyable: "register this as an API / app registration in your IdP and request tokens for it". |
 | Allowed client IDs | New; list of `azp` / `client_id` values. Required when one auth is shared by several consumers, optional for one-to-one. |
 | Required scopes | Optional, empty by default. A coarse scope only lets the IdP deny; fine-grained scopes would duplicate the consumer config. Note Entra client-credentials tokens for `api://<app>/.default` carry no `scp`, so requiring scopes would break them. |
 | Subject claim | Machines: `azp` / `client_id` when present, else `sub`. Automatic; Advanced only. |
@@ -442,7 +442,7 @@ that is presentation; the gateway already keeps auths at gateway level and
 binds them per consumer. Resolved open questions: the attribution header is
 `X-NeuralTrust-End-User`; app-supplied users stay outside Access.
 
-### Dashboard app
+### App (NeuralTrust/app, branch `claude/access-page`)
 
 - **Consumers.** Routing mode and roles are gone from types, mappers, actions,
   the create panel and the Routing tab. General gains the *Identity* section:
@@ -957,7 +957,7 @@ server the user has but has not connected contributes nothing to it — the
 composer skips it on `ConsentRequiredError`, and on `ApplicationNotConnectedError`
 when the caller has no account there and cannot connect one, so the connected
 ones still federate (§12.3) and a surface left with none lists empty rather than
-failing — and neither does one that is down, or one whose tools the consumer's
+failing (ENG-1787) — and neither does one that is down, or one whose tools the consumer's
 toolkit turns away. The result is a list that is silent about exactly the servers
 someone needs to act on: an agent asked "can you query Notion?" sees no Notion
 tool and answers no, when the truth is "you have Notion, it needs one click".

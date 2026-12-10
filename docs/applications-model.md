@@ -1,6 +1,6 @@
 # Applications — one thing a team builds, across both planes
 
-Status: design agreed · §8, §9.1 and §7.1 implemented; the screens are not · Owner: [@vgmartinez](https://github.com/vgmartinez) · Date: 2026-09-21
+Status: design agreed · §8, §9.1 and §7.1 implemented; the screens are not · Owner: victor.garcia@neuraltrust.ai · Date: 2026-09-21
 
 Companion to `consumers-identity-model.md`, which established that *a consumer is
 an application*. That held while an application did one thing. It stops holding
@@ -148,14 +148,14 @@ differs per plane and what people copy:
 ```
 Routing
 
-  Tools                          gw-….mcp.example.com/1AxuXSNi/mcp   ⧉
+  Tools                          gw-….mcp.dev.neuraltrust.ai/1AxuXSNi/mcp   ⧉
   ┌──────────────────────────────────────────────────────────────────┐
   │ ⬤ Notion      Connected    45 tools                         ⋯    │
   │ ⬤ Linear      Connected    80 tools                         ⋯    │
   └──────────────────────────────────────────────────────────────────┘
   + Add server
 
-  Models                         gw-….llm.example.com/sdk-llm/v1     ⧉
+  Models                         gw-….llm.dev.neuraltrust.ai/sdk-llm/v1     ⧉
   ┌──────────────────────────────────────────────────────────────────┐
   │ ⬤ OpenAI      Healthy      gpt-5.2, gpt-5-mini              ⋯    │
   │ ⬤ Anthropic   Healthy      claude-opus-5                    ⋯    │
