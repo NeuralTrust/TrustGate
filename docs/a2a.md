@@ -526,13 +526,13 @@ never the token.
 
 ## Agents in the Employee portal
 
-People call the gateway's A2A agents from the Employee portal (the Store) and
+People call the gateway's A2A agents from the Store and
 from an MCP client connected to the Store at `/store/mcp`, without an
 application in between.
 
 ### Access
 
-Access → Agents stores one row per principal:
+Agent access stores one row per principal:
 
 | Field | Value |
 |---|---|
@@ -564,24 +564,30 @@ apply them; a plane built before the field offers no agent.
 
 ### Tools
 
-The Store's MCP surface lists two more tools, on the Store only:
+The Store's MCP surface does not list agent tools of its own. Agents are found
+with `trustgate_search` (kind `agent`) and called with `trustgate_call`
+`{"agent", "message" | "task_id", "context_id"?}`; see
+[Gateway tools](mcp/gateway-tools.md). The earlier names
+`trustgate_list_agents` and `trustgate_call_agent` are not listed any more, but
+still answer on `tools/call` on the Store, as before.
 
-- `trustgate_list_agents` `{"query"?}` lists the agents the caller may call:
-  id, name, the card's description, its skills (a skill TrustGuard flagged is
-  left out, the agent stays), the A2A version and whether it streams. `query`
-  filters on name, description and skill names, case-insensitive.
-- `trustgate_call_agent` `{"agent", "message" | "task_id", "context_id"?}`
-  sends `message` (text only) to the agent, by id or by its exact name when no
-  other agent the caller may call has it, and answers the agent's text with
-  `context_id: …`; a task that is not completed adds `task_id: … (state: …)`.
-  `task_id` instead of `message` reads that task (`tasks/get`, `GetTask`).
-  `structuredContent` is `{text, context_id, task_id?, state?}`. An agent the
-  caller may not call and one that does not exist answer the same tool error.
-  A refusal is a tool error (`isError`): a block reads "Blocked by the
-  gateway's policy.", an agent's own error carries its message.
+- Search with kind `agent` lists the agents the caller may call: id, name, the
+  card's description, its skills (a skill TrustGuard flagged is left out, the
+  agent stays), the A2A version and whether it streams. The query filters on
+  name, description and skill names, case-insensitive.
+- `trustgate_call` with `agent` sends `message` (text only) to the agent, by id
+  or by its exact name when no other agent the caller may call has it, and
+  answers the agent's text with `context_id: …`; a task that is not completed
+  adds `task_id: … (state: …)`. `task_id` instead of `message` reads that task
+  (`tasks/get`, `GetTask`). `structuredContent` is
+  `{text, context_id, task_id?, state?}`. An agent the caller may not call and
+  one that does not exist answer the same tool error. A refusal is a tool error
+  (`isError`): a block reads "Blocked by the gateway's policy.", an agent's own
+  error carries its message. On a connection that is not the Store, `agent`
+  answers a `not_available` tool error.
 
 The call goes through the agent plane's forwarder in the MCP request. It runs
-as the portal's agent consumer: the Store's id, slug and name with type A2A,
+as the Store's agent consumer: the Store's id, slug and name with type A2A,
 carrying the gateway's global policies whose plugin supports A2A, so
 TrustGuard evaluates it with `protocol: "a2a"` as on the agent plane. Tasks
 and contexts belong to the Store and the person's subject: a `context_id` or
@@ -621,8 +627,7 @@ credentials only to that host over HTTPS.
   `-32092` `upstream_auth_failed`.
 - Vertex speaks HTTP+JSON. Callers still use JSON-RPC 0.3 (`message/send`,
   `tasks/get`, `tasks/cancel`); the gateway calls `/v1/message:send`,
-  `/v1/tasks/{id}` and `/v1/tasks/{id}:cancel`. Not yet verified against a
-  deployed Agent Engine. A call Vertex refuses as invalid (400, 422) answers
+  `/v1/tasks/{id}` and `/v1/tasks/{id}:cancel`. A call Vertex refuses as invalid (400, 422) answers
   `-32602` with `error.data` `{"reason": "agent_rejected", "upstream_status",
   "message"}`, the agent's own message, so it is not read as the gateway's.
 - A credential the gateway cannot obtain answers `-32092` `cloud_auth_failed`.
