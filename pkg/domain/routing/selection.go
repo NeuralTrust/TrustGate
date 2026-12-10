@@ -26,6 +26,9 @@ const (
 	SelectionExploration SelectionReason = "exploration"
 	// SelectionWarmup is a rotation while no route has samples yet.
 	SelectionWarmup SelectionReason = "warmup"
+	// SelectionHalfOpen is the single probe sent to a route whose circuit
+	// breaker cooldown has passed, to decide whether it rejoins the pool.
+	SelectionHalfOpen SelectionReason = "half_open"
 	// SelectionLastResort is the route ejected longest ago, tried when every
 	// route is ejected and the consumer has no fallback left.
 	SelectionLastResort SelectionReason = "last_resort"
