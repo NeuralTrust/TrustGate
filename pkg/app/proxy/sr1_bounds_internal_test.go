@@ -67,9 +67,8 @@ func TestSR1ForwarderBounds(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "high", top.Model)
 	excluded := map[routingdomain.RouteKey]struct{}{top.Key(): {}}
-	next, viaFallback := f.nextCandidate(context.Background(), rc, req, routedBackend{lb: lb}, excluded, true)
-	require.Nil(t, next)
-	require.False(t, viaFallback)
+	_, ok := f.nextCandidate(context.Background(), rc, req, routedBackend{lb: lb}, excluded, true)
+	require.False(t, ok)
 	candidates := routingdomain.NewCandidateSet()
 	candidates.Add(routingdomain.Candidate{Registry: outside})
 	_, err = f.routeBackend(context.Background(), rc, req, routingdomain.Intent{}, candidates)

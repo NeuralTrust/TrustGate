@@ -14,7 +14,10 @@
 
 package routing
 
-// SelectionReason says why a latency-aware strategy picked a route.
+import "github.com/NeuralTrust/TrustGate/pkg/domain/routing/latency"
+
+// SelectionReason says why a latency-aware strategy picked a route, or why an
+// attempt went to the route it went to.
 type SelectionReason string
 
 const (
@@ -29,4 +32,17 @@ const (
 	// SelectionLastResort is the route ejected longest ago, tried when every
 	// route is ejected and the consumer has no fallback left.
 	SelectionLastResort SelectionReason = "last_resort"
+	// SelectionRetry is a further call to the route the request just tried.
+	SelectionRetry SelectionReason = "retry"
 )
+
+// Selection is a route with the reason it was chosen and the latency estimate
+// it was chosen on, in Metric's units: milliseconds for e2e and ttfb,
+// milliseconds per output token for tpot. Estimate is zero when the route had
+// no data. A strategy that does not explain its choices leaves Reason empty.
+type Selection struct {
+	Route    *Route
+	Reason   SelectionReason
+	Estimate float64
+	Metric   latency.Metric
+}

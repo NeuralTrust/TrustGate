@@ -14018,6 +14018,14 @@ const docTemplate = `{
                 "attempt": {
                     "type": "integer"
                 },
+                "estimate": {
+                    "description": "Estimate is the chosen route's latency average when the balancer picked\nit, exploration included, in the units of EstimateMetric, to one decimal\nplace. It and EstimateMetric are present together: both are omitted for a\nroute with no data, a retry, a last resort and an average that rounds to\nzero.",
+                    "type": "number"
+                },
+                "estimate_metric": {
+                    "description": "EstimateMetric is the metric Estimate measures: e2e and ttfb are in\nmilliseconds, tpot in milliseconds per output token.",
+                    "type": "string"
+                },
                 "fallback": {
                     "type": "boolean"
                 },
@@ -14042,6 +14050,18 @@ const docTemplate = `{
                 "route_model": {
                     "description": "RouteModel is the model pinned by the load balancer route this attempt\nused. It is empty when the route deferred to the registry default, and it\nis what tells two attempts on the same registry apart.",
                     "type": "string"
+                },
+                "selection": {
+                    "description": "Selection is why the load balancer sent this attempt to its route, set\nonly for a strategy that explains its choices (lowest-latency): fastest,\nexploration, warmup, retry or last_resort. The set may grow; readers show\nan unknown value as it is. A consumer-fallback attempt has\nnone, since Fallback already says why.",
+                    "type": "string"
+                },
+                "sent_model": {
+                    "description": "SentModel is the model this attempt sent upstream, on a lowest-latency\npool: the pinned or chained model, the pool route's model, a group\nmember's own identifier, or the client's when the route deferred to it.\nIt is empty when the attempt failed before any answer came back.",
+                    "type": "string"
+                },
+                "served": {
+                    "description": "Served marks the one attempt whose upstream answer the client got, on a\nlowest-latency pool. No attempt carries it when the client got an answer\nthe gateway made itself, or none.",
+                    "type": "boolean"
                 },
                 "status_code": {
                     "type": "integer"

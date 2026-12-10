@@ -57,6 +57,7 @@ type LoadBalancer struct {
 	strategy         Strategy
 	healthAware      HealthAware
 	observer         LatencyObserver
+	explainer        Explainer
 	logger           *slog.Logger
 	cache            RedisProvider
 	poolID           string
@@ -115,10 +116,12 @@ func NewLoadBalancer(
 
 	healthAware, _ := strategy.(HealthAware)
 	observer, _ := strategy.(LatencyObserver)
+	explainer, _ := strategy.(Explainer)
 	lb := &LoadBalancer{
 		strategy:         strategy,
 		healthAware:      healthAware,
 		observer:         observer,
+		explainer:        explainer,
 		logger:           logger,
 		cache:            cacheClient,
 		poolID:           pool.ID,
@@ -242,6 +245,18 @@ func (lb *LoadBalancer) NextRoute(
 	req *infracontext.RequestContext,
 	exclude map[routingdomain.RouteKey]struct{},
 ) (*routingdomain.Route, error) {
+	sel, err := lb.Select(ctx, req, exclude)
+	return sel.Route, err
+}
+
+// Select picks the next route as NextRoute does and, for a strategy that
+// explains its choices, says why and on which latency estimate. For any other
+// strategy the Selection carries only the route.
+func (lb *LoadBalancer) Select(
+	ctx context.Context,
+	req *infracontext.RequestContext,
+	exclude map[routingdomain.RouteKey]struct{},
+) (routingdomain.Selection, error) {
 	attempts := lb.poolSize
 	if attempts < 1 {
 		attempts = 1
@@ -257,32 +272,52 @@ func (lb *LoadBalancer) NextRoute(
 				filtered[route.Key()] = struct{}{}
 			}
 		}
-		route := lb.strategy.Next(ctx, req, filtered)
-		if route == nil {
-			return nil, lb.healthAware.NoRouteError()
+		sel := lb.choose(ctx, req, filtered)
+		if sel.Route == nil {
+			return routingdomain.Selection{}, lb.healthAware.NoRouteError()
 		}
-		return route, nil
+		return sel, nil
 	}
-	var last *routingdomain.Route
+	var last routingdomain.Selection
 	for i := 0; i < attempts; i++ {
-		route := lb.strategy.Next(ctx, req, exclude)
-		if route == nil || route.Registry == nil {
+		sel := lb.choose(ctx, req, exclude)
+		if sel.Route == nil || sel.Route.Registry == nil {
 			break
 		}
-		last = route
-		if isHealthy(health, route.Registry.ID.String()) {
-			return route, nil
+		last = sel
+		if isHealthy(health, sel.Route.Registry.ID.String()) {
+			return sel, nil
 		}
 	}
-	if last != nil {
+	if last.Route != nil {
 		lb.logger.Info("all routes unhealthy; using last candidate as fallback",
-			slog.String("registry_id", last.Registry.ID.String()),
-			slog.String("provider", last.Registry.Provider()),
-			slog.String("model", last.Model),
+			slog.String("registry_id", last.Route.Registry.ID.String()),
+			slog.String("provider", last.Route.Registry.Provider()),
+			slog.String("model", last.Route.Model),
 		)
-		return last, nil
+		if lb.explainer != nil {
+			return routingdomain.Selection{Route: last.Route, Reason: routingdomain.SelectionLastResort}, nil
+		}
+		return routingdomain.Selection{Route: last.Route}, nil
 	}
-	return nil, fmt.Errorf("no available routes")
+	return routingdomain.Selection{}, fmt.Errorf("no available routes")
+}
+
+func (lb *LoadBalancer) choose(
+	ctx context.Context,
+	req *infracontext.RequestContext,
+	exclude map[routingdomain.RouteKey]struct{},
+) routingdomain.Selection {
+	if lb.explainer != nil {
+		return lb.explainer.Select(exclude)
+	}
+	return routingdomain.Selection{Route: lb.strategy.Next(ctx, req, exclude)}
+}
+
+// Explains reports whether the strategy says why it picks each route, so the
+// caller records a selection reason only where one exists.
+func (lb *LoadBalancer) Explains() bool {
+	return lb.explainer != nil
 }
 
 // ObservesLatency reports whether the strategy learns from call latencies, so

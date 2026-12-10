@@ -334,3 +334,28 @@ func TestLBConfig_ValidateSmartRoutingTierRejectsPattern(t *testing.T) {
 		t.Fatalf("err = %v, want ErrInvalidLBConfig", err)
 	}
 }
+
+func TestLBConfig_ExposesRoute(t *testing.T) {
+	hidden := DefaultLBLatency()
+	hidden.ExposeRouteHeader = false
+	shown := DefaultLBLatency()
+	cases := []struct {
+		name string
+		cfg  *LBConfig
+		want bool
+	}{
+		{name: "no pool", cfg: nil, want: false},
+		{name: "another algorithm", cfg: &LBConfig{Enabled: true, Algorithm: algorithm.RoundRobin}, want: false},
+		{name: "disabled pool", cfg: &LBConfig{Enabled: false, Algorithm: algorithm.LowestLatency}, want: false},
+		{name: "no latency block runs the defaults", cfg: &LBConfig{Enabled: true, Algorithm: algorithm.LowestLatency}, want: true},
+		{name: "switched on", cfg: &LBConfig{Enabled: true, Algorithm: algorithm.LowestLatency, Latency: &shown}, want: true},
+		{name: "switched off", cfg: &LBConfig{Enabled: true, Algorithm: algorithm.LowestLatency, Latency: &hidden}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.cfg.ExposesRoute(); got != tc.want {
+				t.Fatalf("ExposesRoute() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

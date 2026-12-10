@@ -344,6 +344,30 @@ type Attempt struct {
 	Outcome    string `json:"outcome,omitempty"`
 	StatusCode int    `json:"status_code"`
 	LatencyMs  int64  `json:"latency_ms"`
+	// Selection is why the load balancer sent this attempt to its route, set
+	// only for a strategy that explains its choices (lowest-latency): fastest,
+	// exploration, warmup, retry or last_resort. The set may grow; readers show
+	// an unknown value as it is. A consumer-fallback attempt has
+	// none, since Fallback already says why.
+	Selection string `json:"selection,omitempty"`
+	// Estimate is the chosen route's latency average when the balancer picked
+	// it, exploration included, in the units of EstimateMetric, to one decimal
+	// place. It and EstimateMetric are present together: both are omitted for a
+	// route with no data, a retry, a last resort and an average that rounds to
+	// zero.
+	Estimate float64 `json:"estimate,omitempty"`
+	// EstimateMetric is the metric Estimate measures: e2e and ttfb are in
+	// milliseconds, tpot in milliseconds per output token.
+	EstimateMetric string `json:"estimate_metric,omitempty"`
+	// Served marks the one attempt whose upstream answer the client got, on a
+	// lowest-latency pool. No attempt carries it when the client got an answer
+	// the gateway made itself, or none.
+	Served bool `json:"served,omitempty"`
+	// SentModel is the model this attempt sent upstream, on a lowest-latency
+	// pool: the pinned or chained model, the pool route's model, a group
+	// member's own identifier, or the client's when the route deferred to it.
+	// It is empty when the attempt failed before any answer came back.
+	SentModel string `json:"sent_model,omitempty"`
 }
 
 type PolicyEntry struct {
