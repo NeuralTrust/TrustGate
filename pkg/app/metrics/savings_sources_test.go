@@ -20,9 +20,11 @@ import (
 	"time"
 
 	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics/events"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/promptcompression"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/semanticcache"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
 	"github.com/stretchr/testify/assert"
@@ -146,20 +148,143 @@ func TestCompressionSavingsUsesServedRegistryOverlay(t *testing.T) {
 func TestPolicyExtraReadsTheLastEntryOfThePlugin(t *testing.T) {
 	t.Parallel()
 	chain := []events.PolicyEntry{
-		{Name: pluginCompression, Extras: map[string]any{"decision": "no_change"}},
-		{Name: "other", Extras: map[string]any{"decision": "allow"}},
-		{Name: pluginCompression, Extras: map[string]any{"decision": "compressed"}},
+		{Name: pluginCompression, Stage: "pre_request", Extras: map[string]any{"decision": "no_change"}},
+		{Name: "other", Stage: "pre_request", Extras: map[string]any{"decision": "allow"}},
+		{Name: pluginCompression, Stage: "pre_request", Extras: map[string]any{"decision": "compressed"}},
+		{Name: pluginCompression, Stage: "post_response", Extras: map[string]any{"decision": "later"}},
 	}
 
-	extras, ok := policyExtra(chain, pluginCompression)
+	extras, ok := policyExtra(chain, pluginCompression, policy.StagePreRequest)
 
 	require.True(t, ok)
 	assert.Equal(t, "compressed", extras["decision"])
-	_, ok = policyExtra(chain, "missing")
+	_, ok = policyExtra(chain, "missing", policy.StagePreRequest)
 	assert.False(t, ok)
 }
 
 func TestPluginNameConstantsMatchThePlugins(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, promptcompression.PluginName, pluginCompression)
+}
+
+func avoided(usd float64) *float64 { return &usd }
+
+func servedHitExtras(policyMode string, avoidedUsd *float64) semanticcache.SemanticCacheData {
+	return semanticcache.SemanticCacheData{CacheHit: true, Served: true, PolicyMode: policyMode, AvoidedUsd: avoidedUsd, MatchType: "semantic"}
+}
+
+func cacheHitTrace(extras any, compression any) *trace.RequestTrace {
+	rt := trace.New("trace-cache-hit", trace.Metadata{GatewayID: "gw-1"})
+	if compression != nil {
+		_ = rt.AddSpan(pluginSpan(pluginCompression,
+			&trace.PluginAttrs{Stage: "pre_request", Extras: compression}, 200, time.Millisecond, ""))
+	}
+	_ = rt.AddSpan(pluginSpan(pluginCache,
+		&trace.PluginAttrs{Stage: "pre_request", Extras: extras}, 200, time.Millisecond, ""))
+	_ = rt.AddSpan(pluginSpan(pluginCache,
+		&trace.PluginAttrs{Stage: "post_response", Extras: semanticcache.SemanticCacheData{CacheHit: true}}, 200, time.Millisecond, ""))
+	return rt
+}
+
+// buildHit builds the event of a served hit the way the proxy reports it: no
+// upstream call, so no LLM span and no route stamped on the request the
+// metrics middleware captured.
+func buildHit(t *testing.T, b *Builder, rt *trace.RequestTrace) *events.Event {
+	t.Helper()
+	return b.Build(context.Background(), rt, savingsRequest(), savingsResponse(), time.UnixMilli(1), time.UnixMilli(2))
+}
+
+func TestCacheHitRecordsTheAvoidedCallAtZeroCost(t *testing.T) {
+	t.Parallel()
+
+	evt := buildHit(t, newBuilderWithPricing(compressionPricing()), cacheHitTrace(servedHitExtras("enforce", avoided(0.00027)), nil))
+
+	require.NotNil(t, evt.Cost)
+	assert.Zero(t, float64(evt.Cost.TotalUsd))
+	assert.Zero(t, float64(evt.Cost.PromptUsd))
+	assert.Zero(t, float64(evt.Cost.CompletionUsd))
+	assert.Equal(t, "USD", evt.Cost.Currency)
+	require.NotNil(t, evt.Cost.CacheSavingsUsd)
+	assert.InDelta(t, 0.00027, float64(*evt.Cost.CacheSavingsUsd), 1e-12)
+	assert.Nil(t, evt.Usage, "a hit consumed no tokens")
+	assert.Nil(t, evt.Cost.SavingsUsd, "routing made no call to save on")
+	assert.Nil(t, evt.Cost.CompressionSavingsUsd)
+}
+
+func TestCacheHitKeepsCompressionAbsent(t *testing.T) {
+	t.Parallel()
+
+	evt := buildHit(t, newBuilderWithPricing(compressionPricing()),
+		cacheHitTrace(servedHitExtras("enforce", avoided(0.00027)), compressionExtras("enforce", "compressed", 12000, 9000)))
+
+	require.NotNil(t, evt.Cost)
+	require.NotNil(t, evt.Cost.CacheSavingsUsd)
+	assert.Nil(t, evt.Cost.CompressionSavingsUsd)
+}
+
+func TestCacheHitTheCacheCouldNotPriceEmitsNoCost(t *testing.T) {
+	t.Parallel()
+	for name, extras := range map[string]semanticcache.SemanticCacheData{
+		"unpriced served hit":       servedHitExtras("enforce", nil),
+		"observe hit is not served": servedHitExtras("observe", avoided(0.00027)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			evt := buildHit(t, newBuilderWithPricing(compressionPricing()), cacheHitTrace(extras, nil))
+
+			assert.Nil(t, evt.Cost)
+			assert.Nil(t, evt.Usage)
+		})
+	}
+}
+
+func TestCacheThatDidNotAnswerSavedNothing(t *testing.T) {
+	t.Parallel()
+	zero := 0.0
+	tests := []struct {
+		name   string
+		extras semanticcache.SemanticCacheData
+		want   *float64
+	}{
+		{name: "enforce miss", extras: semanticcache.SemanticCacheData{PolicyMode: "enforce"}, want: &zero},
+		{name: "enforce bypass", extras: semanticcache.SemanticCacheData{PolicyMode: "enforce", Bypassed: true}, want: &zero},
+		{name: "enforce skip", extras: semanticcache.SemanticCacheData{PolicyMode: "enforce", SkipReason: "tools"}, want: &zero},
+		{name: "observe miss", extras: semanticcache.SemanticCacheData{PolicyMode: "observe"}, want: nil},
+		{name: "observe hit", extras: semanticcache.SemanticCacheData{PolicyMode: "observe", CacheHit: true}, want: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rt := compressionTrace(900, nil)
+			_ = rt.AddSpan(pluginSpan(pluginCache,
+				&trace.PluginAttrs{Stage: "pre_request", Extras: tc.extras}, 200, time.Millisecond, ""))
+
+			evt := buildCompression(t, newBuilderWithPricing(compressionPricing()), rt)
+
+			require.NotNil(t, evt.Cost)
+			if tc.want == nil {
+				assert.Nil(t, evt.Cost.CacheSavingsUsd)
+				return
+			}
+			require.NotNil(t, evt.Cost.CacheSavingsUsd)
+			assert.InDelta(t, *tc.want, float64(*evt.Cost.CacheSavingsUsd), 1e-12)
+		})
+	}
+}
+
+func TestCacheMissOnAnUnpricedRequestEmitsNoCost(t *testing.T) {
+	t.Parallel()
+	rt := compressionTrace(900, nil)
+	_ = rt.AddSpan(pluginSpan(pluginCache,
+		&trace.PluginAttrs{Stage: "pre_request", Extras: semanticcache.SemanticCacheData{PolicyMode: "enforce"}}, 200, time.Millisecond, ""))
+
+	evt := buildCompression(t, newBuilderWithPricing(map[string]appcatalog.Pricing{}), rt)
+
+	assert.Nil(t, evt.Cost)
+}
+
+func TestCachePluginNameMatchesThePlugin(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, semanticcache.PluginName, pluginCache)
 }

@@ -28,6 +28,7 @@ import (
 
 const (
 	pluginCompression = "prompt_compression"
+	pluginCache       = "semantic_cache"
 
 	compressionDecisionCompressed = "compressed"
 	compressionDecisionNoChange   = "no_change"
@@ -41,8 +42,36 @@ func (b *Builder) fillSavingSources(
 	req *infracontext.RequestContext,
 	chain []events.PolicyEntry,
 ) {
-	if extras, ok := policyExtra(chain, pluginCompression); ok {
+	if extras, ok := policyExtra(chain, pluginCompression, policy.StagePreRequest); ok {
 		b.fillCompressionSavings(ctx, evt, served, req, extras)
+	}
+	if extras, ok := policyExtra(chain, pluginCache, policy.StagePreRequest); ok {
+		fillCacheSavings(evt, served, extras)
+	}
+}
+
+// fillCacheSavings records what a served cache hit avoided, as the cache
+// priced it. The hit made no upstream call, so it carries a cost object of
+// zero: the cost group is only emitted, and only projected downstream, when
+// total_usd is present. Usage stays empty, since no tokens were consumed. A
+// request the cache did not answer saved nothing.
+func fillCacheSavings(evt *events.Event, served *trace.LLMAttrs, extras map[string]any) {
+	if !plugins.Blocks(policy.Mode(extraString(extras, "policy_mode"))) {
+		return
+	}
+	if served != nil || !extraBool(extras, "served") {
+		if evt.Cost != nil {
+			evt.Cost.CacheSavingsUsd = decimalPtr(0)
+		}
+		return
+	}
+	avoided, ok := extras["avoided_usd"].(float64)
+	if !ok {
+		return
+	}
+	evt.Cost = &events.Cost{
+		Currency:        costCurrencyUSD,
+		CacheSavingsUsd: decimalPtr(avoided),
 	}
 }
 
@@ -89,11 +118,11 @@ func (b *Builder) fillCompressionSavings(
 	evt.Cost.CompressionSavingsUsd = decimalPtr(saved * rates.Input)
 }
 
-// policyExtra returns the extras of the last chain entry the plugin wrote,
-// already reduced to JSON values by the sanitizer.
-func policyExtra(chain []events.PolicyEntry, plugin string) (map[string]any, bool) {
+// policyExtra returns the extras of the last chain entry the plugin wrote at
+// the stage, already reduced to JSON values by the sanitizer.
+func policyExtra(chain []events.PolicyEntry, plugin string, stage policy.Stage) (map[string]any, bool) {
 	for i := len(chain) - 1; i >= 0; i-- {
-		if chain[i].Name != plugin {
+		if chain[i].Name != plugin || chain[i].Stage != string(stage) {
 			continue
 		}
 		extras, ok := chain[i].Extras.(map[string]any)
@@ -116,6 +145,11 @@ func extraInt(extras map[string]any, key string) int {
 	default:
 		return 0
 	}
+}
+
+func extraBool(extras map[string]any, key string) bool {
+	value, _ := extras[key].(bool)
+	return value
 }
 
 func decimalPtr(value float64) *events.DecimalFloat {
