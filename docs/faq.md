@@ -24,7 +24,7 @@ When a provider errors, times out, or returns a rate-limit response, TrustGate c
 
 ## Can I set a budget for each team and user?
 
-Yes. The LLM Budget policy sets a limit in tokens or dollars, shared or per application, group, model or API key, and you can restrict which models are allowed.
+Yes. Set a monthly budget for each team and user, and spend limits per application or key. TrustGate can block or downgrade requests to models above a price ceiling, and restrict which models are allowed. You can also choose which skills and plugins each team and user can use.
 
 ## How does TrustGate stop prompt injections and data leaks?
 
@@ -32,11 +32,11 @@ TrustGate enforces your content policies on every prompt and response, using the
 
 ## Does TrustGate support SSO and role-based access?
 
-TrustGate authenticates callers with API keys, mutual TLS, or tokens from your OpenID Connect identity provider. Quotas can be set per group.
+TrustGate signs callers in through your identity provider with OAuth 2.0 and OpenID Connect, and also supports API keys and mutual TLS. Policies can be scoped by user group.
 
 ## Can TrustGate be self-hosted?
 
-Yes. TrustGate is open source and runs on your own infrastructure, including Kubernetes, your own cloud account, or your data center.
+Yes. TrustGate is open source and runs on your own infrastructure, including Kubernetes, your own cloud account, or your data center. The open-source version is free, and enterprise features are paid. We can also manage it for you, from a managed control plane with your data plane in your environment to a fully on-prem deployment that we operate.
 
 ## What is the difference between a gateway and a guardrail?
 
