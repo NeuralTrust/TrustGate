@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://docs.neuraltrust.ai/trustgate/overview">Documentation</a> &nbsp;|&nbsp;
-  <a href="#getting-started">Getting Started</a> &nbsp;|&nbsp;
+  <a href="#getting-started">Getting started</a> &nbsp;|&nbsp;
   <a href="examples/">Examples</a> &nbsp;|&nbsp;
   <a href="docs/architecture.md">Architecture</a> &nbsp;|&nbsp;
   <a href="https://join.slack.com/t/neuraltrustcommunity/shared_invite/zt-2xl47cag6-_HFNpltIULnA3wh4R6AqBg">Community</a>
@@ -89,7 +89,7 @@ touch, secure and govern the traffic, then run it in production.
 More detail, and the defaults TrustGate ships with, are in the
 [overview](docs/overview.md).
 
-## Getting Started
+## Getting started
 
 ### 1. Run it
 
@@ -140,7 +140,7 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[{"role": "user", "
 More clients are in [`examples/`](examples/): the OpenAI SDK in Python and
 TypeScript, the Anthropic SDK, a Go client, and Cursor over MCP.
 
-## Supported Providers
+## Supported providers
 
 TrustGate supports 17 model providers, and any OpenAI-compatible endpoint
 (vLLM, Ollama, LM Studio and similar).
@@ -178,7 +178,7 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and
 [`.github/GOOD_FIRST_ISSUES.md`](.github/GOOD_FIRST_ISSUES.md) for starter tasks.
 This project follows a [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Community and Support
+## Community and support
 
 For help, see [SUPPORT.md](SUPPORT.md). Questions and discussions are welcome in the
 [Slack community](https://join.slack.com/t/neuraltrustcommunity/shared_invite/zt-2xl47cag6-_HFNpltIULnA3wh4R6AqBg). Bugs and feature requests go to

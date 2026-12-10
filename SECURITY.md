@@ -12,7 +12,7 @@ are not backported; upgrade to the latest release to receive them.
 | Version | Supported |
 |---|---|
 | `main` and the latest release | Yes |
-| Older releases | No, upgrade to the latest release |
+| Older releases | Upgrade to the latest release |
 
 Please check that the issue still reproduces on the latest `main` or the latest
 [tagged release](https://github.com/NeuralTrust/TrustGate/releases) before you
@@ -27,7 +27,7 @@ Report it through NeuralTrust support. Email
 [support@neuraltrust.ai](mailto:support@neuraltrust.ai) or open a request in the
 [Support Portal](https://support.neuraltrust.ai). Use a clear subject, for
 example "Security vulnerability in TrustGate". Send the details by email or in
-the private portal request, never in a public GitHub issue.
+the support request, never in a public GitHub issue.
 
 ## What to include
 
