@@ -28,6 +28,7 @@ import (
 	catalogdomain "github.com/NeuralTrust/TrustGate/pkg/domain/catalog"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
+	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
@@ -1653,4 +1654,27 @@ func TestProviderInvoke_UnreadableBodyWithoutAllowListProceeds(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func TestProviderInvoke_CrossFormatErrorBodyCountsForTheBreaker(t *testing.T) {
+	outage := `{"error":{"code":502,"message":"Provider returned error"}}`
+	for _, sourceFormat := range []string{"", "anthropic"} {
+		client := providermocks.NewClient(t)
+		client.EXPECT().Completions(mock.Anything, mock.Anything, mock.Anything).Return([]byte(outage), nil).Once()
+		locator := factorymocks.NewProviderLocator(t)
+		locator.EXPECT().Get("openai").Return(client, nil).Once()
+		inv := appproxy.NewProviderInvoker(locator, adapter.NewRegistry(), newTestLogger())
+
+		body := openaiRequestBody
+		if sourceFormat == "anthropic" {
+			body = anthropicRequestWithModel("gpt-4o")
+		}
+		req := &infracontext.RequestContext{Body: []byte(body), SourceFormat: sourceFormat}
+		resp, err := inv.Invoke(context.Background(), apiKeyTarget("openai"), req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		assert.Equal(t, routingdomain.CallFailure, appproxy.BreakerResult(resp).Kind,
+			"client format %q: the provider's own 2xx error counts whatever the client speaks", sourceFormat)
+	}
 }

@@ -132,8 +132,18 @@ func headerString(headers eventstream.Headers, name string) string {
 // IsBedrockExceptionFrame reports whether raw is an exception frame: Bedrock
 // failing a stream after its 200 went out.
 func IsBedrockExceptionFrame(raw []byte) bool {
+	_, ok := BedrockExceptionType(raw)
+	return ok
+}
+
+// BedrockExceptionType returns the exception type of a Bedrock exception
+// frame, such as "throttlingException", and false when raw is not one.
+func BedrockExceptionType(raw []byte) (string, bool) {
 	msg, err := eventstream.NewDecoder().Decode(bytes.NewReader(raw), nil)
-	return err == nil && headerString(msg.Headers, eventHeaderMessageType) == eventMessageTypeError
+	if err != nil || headerString(msg.Headers, eventHeaderMessageType) != eventMessageTypeError {
+		return "", false
+	}
+	return headerString(msg.Headers, eventHeaderExceptionType), true
 }
 
 // BedrockExceptionFrame encodes the exception frame Bedrock itself sends when

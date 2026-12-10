@@ -25,7 +25,7 @@ import (
 func TestUpstreamStreamErrorDecoderFailure(t *testing.T) {
 	t.Parallel()
 	assert.False(t, (*UpstreamStreamError)(nil).DecoderFailure())
-	assert.False(t, failedStreamEvent("Anthropic").UpstreamError.DecoderFailure())
+	assert.False(t, failedStreamEvent("Anthropic", "").UpstreamError.DecoderFailure())
 	failure := invalidStreamEvent("Anthropic").UpstreamError
 	assert.True(t, failure.DecoderFailure())
 	assert.Equal(t, InvalidStreamEventType, failure.Type)

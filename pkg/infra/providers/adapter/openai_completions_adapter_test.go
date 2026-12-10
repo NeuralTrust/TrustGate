@@ -349,13 +349,13 @@ func TestDecodeCompletionsStreamChunk_UpstreamError(t *testing.T) {
 		{
 			name:     "error object",
 			chunk:    `{"error":{"message":"The server had an error","type":"server_error","code":"internal"}}`,
-			want:     &UpstreamStreamError{Type: "server_error", Code: "internal", Message: "The server had an error"},
+			want:     &UpstreamStreamError{Type: "server_error", Code: "internal", Message: "The server had an error", Cause: "server_error internal"},
 			wantOnly: true,
 		},
 		{
 			name:     "numeric code as OpenRouter sends it",
 			chunk:    `{"id":"gen-1","object":"chat.completion.chunk","choices":[],"error":{"code":502,"message":"Provider returned error"}}`,
-			want:     &UpstreamStreamError{Code: "502", Message: "Provider returned error"},
+			want:     &UpstreamStreamError{Code: "502", Message: "Provider returned error", Cause: "502"},
 			wantOnly: true,
 		},
 		{
@@ -368,7 +368,7 @@ func TestDecodeCompletionsStreamChunk_UpstreamError(t *testing.T) {
 			name: "error with the failure finish and usage",
 			chunk: `{"id":"gen-1","object":"chat.completion.chunk","error":{"code":502,"message":"Provider returned error"},` +
 				`"choices":[{"index":0,"delta":{},"finish_reason":"error"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}`,
-			want:       &UpstreamStreamError{Code: "502", Message: "Provider returned error"},
+			want:       &UpstreamStreamError{Code: "502", Message: "Provider returned error", Cause: "502"},
 			wantFinish: "error",
 			wantUsage:  true,
 		},

@@ -75,8 +75,8 @@ type passthroughEnd struct {
 	reached bool
 }
 
-// newPassthroughEnd returns the tracker for a same-format stream from target,
-// or nil when the gateway does not hold that wire format to a terminal.
+// newPassthroughEnd returns the tracker for a stream from target, or nil when
+// the gateway does not hold that wire format to a terminal.
 func newPassthroughEnd(target adapter.Format) *passthroughEnd {
 	switch {
 	case adapter.IsSameWireFormat(target, adapter.FormatOpenAI),
