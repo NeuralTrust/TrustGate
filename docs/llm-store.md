@@ -288,6 +288,13 @@ upstream accounts. `trustgate_list_agents` and `trustgate_call_agent` reach the
 A2A agents published to the owner (see "Agents in the Employee portal" in
 `docs/a2a.md`).
 
+`store` is a reserved consumer slug, not a dedicated route: `/store/v1/*` is
+served by the proxy plane's catch-all handler (`app.All("/*")` in
+`pkg/server/router/proxy_router.go`, which picks the personal consumer in
+`pkg/api/handler/http/proxy`), and `/store/mcp` by the MCP plane's wildcard
+routes (`pkg/server/router/mcp_router.go`), where the path resolver answers the
+slug with the synthetic Store consumer (`pkg/app/consumer/path_resolver.go`).
+
 - The principal is the key's owner (`subject` = `owner_id`), method
   `personal_key`, with the groups recorded by `PUT …/auths/{auth_id}/groups` as
   its `groups` claim and the owner's email as its `email` claim. Unlike an application key's, nothing renames it to an
@@ -341,20 +348,15 @@ key is never shown to the model.
   one-time proof the token endpoint refuses (`BrowserSignIn`).
 - **The page.** A cookie per link binds the browser; every form carries a CSRF
   token and a cross-site post is refused (`Sec-Fetch-Site`). Showing a secret,
-  or revoking, spends the link. Changes count against the Portal's budget, 10
-  an hour per person and gateway.
+  or revoking, spends the link.
 - **Writes.** The MCP plane has no database in production: it writes the key
   through the control plane over config sync (`PersonalKeys` gRPC service,
   scoped like the Store's installs). A new key gets the groups and the email
   the browser's sign-in carried as its owner's.
-- **The console.** With `CONSOLE_EVENTS_URL` set, the control plane posts each
-  change to the console (`POST /api/internal/trustgate/personal-key-events`),
-  signed with `SERVER_SECRET_KEY` (the console's `AGENTGATEWAY_JWT_SECRET`):
-  `X-TrustGate-Timestamp` and `X-TrustGate-Signature: v1=hex(HMAC-SHA256(secret,
-  "trustgate.console-events.v1." + timestamp + "." + body))`. The console audits
-  it as the Portal does and reconciles the gateway, which links a new key to
-  its models. Unset, a new key opens the MCP Store at once and reaches its
-  models on the console's next reconcile.
+- **The console.** When `CONSOLE_EVENTS_URL` is set, the control plane posts
+  each change to the console as a signed event (signed with `SERVER_SECRET_KEY`).
+  Unset, a new key opens the MCP Store at once and reaches its models on the
+  console's next reconcile.
 
 ### Requesting models from the Store
 
@@ -376,14 +378,11 @@ exactly as the Portal's; the Store files them there.
   it files the request; a sent or settled request spends the link. Like the MCP
   request form, the link alone authorises the request for its owner, which an
   administrator still decides.
-- **The console.** Both steps go to `CONSOLE_MODEL_REQUESTS_URL`
-  (`POST /api/internal/trustgate/llm-access-requests`), signed as the personal
-  key events are, with `{"action": "check" | "file", "team_id", "gateway_id",
-  "user_id", "provider" | "registry_id", "reason"}`. The console applies the
-  Portal's rules and its rate limit (10 an hour per person and gateway) and
-  answers `{"status": "ok" | "choose_registry" | "requested" | "has_access" |
-  "already_requested" | "unknown_provider" | "unavailable" | "rate_limited",
-  …}`. Unset, the Store offers no request tool and users ask from the Portal.
+- **The console.** When `CONSOLE_MODEL_REQUESTS_URL` is set, both steps are
+  signed requests to the console, which applies the Portal's rules and answers `ok`,
+  `choose_registry`, `requested`, `has_access`, `already_requested`,
+  `unknown_provider`, `unavailable` or `rate_limited`. Unset, the Store offers
+  no request tool and users ask from the Portal.
 
 ## Hybrid gateways
 
@@ -406,8 +405,7 @@ personal key:
 | `data_plane_outdated` | An instance reports a version below `min_version`; `lowest_version` names the oldest. |
 
 Access and keys can be written whatever the answer: on an older plane they are
-inert and take effect when it is upgraded. The console does not set group
-limits or key budgets on hybrid gateways yet.
+inert and take effect when it is upgraded.
 
 ## Errors
 
@@ -674,76 +672,10 @@ An attach, detach, priority change, rotation or revocation takes effect on the
 next snapshot apply there, and on the next `InvalidateGatewayDataEvent` on the
 full plane.
 
-## Rollout and rollback
-
-Every plane (admin, proxy, MCP, DB-less) must run a build with the LLM Store
-before the app creates the first personal consumer: an older data plane ignores
-`audience`, `owner_id` and the links, and would serve a personal consumer at its
-slug. Create `partition: key` policies only once every plane understands them.
-Set key budgets, and create `key_budgets` policies, only once every plane runs a
-build with key budgets: an older plane ignores `budget` and `key_budgets` and
-refuses a policy with no limit of its own.
-
-Group keys and group budgets need every plane on a build that has them
-before the console issues the first group key: an older plane reads a group
-key as a personal key (it ignores `group_id`), so it gives it its owner's
-whole MCP Store and holds it to no group budget. The admin plane runs the
-migrations that add `auths.group_id` and `auths.group_name` (and swap the
-unique index to one key per owner and group) and `key_group_budgets`. Set
-`CONSOLE_EVENTS_URL` on the proxy planes too, for the budget events.
-
-To roll back: disable the `partition: key` policies (budgets can stay: nothing
-reads them without such a policy), then
-`UPDATE consumers SET active = false WHERE audience = 'personal';` before an
-older binary serves, and optionally delete the owned keys and their links. The
-columns can stay. Rolling back the group key migration deletes every group
-key with its links, then restores one key per owner.
-
 ## Out of scope
 
 - The Files API on `/store/v1` (404, see Request routing).
 - Personal keys on `/<slug>/v1` and on MCP paths other than `/store/mcp`: they
   answer as unknown keys.
-- Traffic labeling of `/store/v1` requests, and the playground on personal
-  consumers.
-- The grants, the reconcile and the UI, which live in the app.
 - Admin consumer responses keep listing every linked key in `auth_ids`; the link
   attributes are not exposed.
-
-## Release notes
-
-What changes for a deployment that never creates a personal consumer or a
-personal key, OSS included. Everything else in this document is inert until
-the first personal consumer exists.
-
-| # | Change | Before |
-|---|---|---|
-| a | An application key whose `expires_at` has passed gets 401 on `/<slug>/v1/*`. An expired key attached to another consumer also gets 401. | The key kept working; on another consumer it got 403. |
-| b | `InvalidateGatewayDataEvent` clears the whole `auth_key` cache and the new unknown-key cache (30 s) on every full-plane replica, so a rotation or a revocation stops the old secret on every replica at once. | Other replicas kept resolving the old secret for up to 5 minutes. |
-| c | Usage events carry `auth_id`, and OTLP records `trustgate.auth.id`, on LLM proxy requests authenticated by an API key. | No auth id. |
-| d | Admin consumer responses always carry `audience` (`application` for every existing consumer). | No `audience` field. |
-| e | `whoami` on the fixed host resolves a gateway only from an enabled, unexpired application or personal key. A disabled or expired key answers like an unknown key. | Any key the key finder returned resolved its gateway, including a disabled one still in its cache. |
-| f | `POST /v1/gateways/{gateway_id}/consumers/{consumer_id}/auths/{auth_id}` parses a non-empty body as link attributes: malformed JSON answers 422, and link attributes on an application consumer answer 422. No body behaves as before. | The body was ignored. |
-| g | Deleting a registry that holds a personal consumer's last primary default model answers 422 `validation_failed`, like detaching it. | Personal consumers are new; an earlier build of this change answered 409 `has_dependents`. |
-| h | The MCP connect ticket re-check refuses an expired or personal key. | Only enabled, type and gateway were checked. |
-| i | `token_rate_limiter` gains `partition: key`, the `calendar_month` and `calendar_day` windows and the hard limits (503 `budget_unavailable`, 403 `model_unpriced`). All are opt-in: a policy without `partition` counts, fails open and prices exactly as before. | — |
-| j | `GET /v1/gateways/{gateway_id}/auths` reads `owned`: `true` lists personal keys only, `owned` together with `owner_id` answers 422 `invalid_filter`, and a value that is not a boolean answers 422 `invalid_filter`. Admin auth responses carry `budget` on a personal key that has one. `PUT …/auths/{auth_id}/budget` is new, and `auths` gains a nullable `budget` column. `token_rate_limiter` gains `key_budgets` (needs `partition: key`): such a policy holds each key to its budget and may have no `aggregate`, `rules`, `window` or `cost_cap`; every other policy still needs one, and no other policy reads key budgets. | `owned` was ignored, and a policy had no way to read a key's budget. |
-| k | `POST …/auths/{auth_id}/rotate` writes the new secret only while the stored one is the secret it read: of two rotations of the same key racing each other, the second answers 409 `conflict` and changes nothing. | Both answered 200; the secret the first one returned was already dead. |
-| l | The LLM Store migrations wait at most 5 s for a table lock (`lock_timeout`); one that cannot get it fails and the rollout retries it, instead of queueing every later read and write on `consumers`, `auths` or `consumer_auth` behind it. | — |
-| m | `auths` gains a nullable `owner_groups` column and `PUT …/auths/{auth_id}/groups` is new. A personal key is accepted on `/store/mcp` as its owner, and `whoami` describes one (`key.personal`) instead of refusing it. Application keys and every other MCP path are unchanged. | A personal key answered 401 on every MCP path and on `whoami`. |
-| n | The MCP Store offers `trustgate_store_personal_key` and serves `/store/mcp/personal-key` (and `/return`) where a key can be issued. The config-sync listener gains the `PersonalKeys` service; `CONSOLE_EVENTS_URL` is new and optional. Deploy the control plane first: against an older one a DB-less data plane's page answers 500, since the control plane does not know the `PersonalKeys` service yet. | — |
-| o | `auths` gains a nullable `owner_email` column. A personal key records its owner's email when the Portal or the Store's personal key page creates it, and `PUT …/auths/{auth_id}/groups` takes an optional `email`; admin auth responses carry `owner_email`. Requests made with the key carry it as the principal's email. `CreatePersonalKeyRequest` gains `email` (config sync), which an older control plane ignores. | A personal key's requests showed its owner's user id. |
-| p | `DELETE …/store/principal/connections/{registry_id}` is new. A tool call refused because the caller's account is missing drops that server's cached tools, prompts and resources lists for the caller. | A revoked account's server kept being listed as ready, its tools refused, until the 5-minute discovery cache expired. |
-| q | The MCP Store offers `trustgate_store_models`. The personal key page's "Use it" is one code card (tabs, Copy, numbered and coloured lines), and its MCP config no longer escapes `<your-api-key>`. | The snippets were three `<details>` whose lines each drew their own box. |
-| r | Store session tokens carry `mcp_client` (the OAuth client they were issued to; not `client_id`, which auth bindings read), and a connect link minted from one names that app: the connected page offers "Close and go back to <app>", and says to switch back when the browser keeps the tab. TrustGuard evaluates carry `attributes.consumer {id, name}`. | The page said "go back to your assistant"; TrustGuard got the consumer id only. |
-| s | The MCP Store offers `trustgate_store_request_models` and serves `/store/mcp/request-models`, where a person files a request for a provider's models with their own reason; the console takes it at `CONSOLE_MODEL_REQUESTS_URL` (new, optional) and Access → Approvals decides it. `trustgate_store_models` points at it. Deploy the console first: the Store checks every request with it. | Models could only be requested from the Portal. |
-
-| t | `auths` gains nullable `group_id` and `group_name`, and the one-personal-key-per-owner index becomes one per owner and group. `POST …/store/users/{user_id}/llm-key` takes `group_id` and `group_name`; `GET …/auths?owner_id=` lists every key of the owner; `PUT …/auths/{auth_id}/groups` takes `group_name` (422 `personal_key` for a key with no group); `GET …/store/principal/llm-keys`, `POST …/llm-keys/{auth_id}/rotate` and `DELETE …/llm-keys/{auth_id}` are new. Auth and personal key responses carry `group_id` and `group_name`. | One personal key per owner; `owner_id=` found that one key. |
-| u | A personal key's `expires_at` is optional (no expiry) and may be up to 366 days away; a rotation takes `"never_expires": true`. The Store's personal key page still issues 90-day keys. | Every personal key expired within 90 days. |
-| v | A group key opens the MCP Store as its group (the group's access policy and grants only). | — |
-| w | LLM events carry `auth_kind` (`trustgate.auth.kind`) on requests an API key authenticated, and `auth_group_id` (`trustgate.auth.group_id`) for a group key. Personal key events gain `group_id`. | No key kind or group. |
-| x | `key_group_budgets` and the `…/key-groups` admin routes are new; the config snapshot carries `key_group_budgets`. A group key over its group's budget answers 429 `budget_exceeded` (`block`) on `/store/v1`, and the proxies post `key_group_budget_reached` to `CONSOLE_EVENTS_URL`. Nothing changes for a gateway with no group budget. | — |
-| y | `token_rate_limiter` counter keys name the measure (`tokens:total`, `tokens:input`, `tokens:output` or `dollars`) and a rolling window's length, so editing a policy's `unit`, `counting` or window starts a fresh counter; editing only `max` keeps the usage. Until 2027-02-01 a counter of the previous release is carried into its new key once, unless the policy counts in another measure by then, and the previous release's key is left in place. A counter whose policy changed its unit or counting under the previous release already mixes both and is carried as it is, until its window ends; to start such a policy afresh, before the deploy set `trl:<policy>:legacy-measure` to `none` with an expiry after 2027-02-01, or delete its `trl:<policy>:*` keys. A Redis error while carrying a counter on the read before a request answers 503 `budget_unavailable` on a `partition: key` policy in a blocking mode; any other failed carry logs `token_rate_limiter: legacy counter not carried over` (no `failed_open` record), and the counter goes on without the carried total. A rollback reads the previous release's keys, so it misses what the new release counted since the deploy. | Editing the unit kept the counter, reading tokens as micro-USD or the reverse, and a new rolling window kept the old one's expiry. |
-
-Roll back (a) by reverting it. After rolling back (y), budgets miss what the
-new release counted since the deploy; the rest needs no action.
