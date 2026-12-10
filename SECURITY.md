@@ -25,9 +25,7 @@ vulnerability.** Public reports put every user at risk before a fix exists.
 
 Report it through NeuralTrust support. Email
 [support@neuraltrust.ai](mailto:support@neuraltrust.ai) or open a request in the
-[Support Portal](https://support.neuraltrust.ai), or use GitHub's
-[Report a vulnerability](https://github.com/NeuralTrust/TrustGate/security/advisories/new)
-form. Use a clear subject, for
+[Support Portal](https://support.neuraltrust.ai). Use a clear subject, for
 example "Security vulnerability in TrustGate". Send the details by email or in
 the private portal request, never in a public GitHub issue.
 
