@@ -26,7 +26,7 @@ covers what each dialect keeps across providers.
 
 ## Model types
 
-Text models (Chat Completions, Responses and Messages) work with every provider below.
+Text models (Chat Completions, Responses, Messages, Cohere Chat and Gemini) work with every provider below.
 The other types are served by the providers that offer them:
 
 | Model type | Endpoints | Providers |
@@ -77,8 +77,9 @@ stages before and after the request and the response, including on each streamed
 | Tool governance | Tool Injection |
 | Guardrails | TrustGuard, OpenAI Moderation, Azure Content Safety, AWS Bedrock Guardrail, Google Model Armor, Alinia, Regex Replace |
 
-Each policy can enforce, observe (a dry run that still records), or, for rate
-limits, throttle. Reference: [Policies](https://docs.neuraltrust.ai/trustgate/policies/overview).
+Most policies can enforce or observe (a dry run that still records);
+Per-Tool Rate Limiter and Tool Injection only enforce, and Rate Limiter can also
+throttle. Reference: [Policies](https://docs.neuraltrust.ai/trustgate/policies/overview).
 
 Traffic labels, which classify requests without blocking them, are a gateway
 feature rather than a policy: see [traffic-labels.md](traffic-labels.md).

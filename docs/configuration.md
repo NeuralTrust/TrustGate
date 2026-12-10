@@ -10,7 +10,7 @@ documents most of them. The ones you are most likely to set:
 | Variable | Default | Purpose |
 |---|---|---|
 | `SERVER_ADMIN_PORT`, `SERVER_PROXY_PORT`, `SERVER_MCP_PORT`, `SERVER_AGENT_PORT` | `8080`, `8081`, `8082`, `8084` | Plane ports. |
-| `SERVER_SECRET_KEY` | — | Signs admin tokens and encrypts stored credentials. At least 32 bytes (`openssl rand -base64 32`). Changing it makes stored credentials unreadable. |
+| `SERVER_SECRET_KEY` | — (`make up` seeds one) | Signs admin tokens and encrypts stored credentials. At least 32 bytes (`openssl rand -base64 32`). Changing it makes stored credentials unreadable. |
 | `SERVER_ADMIN_HOST` | every interface | Bind the admin API to one address, such as `127.0.0.1`. |
 | `SERVER_ADMIN_TLS_CERT_FILE`, `SERVER_ADMIN_TLS_KEY_FILE` | unset | Serve the admin API over HTTPS. |
 | `DB_*`, `REDIS_*` | localhost | Postgres and Redis. |

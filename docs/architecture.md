@@ -52,12 +52,14 @@ flowchart LR
     AGENT --> A2A
     PROXY -.-> GUARD
     MCP -.-> GUARD
+    AGENT -.-> GUARD
     TG -.-> OTEL
     ADMIN -. config .-> PROXY
     ADMIN -. config .-> MCP
     ADMIN -. config .-> AGENT
     ADMIN --- PG
     PROXY --- RD
+    AGENT --- RD
 ```
 
 | Plane | Port | Responsibilities |

@@ -613,7 +613,7 @@ credentials only to that host over HTTPS.
   `token_exchange` there is no user at registration, so `card_auth`
   (`client_credentials` on AgentCore, `cloud` on Foundry) names the
   application credential that reads it.
-- On multi-tenant deployments an assumed AWS role needs `external_id` (422 otherwise).
+- On the shared data plane (`INSTANCE_DEPLOYMENT_TYPE=saas`), AWS credentials must be static keys or an assumed role with `external_id` (422 otherwise); gateways served by their own data plane are exempt.
 - AgentCore: the gateway generates `X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`
   per context and keeps it with the context's owner. JSON-RPC errors are read
   from non-2xx answers; `-32054` "Session operation in progress" is retried
