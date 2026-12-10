@@ -82,3 +82,23 @@ func TestCost_MarshalJSON_KeepsZeroSavingsAndOmitsAbsent(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(notRouted), "savings_usd")
 }
+
+func TestCost_MarshalJSON_SourceSavingsKeepZeroAndOmitAbsent(t *testing.T) {
+	zero := events.DecimalFloat(0)
+	saved := events.DecimalFloat(7.5e-4)
+	data, err := json.Marshal(events.Cost{Currency: "USD", CompressionSavingsUsd: &saved, CacheSavingsUsd: &zero})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"prompt_usd": 0,
+		"completion_usd": 0,
+		"total_usd": 0,
+		"compression_savings_usd": 0.00075,
+		"cache_savings_usd": 0,
+		"currency": "USD"
+	}`, string(data))
+
+	none, err := json.Marshal(events.Cost{Currency: "USD"})
+	require.NoError(t, err)
+	assert.NotContains(t, string(none), "compression_savings_usd")
+	assert.NotContains(t, string(none), "cache_savings_usd")
+}

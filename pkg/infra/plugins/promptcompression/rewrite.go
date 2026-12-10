@@ -16,15 +16,22 @@ package promptcompression
 
 import "github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 
+type rewriteResult struct {
+	Body     []byte
+	Changed  bool
+	CharsIn  int
+	CharsOut int
+}
+
 // rewriteRequest compresses the canonical request in place and grafts the
 // change onto the original body.
 // Because every transform is deterministic and applied uniformly to the whole
 // conversation, a message compresses to the same bytes on every turn, so
 // provider prompt-cache prefixes stay stable across requests.
-func rewriteRequest(reg *adapter.Registry, format adapter.Format, original []byte, creq *adapter.CanonicalRequest, cfg Settings) ([]byte, bool, error) {
+func rewriteRequest(reg *adapter.Registry, format adapter.Format, original []byte, creq *adapter.CanonicalRequest, cfg Settings) (rewriteResult, error) {
 	adp, err := reg.GetAdapter(format)
 	if err != nil {
-		return nil, false, err
+		return rewriteResult{}, err
 	}
 	baseline := creq.Clone()
 	changed := false
@@ -58,12 +65,13 @@ func rewriteRequest(reg *adapter.Registry, format adapter.Format, original []byt
 			}
 		}
 	}
+	charsIn := contentChars(baseline)
 	if !changed {
-		return nil, false, nil
+		return rewriteResult{CharsIn: charsIn, CharsOut: charsIn}, nil
 	}
 	body, err := adapter.GraftChangedFields(adp, original, baseline, creq)
 	if err != nil {
-		return nil, false, err
+		return rewriteResult{}, err
 	}
-	return body, true, nil
+	return rewriteResult{Body: body, Changed: true, CharsIn: charsIn, CharsOut: contentChars(creq)}, nil
 }
