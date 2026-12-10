@@ -25,7 +25,6 @@ specifications. Back to the [project README](../README.md).
 | [architecture.md](architecture.md) | The planes, how they connect, Config Sync listeners, and the code layout. |
 | [consumers-identity-model.md](consumers-identity-model.md) | The consumer and identity model: who a caller is and how that is resolved. |
 | [applications-model.md](applications-model.md) | Applications as the unit a team builds, across the LLM and MCP planes. |
-| [design/rate-limiting.md](design/rate-limiting.md) | Rate limiting: what is counted, where the counters live and how a request is decided. |
 
 ## LLM proxy
 
