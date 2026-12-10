@@ -193,6 +193,10 @@ func (b *Registry) Provider() string {
 	return b.LLMTarget.Provider
 }
 
+func (b *Registry) BedrockRegion() string {
+	return b.LLMTarget.BedrockRegion()
+}
+
 func (b *Registry) ProviderOptions() map[string]any {
 	if b.LLMTarget == nil {
 		return nil

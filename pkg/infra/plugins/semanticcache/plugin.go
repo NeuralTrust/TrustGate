@@ -621,7 +621,6 @@ type cacheRoute struct {
 	fallback  bool
 }
 
-// metadataCacheRoute holds the cacheRoute pinned at pre_request.
 const metadataCacheRoute = "semantic_cache.route"
 
 // pinCacheRoute records, at pre_request, the registry and provider the lookup
@@ -649,7 +648,8 @@ func pinnedCacheRoute(req *infracontext.RequestContext) (cacheRoute, bool) {
 	return route, true
 }
 
-// requestFormat is the provider format the request body is decoded with.
+// requestFormat prefers the pinned route's provider, so post_response decodes
+// the body in the format the pre_request lookup used.
 func requestFormat(req *infracontext.RequestContext) string {
 	if req == nil {
 		return ""

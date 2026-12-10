@@ -102,7 +102,7 @@ func TestLBConfig_ValidateGroups(t *testing.T) {
 			config: f.pool(algorithm.LowestLatency,
 				LBPoolMember{RegistryID: f.west, Model: groupProfileWest, Group: "claude sonnet"},
 			),
-			wantErr: `members[0].group "claude sonnet" must be at most`,
+			wantErr: `members[0].group must be at most`,
 		},
 		{
 			name: "group starting with a dash",
@@ -157,6 +157,15 @@ func TestLBConfig_ValidateGroups(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.wantErr)
 		})
 	}
+}
+
+func TestLBConfig_InvalidGroupLabelIsNotEchoed(t *testing.T) {
+	t.Parallel()
+	f := newGroupFixture()
+	label := strings.Repeat("x ", MaxLBGroupLength)
+	err := f.pool(algorithm.LowestLatency, LBPoolMember{RegistryID: f.west, Model: groupProfileWest, Group: label}).Validate(f.policies)
+	require.ErrorIs(t, err, ErrInvalidLBConfig)
+	assert.NotContains(t, err.Error(), label)
 }
 
 func TestLBConfig_ValidateGroupsSkipsDisabledPool(t *testing.T) {
