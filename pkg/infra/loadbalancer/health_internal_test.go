@@ -14,7 +14,24 @@
 
 package loadbalancer
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
+	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
+	cachemocks "github.com/NeuralTrust/TrustGate/pkg/infra/cache/mocks"
+)
 
 func TestParseHealthy(t *testing.T) {
 	t.Parallel()
@@ -63,4 +80,84 @@ func TestIsHealthy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHealthRetryInterval(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		checks *registry.HealthChecks
+		want   time.Duration
+	}{
+		{name: "no health checks", checks: nil, want: defaultHealthRetryInterval},
+		{name: "zero interval", checks: &registry.HealthChecks{Passive: true, Threshold: 1}, want: defaultHealthRetryInterval},
+		{name: "registry interval", checks: &registry.HealthChecks{Passive: true, Threshold: 1, Interval: 120}, want: 2 * time.Minute},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b, err := registry.NewLLMRegistry(
+				ids.New[ids.GatewayKind](),
+				"interval",
+				"",
+				&registry.LLMTarget{Provider: "openai", Auth: registry.NewAPIKeyAuth("sk-1")},
+			)
+			if err != nil {
+				t.Fatalf("NewLLMRegistry error: %v", err)
+			}
+			b.LLMTarget.HealthChecks = tc.checks
+			if got := healthRetryInterval(b); got != tc.want {
+				t.Fatalf("healthRetryInterval() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHealthMap_ReadmitsAfterTheIntervalForEveryAlgorithm(t *testing.T) {
+	t.Parallel()
+	for _, alg := range []string{AlgorithmRoundRobin, AlgorithmRandom, AlgorithmWeightedRoundRobin, AlgorithmLeastConnections, AlgorithmSemantic} {
+		alg := alg
+		t.Run(alg, func(t *testing.T) {
+			t.Parallel()
+			mr := miniredis.RunT(t)
+			rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+			t.Cleanup(func() { _ = rdb.Close() })
+			cacheClient := cachemocks.NewClient(t)
+			cacheClient.EXPECT().RedisClient().Return(rdb).Maybe()
+
+			recent, expired := newInternalBackend(t, "recent"), newInternalBackend(t, "expired")
+			lb, err := NewLoadBalancer(NewBaseFactory(nil, nil, nil, nil, nil), Pool{
+				Routes:    []routingdomain.Route{routingdomain.RouteForRegistry(recent), routingdomain.RouteForRegistry(expired)},
+				Algorithm: alg,
+			}, slog.New(slog.NewTextHandler(io.Discard, nil)), cacheClient)
+			require.NoError(t, err)
+			t.Cleanup(lb.Close)
+			markInternalDown(t, mr, recent, time.Now().Add(-time.Second))
+			markInternalDown(t, mr, expired, time.Now().Add(-time.Minute))
+
+			health := lb.healthMap(context.Background())
+			assert.False(t, isHealthy(health, recent.ID.String()), "inside its retry interval")
+			assert.True(t, isHealthy(health, expired.ID.String()), "past its retry interval")
+		})
+	}
+}
+
+func newInternalBackend(t *testing.T, name string) *registry.Registry {
+	t.Helper()
+	b, err := registry.NewLLMRegistry(
+		ids.New[ids.GatewayKind](),
+		name,
+		"",
+		&registry.LLMTarget{Provider: "openai", Auth: registry.NewAPIKeyAuth("sk-1")},
+	)
+	require.NoError(t, err)
+	return b
+}
+
+func markInternalDown(t *testing.T, mr *miniredis.Miniredis, reg *registry.Registry, since time.Time) {
+	t.Helper()
+	status, err := json.Marshal(HealthStatus{Healthy: false, LastCheck: since, Failures: 1})
+	require.NoError(t, err)
+	require.NoError(t, mr.Set(healthKey(reg.ID.String()), string(status)))
 }
