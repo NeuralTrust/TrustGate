@@ -122,7 +122,7 @@ must not lower the floors.
 `trustgate.mcp.unknown_tool_calls` measure the ranking on real traffic: empty
 searches, where the search put the tool the caller then called, calls to tools
 the search did not return, calls to tools that do not exist. See
-[operational metrics](../operational-metrics.md).
+[operational metrics](../telemetry/operational-metrics.md).
 
 The ranking only orders. A listing without a query returns every tool, and a
 call by exact name reaches a tool whether or not a search returned it.

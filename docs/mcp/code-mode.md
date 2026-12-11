@@ -313,7 +313,7 @@ Provider shows for it.
   Each call that reached its tool is a request: resolved to a server and
   answered, with a result or a tool error. Calls refused by a policy or for a
   name nobody serves are not counted.
-- **Metrics** (see [operational metrics](../operational-metrics.md)):
+- **Metrics** (see [operational metrics](../telemetry/operational-metrics.md)):
   - `trustgate.mcp.code.programs` by `surface`, `tool` and `result`
   - `trustgate.mcp.code.program_duration`
   - `trustgate.mcp.code.program_calls`

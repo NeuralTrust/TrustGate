@@ -15,9 +15,9 @@ docs/
   llm-proxy/       sessions, caching, routing, pricing, traffic labels, the LLM Store
   mcp/             the MCP plane: tools, Code Mode, credentials, OpenAPI, Google Workspace
   policies/        MCP scope and the order plugins run in
-  telemetry/       the OTLP record contract and example records
+  telemetry/       the OTLP record contract, example records and the operational metrics
   a2a.md           the A2A agent plane
-  error-codes.md  operational-metrics.md
+  error-codes.md
   openapi.json  swagger.*  docs.go  openapi.go   generated API specifications and their tests
 ```
 
@@ -79,7 +79,7 @@ The policy catalog itself is in [reference.md](reference.md#policies).
 | [telemetry/otlp-metadata-contract.md](telemetry/otlp-metadata-contract.md) | The OTLP record emitted for each request: attributes, latency and savings semantics, the raw stream, severity and the traffic labels event. |
 | [telemetry/policy-chain-extras.md](telemetry/policy-chain-extras.md) | The values a policy records in its policy chain entry when it fails, degrades or is skipped. |
 | [telemetry/examples/README.md](telemetry/examples/README.md) | Example OTLP records for each export sink. |
-| [operational-metrics.md](operational-metrics.md) | Operational metrics and traces. |
+| [telemetry/operational-metrics.md](telemetry/operational-metrics.md) | Operational metrics and traces. |
 
 ## API specifications
 
