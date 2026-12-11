@@ -17,9 +17,9 @@ documents most of them. The ones you are most likely to set:
 | `PROVIDER_REQUEST_TIMEOUT` | `60s` (`.env.example` sets `300s`) | Upper bound on a provider call. |
 | `PROVIDER_MAX_RETRIES` | `0` | Extra attempts on the same backend after a transport error, 5xx, 429 or 408. Timeouts are never retried. |
 | `OUTBOUND_ALLOW_PRIVATE_NETWORKS` | `true` | Set to `false` on multi-tenant deployments so that gateway configuration cannot target private or internal network addresses. |
-| `RATE_LIMIT_ENABLED`, `RATE_LIMIT_SYNC_INTERVAL`, `RATE_LIMIT_SYNC_TIMEOUT`, `RATE_LIMIT_COLD_READ_TIMEOUT`, `RATE_LIMIT_FAILED_RETENTION` | `true`, `1s`, `200ms`, `1s`, `30s` | The per-tenant plan limiter and its background sync to Redis. See [plan rate limiting](architecture/plan-rate-limiting.md). |
-| `CONSOLE_EVENTS_URL` | unset | Where the gateway posts signed events: personal keys created, rotated or revoked on the MCP Store, and the first time a group budget's monthly limit is reached. Empty: it posts nothing. See [LLM Store](llm-proxy/llm-store.md). |
-| `CONSOLE_MODEL_REQUESTS_URL` | unset | Where the Store's model-request tool asks about a request for a provider's models and files it, signed like the events. Empty: the Store offers no request tool. See [LLM Store](llm-proxy/llm-store.md). |
+| `RATE_LIMIT_ENABLED`, `RATE_LIMIT_SYNC_INTERVAL`, `RATE_LIMIT_SYNC_TIMEOUT`, `RATE_LIMIT_COLD_READ_TIMEOUT`, `RATE_LIMIT_FAILED_RETENTION` | `true`, `1s`, `200ms`, `1s`, `30s` | The per-tenant plan limiter and its background sync to Redis. |
+| `CONSOLE_EVENTS_URL` | unset | Where the gateway posts signed events: personal keys created, rotated or revoked on the MCP Store, and the first time a group budget's monthly limit is reached. Empty: it posts nothing. |
+| `CONSOLE_MODEL_REQUESTS_URL` | unset | Where the Store's model-request tool asks about a request for a provider's models and files it, signed like the events. Empty: the `request` action of `trustgate_access` is not offered. |
 | `LOG_LEVEL`, `LOG_FORMAT` | `INFO`, `json` | At `INFO`, one `http access` line per request identifies the caller, TrustGate's `trace_id` and the client's `client_trace_id`. |
 
 ## Client IP resolution
@@ -66,7 +66,7 @@ Each gateway exports a record per request to the OTLP collectors you configure:
 A record carries the application, the caller, the model, tokens, cost and
 latency. Raw-class exporters also get the payloads and the client's trace id as
 the record's own trace context, so it shows inside the caller's trace. See
-[`llm-proxy/pricing.md`](llm-proxy/pricing.md) for how cost is computed,
+[Pricing in the reference](reference.md#pricing-and-cost) for how cost is computed,
 [`config/telemetry.example.yaml`](../config/telemetry.example.yaml) for an
 example configuration, and the example records in
 [`telemetry/examples`](telemetry/examples/README.md).

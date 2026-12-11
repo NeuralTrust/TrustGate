@@ -101,7 +101,7 @@ pkg/infra/            providers, plugins, repositories, database, telemetry, Con
 pkg/server/           servers and routers per plane
 pkg/config/           environment-variable configuration
 pkg/container/        dependency-injection wiring of each plane
-pkg/runtimeconfig/    the snapshot data plane that runs without Postgres
+pkg/runtimeconfig/    config snapshot read model and Config Sync client for DB-less data planes
 pkg/metrics/          storage schema of the telemetry rows
 config/               telemetry exporter and collector configuration
 seed/                 the MCP server catalog

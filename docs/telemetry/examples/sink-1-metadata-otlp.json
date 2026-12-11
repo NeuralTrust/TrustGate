@@ -1,5 +1,5 @@
 {
-  "_comment": "Sink 1 — metadata OTLP exporter (exporters.metadata.otlp) — no request/response bodies. Attribute set produced by eventToRecord for an OpenAI chat completion that a TrustGuard policy flagged as pii; values are representative, not a live capture. trustgate.security and trustgate.policy_chain are JSON strings. Latencies add up: gateway_ms = total - provider - routing - blocking policies.",
+  "_comment": "Sink 1 — metadata OTLP exporter (exporters.metadata.otlp) — no request/response bodies. Representative subset of the attributes produced by eventToRecord for an OpenAI chat completion that a TrustGuard policy flagged as pii; values are representative, not a live capture. trustgate.security and trustgate.policy_chain are JSON strings. Latencies add up: gateway_ms = total - provider - routing - blocking policies.",
   "_destination": "OTEL_EXPORTER_OTLP_ENDPOINT → OpenTelemetry Collector",
   "_trace_id": "b1c8a71f-35d8-4aff-a8da-dcb78d05cac9",
   "resource": {

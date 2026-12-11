@@ -298,9 +298,8 @@ The platform client works by **injecting the credentials and hiding the fields**
    require rewriting stored registries.
 
 3. `GET /v1/mcp-servers-catalog` then reports `requires_config: false` and
-   `platform_client: true` for those three entries. The connect button skips
-   the config panel (same as DCR auto). TrustGate’s Registry UI hides Client
-   ID / Secret.
+   `platform_client: true` for those three entries. A catalog client can
+   skip the config panel (same as DCR auto) and not ask for a Client ID / Secret.
 
 4. BYO remains when:
    - the env vars are unset (self-hosted default),

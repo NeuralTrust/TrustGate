@@ -19,7 +19,7 @@ Planes are `admin`, `proxy`, `mcp`, and `agent`. Routes are `health`, `version`,
 `denied_auth`, `denied_forbidden`, `denied_throttled`, `denied_policy`,
 `client_error`, `server_error`, and `probe`.
 
-Traffic labeling (see [traffic labels](../llm-proxy/traffic-labels.md)) adds its own
+Traffic labeling adds its own
 instruments. `outcome` is their only label, so they stay bounded whatever the
 number of gateways, consumers or label sets; per-request detail lives in the
 `traffic_labels` events.
@@ -54,7 +54,7 @@ The product-event pipeline reports its own health:
   an absence of data.
 
 `trustgate_search`, the MCP gateway's search tool, reports how well it serves
-the people who use it (see [gateway tools](../mcp/gateway-tools.md)). Its labels
+the people who use it. Its labels
 are bounded: never a query, a tool name, a gateway, a consumer or a person.
 `surface` is `store` or `application` on all three.
 

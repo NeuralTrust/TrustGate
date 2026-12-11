@@ -53,6 +53,7 @@ There is no schema registry and no cross-repo contract test. **This rule and the
    `events.SchemaVersion`. Bumping that constant changes the event name for every record, so
    it is a deliberate, announced break — not the way to ship a new field.
 8. **Update the contract doc in the same change.** `docs/telemetry/otlp-metadata-contract.md`
+   (and `docs/telemetry/policy-chain-extras.md` for `extras` keys)
    is the published description of this payload; a code change that leaves it stale ships a
    lie to operators. Extend the mapping tests in the same commit.
 
@@ -90,7 +91,7 @@ a column definition in place. Note that `metrics.SchemaVersion` (storage) and
 ## Before you merge a telemetry change
 
 - [ ] No existing attribute key renamed, removed or retyped
-- [ ] New keys are constants, documented in `docs/telemetry/otlp-metadata-contract.md`
+- [ ] New keys are constants, documented in `docs/telemetry/otlp-metadata-contract.md` (`extras` keys: `docs/telemetry/policy-chain-extras.md`)
 - [ ] Metadata records still carry no body attributes; raw records still carry no metadata
 - [ ] `pkg/metrics` column list unchanged, or accompanied by a version bump + migration
 - [ ] `go test ./pkg/infra/telemetry/... ./pkg/infra/metrics/... ./pkg/metrics/...` passes

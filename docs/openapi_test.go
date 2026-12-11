@@ -180,7 +180,7 @@ func TestPolicyOpenAPIDocumentsMCPScopeAndWarnings(t *testing.T) {
 	assert.Contains(t, schemaByRef(t, document, warnedBody.Schema.Ref).Properties, "warnings")
 }
 
-// The level rule (rule 3) surfaces as a 409 on the write paths that
+// The policy level rule surfaces as a 409 on the write paths that
 // can take a level. Create is not one of them: a new policy is attached to no
 // consumer and not global, so it holds no level and its 409 stays the name
 // clash. The test pins that asymmetry, because a 409 documented on create

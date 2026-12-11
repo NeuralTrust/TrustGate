@@ -63,7 +63,7 @@ may be added, so treat a code you don't know by its HTTP status.
 | `trustgate_denied_word` | The content contains a word or phrase a policy denies. |
 | `trustgate_malicious_url` | A policy detected a malicious URL. |
 | `trustgate_policy_blocked` | A policy blocked the request or response and no more specific code applies. |
-| `trustgate_content_uninspectable` | Blocked because a policy could not inspect the content and blocks in that case (see the end of the 5xx section). |
+| `trustgate_content_uninspectable` | Blocked because a policy could not inspect the content (fail-closed; see the end of the 5xx section). |
 | `trustgate_mask_unsupported` | A policy required masking that cannot be applied on this protocol. |
 | `trustgate_model_not_allowed` | The requested model is not allowed for this caller or route. |
 | `trustgate_tool_not_allowed` | The request uses a tool that a policy does not allow. |
@@ -139,8 +139,9 @@ needs NeuralTrust's usage service; a gateway without it does not return them.
 | `trustgate_secret_unavailable` | 503 | A secret the route needs could not be resolved. |
 | `trustgate_upstream_timeout` | 504 | The upstream did not answer in time. |
 
-A third-party guardrail that gives no verdict never answers with a 5xx. What
-happens depends on why:
+A third-party guardrail that gives no verdict does not answer with a 5xx for
+that reason. (An unexpected error in a blocking `pre_response` stage is a
+different case: `trustgate_guard_failed`, 502.) What happens depends on why:
 
 - **The provider is unreachable, times out, throttles, or rejects the
   credentials or configuration** (an availability failure). The request

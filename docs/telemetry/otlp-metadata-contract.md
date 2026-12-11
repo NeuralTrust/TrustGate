@@ -64,7 +64,7 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `trustgate.end_user.name` | `end_user.name` (same conditions) |
 | `trustgate.end_user.role` | `end_user.role` (same conditions) |
 | `trustgate.end_user.source` | `end_user.source`: the convention the values came from, `trustgate`, `open_webui`, `openai_user` or `neuraltrust` (the `X-NeuralTrust-End-User` header). Same conditions |
-| `trustgate.session_id` | `session_id`: the conversation id resolved by the session middleware (see [sessions](../llm-proxy/sessions.md)). Omitted when the request belongs to no conversation, i.e. a non-Responses request whose id the gateway generated; count sessions on distinct non-empty values |
+| `trustgate.session_id` | `session_id`: the conversation id resolved by the session middleware (see [Sessions](../reference.md#sessions)). Omitted when the request belongs to no conversation, i.e. a non-Responses request whose id the gateway generated; count sessions on distinct non-empty values |
 | `trustgate.turn_id` | `turn_id` |
 | `trustgate.ip` | `ip` |
 | `trustgate.requested_model` | `request.requested_model` |
@@ -138,8 +138,8 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 
 ### Latency semantics
 
-The latency attributes split the request wall clock into five stages that can be acted on
-separately:
+The latency attributes split the request wall clock into attributes that can be acted on
+separately (four stages plus the total):
 
 | Attribute | Meaning |
 |-----------|---------|

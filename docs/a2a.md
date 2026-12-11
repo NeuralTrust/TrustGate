@@ -524,7 +524,7 @@ context ids, task state, the agent's HTTP status, outcome (`ok`, `blocked`,
 plugin, the reason, and the identity mode and subject kind (`user` or `app`),
 never the token.
 
-## Agents in the Employee portal
+## Agents on the Store
 
 People call the gateway's A2A agents from the Store and
 from an MCP client connected to the Store at `/store/mcp`, without an
@@ -567,7 +567,7 @@ apply them; a plane built before the field offers no agent.
 The Store's MCP surface does not list agent tools of its own. Agents are found
 with `trustgate_search` (kind `agent`) and called with `trustgate_call`
 `{"agent", "message" | "task_id", "context_id"?}`; see
-[Gateway tools](mcp/gateway-tools.md). The earlier names
+the gateway's own MCP tools. The earlier names
 `trustgate_list_agents` and `trustgate_call_agent` are not listed any more, but
 still answer on `tools/call` on the Store, as before.
 
@@ -627,7 +627,8 @@ credentials only to that host over HTTPS.
   `-32092` `upstream_auth_failed`.
 - Vertex speaks HTTP+JSON. Callers still use JSON-RPC 0.3 (`message/send`,
   `tasks/get`, `tasks/cancel`); the gateway calls `/v1/message:send`,
-  `/v1/tasks/{id}` and `/v1/tasks/{id}:cancel`. A call Vertex refuses as invalid (400, 422) answers
+  `/v1/tasks/{id}` and `/v1/tasks/{id}:cancel`. Not yet verified against a
+  deployed Agent Engine. A call Vertex refuses as invalid (400, 422) answers
   `-32602` with `error.data` `{"reason": "agent_rejected", "upstream_status",
   "message"}`, the agent's own message, so it is not read as the gateway's.
 - A credential the gateway cannot obtain answers `-32092` `cloud_auth_failed`.

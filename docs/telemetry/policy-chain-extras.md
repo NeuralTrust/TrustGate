@@ -210,7 +210,6 @@ refusal at the head that is not a block (above) carries a reason.
 `alinia`, `azure_content_safety`, `bedrock_guardrail`, `google_model_armor` and `openai_moderation`
 record a failure to reach a verdict the same way. Every failure has a **class**, and the class
 decides what it costs. The only setting that changes that is `failure_mode: closed` (default `open`) on `trustguard`, `google_model_armor` and `alinia`, which makes an `availability` failure be refused in a mode that blocks like an `input` one while keeping its class. On `google_model_armor`, a timeout (`transport` / `timeout`) is decided by `timeout_failure_mode` instead, which follows `failure_mode` when it is empty.
-`alinia` takes the same `failure_mode` setting, with the same effect on an `availability` failure.
 
 | `failure_class` | What it depends on | Examples | Enforce or throttle | Observe |
 |-----------------|--------------------|----------|---------------------|---------|
@@ -251,7 +250,7 @@ are ignored. `decision: failed_closed` is recorded for an `input` failure in a m
 (and, on `google_model_armor` and `alinia`, for an `availability` failure under
 `failure_mode: closed`), together with the refusal `guardrail_input_uninspectable` (HTTP 403).
 An unavailable provider is never refused with an HTTP 502 `guardrail_unavailable`, and no
-stream is cut on a provider that failed. A guardrail's stream leg runs under the default
+stream is cut on a provider that failed unless `failure_mode: closed` is set. A guardrail's stream leg runs under the default
 guard timeout of its plugin.
 
 Their `extras` carry these keys:
@@ -281,7 +280,7 @@ member path and the Model Armor resource prefix.
 | `trustguard` | 413, buffered text above 8 MiB (unescaped, attachments excluded; refused locally before the call as `payload_too_large`; a streamed block above the 65,536-byte evaluate window, refused before any call as `stream_block_too_large`), a 400 `invalid attachment` that persists after the URL attachments are left out (an attachment sent as data that TrustGuard could not decode), an answer above twice the payload sent plus 64 KiB, and at least 1 MiB (`response_too_large`), an unreadable payload, a transform that cannot be applied (below) | Everything else, a 400 with any other body included; a URL attachment TrustGuard could not fetch (the text is evaluated without it, `verdict_incomplete`, `attachment_not_fetched`) |
 
 A streamed response leg classifies the same way. A failure of the `availability` class
-records `failed_open` and releases the held text; an `input` failure in a mode that blocks cuts
+records `failed_open` and releases the held text (under `failure_mode: closed` it is treated like an `input` failure); an `input` failure in a mode that blocks cuts
 the stream, which is recorded `failed_closed` on the policy that authored the cut (`blocked` and
 `degraded` for a mask over a finding), at the head and after it; at the head, a failure that
 found nothing is refused with HTTP 403 `guardrail_input_uninspectable` instead. In observe it records
@@ -290,8 +289,8 @@ stream (below): a client padding a stream must not be able to switch its inspect
 
 For `bedrock_guardrail`, `google_model_armor` and `openai_moderation`, an `availability`
 failure on the stream leg fails **open**, as the buffered leg does: a provider error or timeout
-on a block releases the held text and does not cut the stream. `google_model_armor`'s
-`failure_mode: closed` is the exception.
+on a block releases the held text and does not cut the stream. A policy set to
+`failure_mode: closed` (`google_model_armor`, `alinia`) is the exception.
 
 Whether a response is inspected as a stream is decided by the request alone (`"stream": true`,
 or a provider's streaming endpoint), and no policy setting turns it off. A stored

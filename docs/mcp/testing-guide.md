@@ -213,7 +213,7 @@ Note `/docs/*` (Swagger UI) publishes **Swagger 2.0**, which the compiler reject
 at the `parse` stage — use `/docs/openapi.json`. OpenAPI registries expose
 **tools only** (empty prompts/resources). Supported versions, authentication,
 pagination, complex types, and how TrustGate covers the usual market gaps:
-[OpenAPI → MCP tools](openapi.md).
+[OpenAPI → MCP tools](https://docs.neuraltrust.ai/trustgate/mcp/openapi).
 
 ### 3.3 MCP consumer + API key
 
