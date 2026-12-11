@@ -13961,7 +13961,13 @@ const docTemplate = `{
         "github_com_NeuralTrust_TrustGate_pkg_infra_metrics_events.Cost": {
             "type": "object",
             "properties": {
+                "cache_savings_usd": {
+                    "type": "number"
+                },
                 "completion_usd": {
+                    "type": "number"
+                },
+                "compression_savings_usd": {
                     "type": "number"
                 },
                 "currency": {

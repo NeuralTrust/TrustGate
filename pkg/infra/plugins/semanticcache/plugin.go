@@ -27,6 +27,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/embedding"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
@@ -74,6 +75,7 @@ type Plugin struct {
 	store     semantic.Store
 	locator   embeddingfactory.EmbeddingServiceLocator
 	registry  *adapter.Registry
+	pricing   appcatalog.PricingResolver
 	dimension int
 
 	indexMu    sync.Mutex
@@ -89,6 +91,14 @@ func WithDimension(dimension int) Option {
 		if dimension > 0 {
 			p.dimension = dimension
 		}
+	}
+}
+
+// WithPricing prices the call a served hit avoids, for the cost savings the hit
+// reports. Without it a hit reports no saving.
+func WithPricing(pricing appcatalog.PricingResolver) Option {
+	return func(p *Plugin) {
+		p.pricing = pricing
 	}
 }
 
@@ -197,13 +207,13 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 	}
 
 	if p.bypassed(in.Request, cfg) {
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Bypassed: true, Mode: cfg.mode(), Scope: cfg.scope()})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Bypassed: true, Mode: cfg.mode(), Scope: cfg.scope()})
 		return p.degraded(in), nil
 	}
 
 	partition, ok := partitionKey(cfg, in.Scope, in.Request)
 	if !ok {
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Degraded: true, DegradedReason: "no_partition", Scope: cfg.scope()})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Degraded: true, DegradedReason: "no_partition", Scope: cfg.scope()})
 		return p.degraded(in), nil
 	}
 
@@ -316,19 +326,19 @@ func (p *Plugin) preRequest(
 ) (*appplugins.Result, error) {
 	if cfg.skipIfTools() && p.requestHasTools(in.Request) {
 		markStatus(in.Response, cacheStatusMiss)
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: skipReasonTools})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: skipReasonTools})
 		return missResult(), nil
 	}
 
 	text, skipReason := p.extractUserInput(in.Request)
 	if skipReason != "" {
 		markStatus(in.Response, cacheStatusMiss)
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: skipReason})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: skipReason})
 		return missResult(), nil
 	}
 	if text == "" {
 		markStatus(in.Response, cacheStatusMiss)
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: false, Scope: cfg.scope(), Mode: cfg.mode()})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: false, Scope: cfg.scope(), Mode: cfg.mode()})
 		return missResult(), nil
 	}
 
@@ -339,7 +349,7 @@ func (p *Plugin) preRequest(
 		}
 		if mode == modeExact {
 			markStatus(in.Response, cacheStatusMiss)
-			setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: false, Scope: cfg.scope(), Mode: mode})
+			setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: false, Scope: cfg.scope(), Mode: mode})
 			return missResult(), nil
 		}
 	}
@@ -362,12 +372,20 @@ func (p *Plugin) preRequestExact(
 	}
 	if in.Mode == policy.ModeObserve {
 		markStatus(in.Response, cacheStatusMiss)
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: true, Stored: false, Scope: cfg.scope(), Mode: cfg.mode(), MatchType: matchTypeExact})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: true, Stored: false, Scope: cfg.scope(), Mode: cfg.mode(), MatchType: matchTypeExact})
 		appplugins.SetDecision(in.Event, in.Mode)
 		return missResult()
 	}
 	markStatus(in.Response, cacheStatusHit)
-	setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: true, Scope: cfg.scope(), Mode: cfg.mode(), MatchType: matchTypeExact})
+	setCacheExtras(in.Event, in.Mode, SemanticCacheData{
+		Threshold:  cfg.SimilarityThreshold,
+		CacheHit:   true,
+		Served:     true,
+		AvoidedUsd: p.avoidedUsd(ctx, in.Request, []byte(body)),
+		Scope:      cfg.scope(),
+		Mode:       cfg.mode(),
+		MatchType:  matchTypeExact,
+	})
 	return hitResult([]byte(body), 0, true)
 }
 
@@ -380,14 +398,14 @@ func (p *Plugin) preRequestSemantic(
 	creator, degradeReason := p.semanticCreator(ctx, cfg)
 	if degradeReason != "" {
 		markStatus(in.Response, cacheStatusMiss)
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Degraded: true, DegradedReason: degradeReason, Scope: cfg.scope(), Mode: cfg.mode()})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Degraded: true, DegradedReason: degradeReason, Scope: cfg.scope(), Mode: cfg.mode()})
 		return missResult(), nil
 	}
 
 	emb, err := creator.Generate(ctx, text, cfg.model(), cfg.embeddingDomainConfig())
 	if err != nil || emb == nil {
 		markStatus(in.Response, cacheStatusMiss)
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Degraded: true, DegradedReason: "embedding_failed", Scope: cfg.scope(), Mode: cfg.mode()})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Degraded: true, DegradedReason: "embedding_failed", Scope: cfg.scope(), Mode: cfg.mode()})
 		return missResult(), nil
 	}
 
@@ -405,14 +423,14 @@ func (p *Plugin) preRequestSemantic(
 		if err == nil && len(candidates) > 0 {
 			miss.Similarity = candidates[0].Similarity
 		}
-		setCacheExtras(in.Event, miss)
+		setCacheExtras(in.Event, in.Mode, miss)
 		return missResult(), nil
 	}
 
 	best := candidates[0]
 	if in.Mode == policy.ModeObserve {
 		markStatus(in.Response, cacheStatusMiss)
-		setCacheExtras(in.Event, SemanticCacheData{
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{
 			Threshold:     cfg.SimilarityThreshold,
 			CacheHit:      true,
 			Stored:        false,
@@ -428,9 +446,11 @@ func (p *Plugin) preRequestSemantic(
 	}
 
 	markStatus(in.Response, cacheStatusHit)
-	setCacheExtras(in.Event, SemanticCacheData{
+	setCacheExtras(in.Event, in.Mode, SemanticCacheData{
 		Threshold:     cfg.SimilarityThreshold,
 		CacheHit:      true,
+		Served:        true,
+		AvoidedUsd:    p.avoidedUsd(ctx, in.Request, []byte(best.Response)),
 		Scope:         cfg.scope(),
 		Mode:          cfg.mode(),
 		MatchType:     matchTypeSemantic,
@@ -452,29 +472,29 @@ func (p *Plugin) postResponse(
 		return passThrough(), nil
 	}
 	if !cfg.cacheableStatus(resp.StatusCode) {
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Stored: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: "status"})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Stored: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: "status"})
 		return passThrough(), nil
 	}
 	if in.Mode == policy.ModeObserve {
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Stored: false, Scope: cfg.scope(), Mode: cfg.mode()})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Stored: false, Scope: cfg.scope(), Mode: cfg.mode()})
 		return passThrough(), nil
 	}
 	if statusOf(resp) == cacheStatusHit {
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: true, Stored: false, Scope: cfg.scope(), Mode: cfg.mode()})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, CacheHit: true, Stored: false, Scope: cfg.scope(), Mode: cfg.mode()})
 		return passThrough(), nil
 	}
 	if cfg.skipIfStreaming() && resp.Streaming {
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Stored: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: skipReasonStreaming})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Stored: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: skipReasonStreaming})
 		return passThrough(), nil
 	}
 	if cfg.skipIfTools() && (p.requestHasTools(in.Request) || p.responseHasToolCalls(providerOf(in.Request), resp)) {
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Stored: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: skipReasonTools})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Stored: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: skipReasonTools})
 		return passThrough(), nil
 	}
 
 	text, skipReason := p.extractUserInput(in.Request)
 	if skipReason != "" {
-		setCacheExtras(in.Event, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Stored: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: skipReason})
+		setCacheExtras(in.Event, in.Mode, SemanticCacheData{Threshold: cfg.SimilarityThreshold, Stored: false, Scope: cfg.scope(), Mode: cfg.mode(), SkipReason: skipReason})
 		return passThrough(), nil
 	}
 	if text == "" {
@@ -512,7 +532,7 @@ func (p *Plugin) postResponse(
 	case semanticStored:
 		data.MatchType = matchTypeSemantic
 	}
-	setCacheExtras(in.Event, data)
+	setCacheExtras(in.Event, in.Mode, data)
 	return passThrough(), nil
 }
 
@@ -547,10 +567,11 @@ func embeddingSize(emb *embedding.Embedding) int {
 	return len(emb.Value)
 }
 
-func setCacheExtras(event *metrics.EventContext, data SemanticCacheData) {
+func setCacheExtras(event *metrics.EventContext, mode policy.Mode, data SemanticCacheData) {
 	if event == nil {
 		return
 	}
+	data.PolicyMode = string(mode)
 	event.SetExtras(data)
 }
 

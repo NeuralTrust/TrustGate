@@ -144,6 +144,7 @@ func (b *Builder) Build(
 	b.fillStatus(evt, resp, served, requestTrace)
 	b.fillUsageAndCost(ctx, evt, served, req)
 	b.fillSavings(ctx, evt, served)
+	b.fillSavingSources(ctx, evt, served, req, policies.chain)
 
 	return evt
 }
@@ -776,8 +777,7 @@ func (b *Builder) fillUsageAndCost(ctx context.Context, evt *events.Event, serve
 		return
 	}
 	slugs := pricingSlugs(evt, served)
-	overlay := servedRates(served, req)
-	rates, found := llmcost.Resolve(ctx, b.pricing, nil, overlay, served.Provider, slugs...)
+	rates, found := b.resolveServedRates(ctx, evt, served, req)
 	if !found {
 		return
 	}
@@ -797,6 +797,15 @@ func (b *Builder) fillUsageAndCost(ctx context.Context, evt *events.Event, serve
 		TotalUsd:      events.DecimalFloat(promptUsd + completionUsd),
 		Currency:      costCurrencyUSD,
 	}
+}
+
+func (b *Builder) resolveServedRates(
+	ctx context.Context,
+	evt *events.Event,
+	served *trace.LLMAttrs,
+	req *infracontext.RequestContext,
+) (llmcost.Rates, bool) {
+	return llmcost.Resolve(ctx, b.pricing, nil, servedRates(served, req), served.Provider, pricingSlugs(evt, served)...)
 }
 
 func servedRates(served *trace.LLMAttrs, req *infracontext.RequestContext) *llmcost.RegistryRates {

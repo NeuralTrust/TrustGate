@@ -53,6 +53,11 @@ type Data struct {
 	BytesOut   int     `json:"bytes_out,omitempty"`
 	BytesSaved int     `json:"bytes_saved,omitempty"`
 	Ratio      float64 `json:"ratio,omitempty"`
+	// ContentCharsIn and ContentCharsOut are the prompt text size before and
+	// after the transforms, measured on the canonical request; the metrics
+	// builder turns their ratio into saved input tokens.
+	ContentCharsIn  int `json:"content_chars_in,omitempty"`
+	ContentCharsOut int `json:"content_chars_out,omitempty"`
 }
 
 func setExtras(event *metrics.EventContext, data *Data) {

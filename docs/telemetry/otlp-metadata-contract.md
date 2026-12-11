@@ -70,11 +70,13 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `trustgate.usage.total_tokens` | `usage.total_tokens` |
 | `trustgate.usage.cached_input_tokens` | `usage.cached_input_tokens` (when > 0) |
 | `trustgate.usage.reasoning_output_tokens` | `usage.reasoning_output_tokens` (when > 0) |
-| `trustgate.cost.total_usd` | `cost.total_usd` (when cost present; registry pricing + catalog) |
+| `trustgate.cost.total_usd` | `cost.total_usd` (when cost present; registry pricing + catalog; `0` on a served cache hit, which carries no usage group) |
 | `trustgate.cost.prompt_usd` | `cost.prompt_usd` (when cost present) |
 | `trustgate.cost.completion_usd` | `cost.completion_usd` (when cost present) |
 | `trustgate.cost.currency` | `cost.currency` (when cost present) |
-| `trustgate.cost.savings_usd` | `cost.savings_usd` (when smart routing's tier table chose the route) |
+| `trustgate.cost.savings_usd` | `cost.savings_usd`: smart routing's saving (when its tier table chose the route) |
+| `trustgate.cost.compression_savings_usd` | `cost.compression_savings_usd`: prompt compression's saving (when the policy ran in enforce on a priced request; `0` when it saved nothing) |
+| `trustgate.cost.cache_savings_usd` | `cost.cache_savings_usd`: the cache's saving (the avoided call on a served hit; `0` on an enforced miss) |
 | `trustgate.latency.total_ms` | `latency.total_ms` |
 | `trustgate.latency.provider_ms` | `latency.provider_ms` (omitted when the request made no provider attempt; `0` is a real attempt under 1ms) |
 | `trustgate.latency.policies_ms` | `latency.policies_ms` |
@@ -864,6 +866,41 @@ closing event.
 
 ### Savings semantics
 
+Three attributes say what TrustGate saved on a request, one per source:
+`trustgate.cost.savings_usd` (smart routing), `trustgate.cost.compression_savings_usd`
+(prompt compression) and `trustgate.cost.cache_savings_usd` (the cache). They ride
+inside the cost group, are nullable, and **absent and zero are different answers**:
+absent means the source made no decision on the request, `0` means it decided and
+saved nothing. Count "in use" on the presence of the attribute, never on its value.
+What the request would have cost without TrustGate is
+`cost.total_usd + savings_usd + compression_savings_usd + cache_savings_usd`, reading
+an absent saving as zero.
+
+The sources never claim the same dollar twice. Routing chooses the model first, and
+compression saves tokens at that model's price. Routing's figure is computed on the
+tokens the provider billed, which compression already reduced, so the tokens
+compression removed are priced at the served model's rate and the difference to the
+top tier's rate on those tokens is claimed by neither source: the sum is an
+underestimate. On a served cache hit there is no upstream call, so neither routing
+nor compression report anything and the whole avoided call belongs to the cache.
+
+All three figures are **modelled estimates, not measurements**. Label them as such
+wherever they are shown.
+
+| Request | `savings_usd` | `compression_savings_usd` | `cache_savings_usd` |
+|---|---|---|---|
+| Source not configured on the request | absent | absent | absent |
+| Policy in observe mode | n/a | absent | absent |
+| Unpriced request (no cost group) | absent | absent | absent |
+| Tier table chose the top tier | `0` | — | — |
+| Compression enforced and rewrote the prompt | — | computed | — |
+| Compression enforced and saved nothing (`no_change`, `skipped_*`, content did not shrink) | — | `0` | — |
+| Cache enforced, request reached the provider (miss, skip, bypass) | — | — | `0` |
+| Cache served the response | absent | absent | computed |
+| Cache served the response, but its usage could not be read or priced | absent | absent | absent (no cost group) |
+
+#### Smart routing
+
 `trustgate.cost.savings_usd` is what smart routing avoided spending on this
 request: the request's own token counts repriced at the **highest configured
 tier**, minus what the request actually cost. It rides inside the cost group
@@ -922,6 +959,50 @@ a separate mechanism and are not covered by this attribute.
 The sink-1 example carries no `trustgate.cost.savings_usd`: its record is a
 request that named `gpt-4o` explicitly, and naming a model bypasses the load
 balancer entirely, so smart routing never runs for it.
+
+#### Compression
+
+`trustgate.cost.compression_savings_usd` prices the input tokens prompt compression
+removed. The provider reports the compressed prompt, so the plugin measures the prompt
+text on the canonical request before and after its transforms (system prompt, every
+message's content, every tool call's arguments and the tool definitions; never the
+encoded JSON body, whose framing and escaping are not tokens) and records them as
+`content_chars_in` / `content_chars_out` on its policy-chain entry. Characters are
+Unicode code points, and a run of whitespace counts as one, since it tokenizes as
+roughly one token: without that, padding the plugin strips would read as a saving many
+times the billed prompt. When several compression policies run on one request, the
+saving spans the content before the first enforced rewrite and after the last.
+
+```
+saved_input_tokens      = round(prompt_tokens * (content_chars_in - content_chars_out) / content_chars_out)
+compression_savings_usd = saved_input_tokens * served_input_rate
+```
+
+`prompt_tokens` is what the provider billed. The rate is the served model's plain
+input rate, through the same ladder as `cost` (registry overrides, then catalog ×
+`1 - discount`; plugin custom pricing is not consulted). Characters stand in for
+tokens at the same ratio, so the figure assumes the removed text tokenizes like the
+text that stayed, whitespace runs aside. Two biases are not modelled: the removed tokens are priced at the
+plain input rate although some of them might have been provider cache reads, and a
+rewrite can change a cache prefix. The value is never negative.
+
+#### Cache
+
+`trustgate.cost.cache_savings_usd` on a served hit is what the call the cache avoided
+would have cost. Routing chooses the route before the cache runs, so the cache prices
+the hit itself: it reads the usage block of the cached body (stored as the client
+received it, so the client's format is tried first, then the provider's) and prices it
+with the chosen route's provider and registry pricing, through the same ladder as
+`cost` (registry overrides, then catalog × `1 - discount`). The model is the one the
+cached body names, which is the model that produced the answer, then the resolved and
+route default models; the model the client requested is consulted only when the body
+names none, since on a hit no upstream validates it. The cache records
+that figure on its policy-chain entry as `avoided_usd`. The event carries a cost group
+with `total_usd`, `prompt_usd` and `completion_usd` at `0` (the hit cost nothing
+upstream) plus the saving, and no usage group, since no tokens were consumed. A cached
+body without usage (a stream, a body that does not decode) or a model with no price
+yields no cost group, as before. The price is today's rate on today's route, not the
+rate the original call paid.
 
 ## Raw stream
 
