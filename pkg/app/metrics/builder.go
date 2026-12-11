@@ -22,6 +22,7 @@ import (
 	"time"
 
 	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/bedrocknative"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -140,6 +141,9 @@ func (b *Builder) Build(
 
 	b.fillRequest(evt, req, served)
 	evt.Request.ModelDisplayName = modelDisplayName(evt, req, served)
+	if evt.Request.ModelDisplayName == "" {
+		evt.Request.ModelDisplayName = b.opaqueARNDisplayName(ctx, req, served)
+	}
 	b.fillResponse(evt, resp, served, totalMs)
 	b.fillStatus(evt, resp, served, requestTrace)
 	b.fillUsageAndCost(ctx, evt, served, req)
@@ -700,6 +704,35 @@ func modelDisplayName(evt *events.Event, req *infracontext.RequestContext, serve
 		return registrydomain.ModelDisplayName(labels, sent, evt.Request.Model)
 	}
 	return registrydomain.ModelDisplayName(labels, sent, requested, intent.Model, evt.Request.Model)
+}
+
+// opaqueARNDisplayName names the model behind a Bedrock application inference
+// profile or provisioned throughput ARN that no label names. The model is the
+// resolver's answer the proxy already recorded on the request for pricing, from
+// the resolver's cache: nothing is looked up here, so an ARN that did not
+// resolve (a missing IAM permission, a timeout) keeps no name. The span's model
+// is not used: a streamed answer overwrites it with whatever model the response
+// echoes, resolved or not. The catalog's display name wins over the bare ID.
+func (b *Builder) opaqueARNDisplayName(ctx context.Context, req *infracontext.RequestContext, served *trace.LLMAttrs) string {
+	if served == nil || req == nil || req.ResolvedModel == "" || req.BedrockNative == nil {
+		return ""
+	}
+	sent := served.SentModel
+	if sent != req.BedrockNative.ModelID {
+		return ""
+	}
+	if _, opaque := bedrocknative.ParseOpaqueBedrockARN(sent); !opaque {
+		return ""
+	}
+	model := req.ResolvedModel
+	if b.pricing != nil && served.Provider != "" {
+		for _, slug := range appcatalog.SlugCandidates(model) {
+			if price := b.pricing.Resolve(ctx, served.Provider, slug); price.Found && price.ModelLabel != "" {
+				return price.ModelLabel
+			}
+		}
+	}
+	return model
 }
 
 func (b *Builder) decodeRequest(req *infracontext.RequestContext) *adapter.CanonicalRequest {
