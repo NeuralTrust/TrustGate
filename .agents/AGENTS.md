@@ -42,11 +42,7 @@ pkg/
   server/        # server lifecycle + routers
 ```
 
-`docs/` is written for people (operators, integrators, contributors), not for
-agents: do not read it by default. The code, the config defaults, the tests and
-this guide are the source of truth. Open a file there only when something is
-missing, such as a user-facing behaviour, configuration key, error code or API
-example that the code does not make clear.
+By default, do not read `docs/` unless you are missing information the code and this guide do not give you.
 
 ## Boot sequence
 
