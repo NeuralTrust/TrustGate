@@ -1,7 +1,8 @@
 # On every published release, poke dataplane-bundle so the combined DataPlane
 # image is rebuilt with this new TrustGate tag.
-# Uses the existing GH_TOKEN PAT (must have write access to the same org's
-# NeuralTrust/dataplane-bundle repo, which repository_dispatch requires).
+# Uses a GitHub App token (DEPLOY_APP_*, through ci-token) scoped to
+# NeuralTrust/dataplane-bundle with contents: write, which repository_dispatch
+# requires.
 
 name: Notify dataplane-bundle
 
@@ -19,9 +20,19 @@ jobs:
   dispatch:
     runs-on: ubuntu-latest
     steps:
+      - name: GitHub token
+        id: gh-token
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          repositories: 'dataplane-bundle'
+          permission_contents: write
+          purpose: dataplane-bundle dispatch
+
       - name: Trigger bundle rebuild
         env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GH_TOKEN: ${{ steps.gh-token.outputs.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
           payload=$(jq -n --arg tag "$TAG" \
