@@ -1912,8 +1912,8 @@ func TestGetUserTokenConfig(t *testing.T) {
 	}
 	t.Run("off and audience defaults", func(t *testing.T) {
 		cfg := getUserTokenConfig()
-		if cfg.Enabled() || cfg.Audience != "trustgate" {
-			t.Errorf("got %+v, want disabled with audience trustgate", cfg)
+		if cfg.Enabled() || cfg.Audience != "trustgate" || cfg.JWKSTimeout != 2*time.Second {
+			t.Errorf("got %+v, want disabled with audience trustgate and a 2s jwks timeout", cfg)
 		}
 		if err := cfg.validate(); err != nil {
 			t.Errorf("empty config must validate: %v", err)

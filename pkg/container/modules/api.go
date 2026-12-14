@@ -231,11 +231,10 @@ func API(c *container.Container) error {
 			return mw, nil
 		}
 		userVerifier, err := usertoken.New(usertoken.Config{
-			Issuer:   cfg.UserToken.Issuer,
-			Audience: cfg.UserToken.Audience,
-			JWKSURL:  cfg.UserToken.JWKSURL,
-			// The issuer runs in-cluster; a slow JWKS answer should fail fast.
-			HTTPClient: &http.Client{Timeout: 2 * time.Second},
+			Issuer:     cfg.UserToken.Issuer,
+			Audience:   cfg.UserToken.Audience,
+			JWKSURL:    cfg.UserToken.JWKSURL,
+			HTTPClient: &http.Client{Timeout: cfg.UserToken.JWKSTimeout},
 		})
 		if err != nil {
 			return nil, fmt.Errorf("user token verifier: %w", err)

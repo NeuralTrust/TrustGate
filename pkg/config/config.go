@@ -196,6 +196,7 @@ const (
 	defaultAdminM2MMaxTokenTTL        = 24 * time.Hour
 	defaultAdminPlatformClaimRequired = true
 	defaultUserTokenAudience          = "trustgate"
+	defaultUserTokenJWKSTimeout       = 2 * time.Second
 	maxAdminTokenMaxTTL               = 24 * time.Hour
 )
 
@@ -384,6 +385,8 @@ type UserTokenConfig struct {
 	Issuer   string
 	JWKSURL  string
 	Audience string
+	// JWKSTimeout bounds one JWKS fetch: the issuer runs in-cluster, so a slow answer fails fast.
+	JWKSTimeout time.Duration
 }
 
 // Enabled reports whether user tokens can be verified at all.
@@ -1567,9 +1570,10 @@ func (c RateLimitConfig) Validate() error {
 
 func getUserTokenConfig() UserTokenConfig {
 	return UserTokenConfig{
-		Issuer:   strings.TrimSpace(getEnv("USER_TOKEN_ISSUER", "")),
-		JWKSURL:  strings.TrimSpace(getEnv("USER_TOKEN_JWKS_URL", "")),
-		Audience: strings.TrimSpace(getEnv("USER_TOKEN_AUDIENCE", defaultUserTokenAudience)),
+		Issuer:      strings.TrimSpace(getEnv("USER_TOKEN_ISSUER", "")),
+		JWKSURL:     strings.TrimSpace(getEnv("USER_TOKEN_JWKS_URL", "")),
+		Audience:    strings.TrimSpace(getEnv("USER_TOKEN_AUDIENCE", defaultUserTokenAudience)),
+		JWKSTimeout: defaultUserTokenJWKSTimeout,
 	}
 }
 
