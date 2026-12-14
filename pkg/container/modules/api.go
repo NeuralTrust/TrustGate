@@ -54,6 +54,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/snapshot/adapters"
 	"github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/snapshot/readmodel"
 	configsync "github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/sync"
+	nerauthverify "github.com/NeuralTrust/nerauth/verify"
 	"go.opentelemetry.io/otel"
 	"go.uber.org/dig"
 )
@@ -222,8 +223,20 @@ func API(c *container.Container) error {
 		manager jwt.Manager,
 		verifier jwt.ServiceVerifier,
 		cfg *config.Config,
-	) *middleware.AdminAuthMiddleware {
-		return middleware.NewAdminAuthMiddleware(logger, manager, verifier, cfg.AdminM2M.PlatformClaimRequired)
+	) (*middleware.AdminAuthMiddleware, error) {
+		mw := middleware.NewAdminAuthMiddleware(logger, manager, verifier, cfg.AdminM2M.PlatformClaimRequired)
+		if !cfg.UserToken.Enabled() {
+			return mw, nil
+		}
+		userVerifier, err := nerauthverify.New(nerauthverify.Config{
+			Issuer:   cfg.UserToken.Issuer,
+			Audience: cfg.UserToken.Audience,
+			JWKSURL:  cfg.UserToken.JWKSURL,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return mw.WithUserTokens(userVerifier), nil
 	}); err != nil {
 		return err
 	}

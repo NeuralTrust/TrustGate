@@ -195,6 +195,7 @@ const (
 	defaultAdminM2MAudience           = "trustgate-admin"
 	defaultAdminM2MMaxTokenTTL        = 24 * time.Hour
 	defaultAdminPlatformClaimRequired = true
+	defaultUserTokenAudience          = "trustgate"
 	maxAdminTokenMaxTTL               = 24 * time.Hour
 )
 
@@ -228,6 +229,7 @@ type Config struct {
 	MCPConnectRateLimit MCPConnectRateLimitConfig
 	RegistrationQuota   MCPOAuthRegistrationQuotaConfig
 	AdminM2M            AdminM2MConfig
+	UserToken           UserTokenConfig
 	Usage               UsageConfig
 	ManagedRegistries   ManagedRegistriesConfig
 	SecretStores        SecretStoresConfig
@@ -374,6 +376,29 @@ type AdminM2MConfig struct {
 // Enabled reports whether service tokens can be verified at all.
 func (c AdminM2MConfig) Enabled() bool {
 	return c.Issuer != "" && c.Audience != "" && len(c.PublicKeys) > 0
+}
+
+// UserTokenConfig verifies the ES256 user token published through a JWKS. The
+// path is off until both Issuer and JWKSURL are set.
+type UserTokenConfig struct {
+	Issuer   string
+	JWKSURL  string
+	Audience string
+}
+
+// Enabled reports whether user tokens can be verified at all.
+func (c UserTokenConfig) Enabled() bool {
+	return c.Issuer != "" && c.JWKSURL != ""
+}
+
+func (c UserTokenConfig) validate() error {
+	if (c.Issuer == "") != (c.JWKSURL == "") {
+		return fmt.Errorf("%w: USER_TOKEN_ISSUER and USER_TOKEN_JWKS_URL must be set together", errors.ErrInvalidConfig)
+	}
+	if c.Enabled() && c.Audience == "" {
+		return fmt.Errorf("%w: USER_TOKEN_AUDIENCE must not be empty when user tokens are enabled", errors.ErrInvalidConfig)
+	}
+	return nil
 }
 
 const (
@@ -967,6 +992,7 @@ func LoadConfig() (*Config, error) {
 		MCPConnectRateLimit: mcpConnectRateLimit,
 		RegistrationQuota:   MCPOAuthRegistrationQuotaConfig{MaxClients: registrationMax, Enforced: registrationEnforced},
 		AdminM2M:            getAdminM2MConfig(),
+		UserToken:           getUserTokenConfig(),
 		Usage:               getUsageConfig(),
 		ManagedRegistries:   ManagedRegistriesConfig{OpenAIAPIKey: getEnv("MANAGED_OPENAI_API_KEY", "")},
 		SecretStores:        secretStores,
@@ -1533,6 +1559,14 @@ func (c RateLimitConfig) Validate() error {
 	return nil
 }
 
+func getUserTokenConfig() UserTokenConfig {
+	return UserTokenConfig{
+		Issuer:   strings.TrimSpace(getEnv("USER_TOKEN_ISSUER", "")),
+		JWKSURL:  strings.TrimSpace(getEnv("USER_TOKEN_JWKS_URL", "")),
+		Audience: strings.TrimSpace(getEnv("USER_TOKEN_AUDIENCE", defaultUserTokenAudience)),
+	}
+}
+
 func getAdminM2MConfig() AdminM2MConfig {
 	return AdminM2MConfig{
 		Issuer:                getEnv("ADMIN_M2M_ISSUER", ""),
@@ -1807,6 +1841,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.validateSecretStores(); err != nil {
+		return err
+	}
+	if err := c.UserToken.validate(); err != nil {
 		return err
 	}
 	return nil

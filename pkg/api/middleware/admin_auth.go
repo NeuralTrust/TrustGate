@@ -15,14 +15,20 @@
 package middleware
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/jwt"
+	"github.com/NeuralTrust/nerauth/verify"
 	"github.com/gofiber/fiber/v2"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
 
 const (
@@ -30,10 +36,17 @@ const (
 	bearerPrefix        = "Bearer "
 )
 
+// UserTokenVerifier verifies the ES256 user token against the issuer's JWKS.
+type UserTokenVerifier interface {
+	Verify(ctx context.Context, raw string) (*verify.Claims, error)
+}
+
 type AdminAuthMiddleware struct {
 	logger                *slog.Logger
 	jwtManager            jwt.Manager
 	serviceVerifier       jwt.ServiceVerifier
+	userVerifier          UserTokenVerifier
+	tokens                metric.Int64Counter
 	platformClaimRequired bool
 }
 
@@ -43,12 +56,27 @@ func NewAdminAuthMiddleware(
 	serviceVerifier jwt.ServiceVerifier,
 	platformClaimRequired bool,
 ) *AdminAuthMiddleware {
+	tokens, err := otel.Meter("trustgate/adminauth").Int64Counter(
+		"auth_tokens_total",
+		metric.WithDescription("Admin API bearer tokens by algorithm and outcome"),
+	)
+	if err != nil {
+		tokens = nil
+	}
 	return &AdminAuthMiddleware{
 		logger:                logger,
 		jwtManager:            jwtManager,
 		serviceVerifier:       serviceVerifier,
+		tokens:                tokens,
 		platformClaimRequired: platformClaimRequired,
 	}
+}
+
+// WithUserTokens enables the ES256 user-token path. Without it every token
+// routes exactly as before.
+func (m *AdminAuthMiddleware) WithUserTokens(v UserTokenVerifier) *AdminAuthMiddleware {
+	m.userVerifier = v
+	return m
 }
 
 func (m *AdminAuthMiddleware) Middleware() fiber.Handler {
@@ -66,8 +94,11 @@ func (m *AdminAuthMiddleware) Middleware() fiber.Handler {
 			return m.unauthorized(c, "Empty token provided", nil)
 		}
 
-		identity, err := m.resolveIdentity(tokenString)
+		identity, err := m.resolveIdentity(c.UserContext(), tokenString)
 		if err != nil {
+			if err.unavailable {
+				return m.unavailable(c, err.message, err.cause)
+			}
 			return m.unauthorized(c, err.message, err.cause)
 		}
 
@@ -81,6 +112,8 @@ func (m *AdminAuthMiddleware) Middleware() fiber.Handler {
 type authFailure struct {
 	message string
 	cause   error
+	// unavailable marks a failure that is not the token's fault (answered 503).
+	unavailable bool
 }
 
 // resolveIdentity routes the token to the verifier that matches its signing
@@ -88,11 +121,49 @@ type authFailure struct {
 // control plane, HMAC tokens are the console-issued admin tokens. Splitting on
 // the algorithm keeps a service token from ever being validated against the
 // shared secret, and vice versa.
-func (m *AdminAuthMiddleware) resolveIdentity(tokenString string) (AdminIdentity, *authFailure) {
-	if isAsymmetricToken(tokenString) {
-		return m.resolveServiceIdentity(tokenString)
+//
+// When user tokens are enabled, ES256 tokens with a kid go to the JWKS verifier
+// and never reach the RS256-only service verifier.
+func (m *AdminAuthMiddleware) resolveIdentity(ctx context.Context, tokenString string) (AdminIdentity, *authFailure) {
+	if m.userVerifier != nil && verify.IsNewToken(tokenString) {
+		identity, fail := m.resolveUserIdentity(ctx, tokenString)
+		m.countToken(ctx, algES256, userTokenResult(fail))
+		return identity, fail
 	}
-	return m.resolveConsoleIdentity(tokenString)
+	var (
+		identity AdminIdentity
+		fail     *authFailure
+	)
+	if isAsymmetricToken(tokenString) {
+		identity, fail = m.resolveServiceIdentity(tokenString)
+	} else {
+		identity, fail = m.resolveConsoleIdentity(tokenString)
+	}
+	result := resultLegacy
+	if fail != nil {
+		result = resultRejected
+	}
+	m.countToken(ctx, tokenAlg(tokenString), result)
+	return identity, fail
+}
+
+func (m *AdminAuthMiddleware) resolveUserIdentity(ctx context.Context, tokenString string) (AdminIdentity, *authFailure) {
+	claims, err := m.userVerifier.Verify(ctx, tokenString)
+	if err != nil {
+		if errors.Is(err, verify.ErrJWKSUnavailable) {
+			return AdminIdentity{}, &authFailure{message: "Authentication unavailable", cause: err, unavailable: true}
+		}
+		return AdminIdentity{}, &authFailure{message: "Invalid token", cause: err}
+	}
+	// Same shape as a console user: tenant-scoped, authorized by tenant
+	// ownership. Scopes and deployments are not enforced on the admin API.
+	return AdminIdentity{
+		Kind:     AdminIdentityHuman,
+		TenantID: claims.TenantID,
+		Subject:  claims.Subject,
+		Email:    claims.Email,
+		Scopes:   claims.Scopes,
+	}, nil
 }
 
 func (m *AdminAuthMiddleware) resolveServiceIdentity(tokenString string) (AdminIdentity, *authFailure) {
@@ -180,6 +251,51 @@ func isAsymmetricToken(tokenString string) bool {
 	default:
 		return false
 	}
+}
+
+const (
+	algES256 = "ES256"
+	algHS256 = "HS256"
+	algOther = "other"
+
+	resultOK          = "ok"
+	resultRejected    = "rejected"
+	resultUnavailable = "unavailable"
+	resultLegacy      = "legacy"
+)
+
+func userTokenResult(fail *authFailure) string {
+	switch {
+	case fail == nil:
+		return resultOK
+	case fail.unavailable:
+		return resultUnavailable
+	default:
+		return resultRejected
+	}
+}
+
+// tokenAlg bounds the metric label to three values whatever the header says.
+func tokenAlg(tokenString string) string {
+	if alg, _, err := verify.PeekHeader(tokenString); err == nil && alg == algHS256 {
+		return algHS256
+	}
+	return algOther
+}
+
+func (m *AdminAuthMiddleware) countToken(ctx context.Context, alg, result string) {
+	if m.tokens == nil {
+		return
+	}
+	m.tokens.Add(ctx, 1, metric.WithAttributes(attribute.String("alg", alg), attribute.String("result", result)))
+}
+
+func (m *AdminAuthMiddleware) unavailable(c *fiber.Ctx, message string, err error) error {
+	m.logAuthFailure(c, message, err)
+	return c.Status(fiber.StatusServiceUnavailable).JSON(httpio.ErrorBody{
+		Error:   "unavailable",
+		Message: message,
+	})
 }
 
 func (m *AdminAuthMiddleware) unauthorized(c *fiber.Ctx, message string, err error) error {

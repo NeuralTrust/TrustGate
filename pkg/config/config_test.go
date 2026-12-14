@@ -1904,3 +1904,30 @@ func TestLoadConfig_RegistrationQuota(t *testing.T) {
 		t.Fatalf("invalid registration quota limit: %v", err)
 	}
 }
+
+func TestGetUserTokenConfig(t *testing.T) {
+	t.Run("off and audience defaults", func(t *testing.T) {
+		cfg := getUserTokenConfig()
+		if cfg.Enabled() || cfg.Audience != "trustgate" {
+			t.Errorf("got %+v, want disabled with audience trustgate", cfg)
+		}
+		if err := cfg.validate(); err != nil {
+			t.Errorf("empty config must validate: %v", err)
+		}
+	})
+	t.Run("enabled", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_ISSUER", "https://auth.test")
+		t.Setenv("USER_TOKEN_JWKS_URL", "https://auth.test/jwks")
+		t.Setenv("USER_TOKEN_AUDIENCE", "custom")
+		cfg := getUserTokenConfig()
+		if !cfg.Enabled() || cfg.Audience != "custom" || cfg.validate() != nil {
+			t.Errorf("got %+v, want enabled", cfg)
+		}
+	})
+	t.Run("half configured is refused", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_ISSUER", "https://auth.test")
+		if err := getUserTokenConfig().validate(); err == nil {
+			t.Error("issuer without jwks url must fail validation")
+		}
+	})
+}
