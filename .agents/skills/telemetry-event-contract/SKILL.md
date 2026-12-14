@@ -18,7 +18,7 @@ TrustGate emits one OTLP **log record** per completed request (`pkg/infra/teleme
 Operators do not just read those records — they **load** them into typed tables and build
 billing, usage and reporting on top. The attribute keys are effectively column names.
 
-Treat every change under the globs above as a **schema migration on someone else's
+Treat every change under the paths listed in the description as a **schema migration on someone else's
 database**, not as a refactor of log output.
 
 ## Why this needs a rule: the failure is silent
