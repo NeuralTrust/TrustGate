@@ -363,16 +363,16 @@ make test-functional
 | Reject unauthenticated | Omit `X-AG-API-Key` → HTTP 401 | `TestMCPServer_RejectsUnauthenticatedRequests` |
 | initialize / ping / notification | §3.4 | `TestMCPServer_InitializePingAndNotification` |
 | tools list/call (full access) | Empty toolkit, call a tool | `TestMCPServer_ToolsListAndCallWithFullAccess` |
-| OpenAPI → tools | Option C: compile Admin `docs/openapi.json`, call `get_healthz` | `TestCompilerCompilesTrustGateAdminOpenAPI`, `TestOpenAPIUpstreamCallsTrustGateAdminHealthz` |
+| OpenAPI → tools | Option C: compile Admin [`docs/openapi.json`](../openapi.json), call `get_healthz` | `TestCompilerCompilesTrustGateAdminOpenAPI`, `TestOpenAPIUpstreamCallsTrustGateAdminHealthz` |
 | Toolkit filter + aliases | Toolkit entry with `expose_as`; call alias; raw name fails | `TestMCPServer_ToolkitFiltersAndAliasesTools` |
 | Prompts / resources | `prompts/*`, `resources/*` with toolkit globs | `TestMCPServer_PromptsAndResources` |
 | Fail closed / open | Bind a dead upstream URL | `TestMCPServer_FailModeClosedRejectsWhenUpstreamIsDown`, `TestMCPServer_FailModeOpenSkipsDeadUpstream` |
 | Cross-consumer credential | Key of consumer B on path of consumer A | `TestMCPServer_CredentialOfAnotherConsumerIsRejected` |
 | Unknown / malformed RPC | Bad method / `jsonrpc: "1.0"` | `TestMCPServer_UnknownMethodAndMalformedBody` |
-| OAuth shared host | `/{slug}/mcp` + well-known resource metadata | `tests/functional/mcp_oauth_shared_host_test.go` |
-| Plugin enforce / observe | TrustGuard (or stub) on tool call chain | `tests/functional/mcp_plugin_chain_test.go` |
+| OAuth shared host | `/{slug}/mcp` + well-known resource metadata | [`tests/functional/mcp_oauth_shared_host_test.go`](../../tests/functional/mcp_oauth_shared_host_test.go) |
+| Plugin enforce / observe | TrustGuard (or stub) on tool call chain | [`tests/functional/mcp_plugin_chain_test.go`](../../tests/functional/mcp_plugin_chain_test.go) |
 | Per-tool rate limit | Rate limiter deny on `tools/call` | `TestPluginE2E_PerToolRateLimiter_MCPToolCallDeny` |
-| DB-less OAuth vault | Redis-backed vault without Postgres session store | `tests/functional/dbless_mcp_vault_test.go` |
+| DB-less OAuth vault | Redis-backed vault without Postgres session store | [`tests/functional/dbless_mcp_vault_test.go`](../../tests/functional/dbless_mcp_vault_test.go) |
 
 Living documentation: [`tests/functional/mcp_e2e_test.go`](../../tests/functional/mcp_e2e_test.go).
 
@@ -448,7 +448,7 @@ order, keeps the catalog's own description where the name already existed,
 and leaves every other field and entry untouched. Servers that hide part of
 their tools until a key is sent (`partialToolsList` in the probe) only fail on
 missing tools. CI runs the check on every catalog change and every night
-(`.github/workflows/mcp-catalog.yml`).
+([`.github/workflows/mcp-catalog.yml`](../../.github/workflows/mcp-catalog.yml)).
 
 ## 7. Appendix: TrustGuard on the MCP chain
 

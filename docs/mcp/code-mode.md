@@ -328,10 +328,10 @@ Provider shows for it.
 |---|---|
 | `pkg/infra/jsrun` | the runner: limits, the batched event loop, the prelude |
 | `third_party/qjs` | the engine, patched |
-| `pkg/app/mcp/code_mode.go` | the tool, each call's path, result shaping |
-| `pkg/app/mcp/code_mode_metrics.go` | the metrics |
+| [`pkg/app/mcp/code_mode.go`](../../pkg/app/mcp/code_mode.go) | the tool, each call's path, result shaping |
+| [`pkg/app/mcp/code_mode_metrics.go`](../../pkg/app/mcp/code_mode_metrics.go) | the metrics |
 | `pkg/domain/gateway` | `MCPCodeMode`, the setting |
-| `pkg/app/metrics/builder.go`, `pkg/app/usage` | Activity and usage of a program's calls |
+| [`pkg/app/metrics/builder.go`](../../pkg/app/metrics/builder.go), `pkg/app/usage` | Activity and usage of a program's calls |
 
 Tests: `go test ./pkg/infra/jsrun/ ./pkg/app/mcp/ -run 'Run|CodeMode'`. The
 runner's tests try each escape and each limit.
@@ -348,7 +348,7 @@ EVAL_MODEL=<model id> go test -tags agenteval ./pkg/app/mcp -run TestCodeModeAge
 
 It gives a model the gateway's real tool list, Code Mode sentence and
 dispatcher, over fake Linear, GitHub and Calendar servers with fixed data
-(`pkg/app/mcp/code_mode_eval_world_test.go`), and ten tasks, eight of them
+([`pkg/app/mcp/code_mode_eval_world_test.go`](../../pkg/app/mcp/code_mode_eval_world_test.go)), and ten tasks, eight of them
 multi-step. For each gateway mode it reports:
 
 - correct answers,

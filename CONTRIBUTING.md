@@ -71,7 +71,7 @@ make test-race      # unit tests with the race detector
 make license-check  # Apache 2.0 headers on source files
 ```
 
-Install the git hooks (pre-commit framework, see `.pre-commit-config.yaml`) to run linting, formatting checks and unit tests automatically:
+Install the git hooks (pre-commit framework, see [`.pre-commit-config.yaml`](.pre-commit-config.yaml)) to run linting, formatting checks and unit tests automatically:
 
 ```bash
 make install-pre-commit

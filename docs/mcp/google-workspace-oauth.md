@@ -59,7 +59,7 @@ and Google Cloud project, so a client registered for another product cannot be r
 
 ## 3. Catalog entries (source of truth)
 
-Seeded in `seed/mcp-catalog/enterprise-servers.json`:
+Seeded in [`seed/mcp-catalog/enterprise-servers.json`](../../seed/mcp-catalog/enterprise-servers.json):
 
 | Catalog name | Vendor | Server URL |
 |--------------|--------|------------|
@@ -312,16 +312,16 @@ The platform client works by **injecting the credentials and hiding the fields**
 
 | Area | Location |
 |------|----------|
-| MCP catalog seed | `seed/mcp-catalog/enterprise-servers.json` |
-| Connect OAuth callback path | `pkg/app/oauth/connect.go` → `connectCallbackURL` (`/oauth/callback/{provider}`) |
+| MCP catalog seed | [`seed/mcp-catalog/enterprise-servers.json`](../../seed/mcp-catalog/enterprise-servers.json) |
+| Connect OAuth callback path | [`pkg/app/oauth/connect.go`](../../pkg/app/oauth/connect.go) → `connectCallbackURL` (`/oauth/callback/{provider}`) |
 | Fixed connect callback origin | `MCP_OAUTH_PUBLIC_BASE_URL` → `ServerConfig.MCPOAuthPublicBaseURL` |
-| Inbound IdP callback (separate) | `pkg/app/oauth/proxy_types.go` → `CallbackPath` (`/oauth/callback`) |
-| Forwarded MCP credentials | `pkg/app/mcp/credentials.go` |
+| Inbound IdP callback (separate) | [`pkg/app/oauth/proxy_types.go`](../../pkg/app/oauth/proxy_types.go) → `CallbackPath` (`/oauth/callback`) |
+| Forwarded MCP credentials | [`pkg/app/mcp/credentials.go`](../../pkg/app/mcp/credentials.go) |
 | Shared Google OAuth client | `GOOGLE_WORKSPACE_MCP_CLIENT_ID` / `_SECRET` → `pkg/app/mcpoauth` |
-| Registry inject on create/update | `pkg/app/registry/mcp_catalog_auth.go` |
-| Catalog `requires_config` / `platform_client` overlay | `pkg/app/catalog/mcp_servers.go` |
+| Registry inject on create/update | [`pkg/app/registry/mcp_catalog_auth.go`](../../pkg/app/registry/mcp_catalog_auth.go) |
+| Catalog `requires_config` / `platform_client` overlay | [`pkg/app/catalog/mcp_servers.go`](../../pkg/app/catalog/mcp_servers.go) |
 | Registry UI (manual client fields) | TrustGate `mcp-registries-view.tsx` |
-| Local MCP plane testing | `docs/mcp/testing-guide.md` |
+| Local MCP plane testing | [`docs/mcp/testing-guide.md`](testing-guide.md) |
 | Google Calendar MCP setup | https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server |
 | Google Drive MCP setup | https://developers.google.com/workspace/drive/api/guides/configure-mcp-server |
 

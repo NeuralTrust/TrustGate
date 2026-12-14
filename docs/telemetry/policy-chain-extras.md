@@ -164,8 +164,8 @@ looks benign — is already out when the verdict lands. The cost is latency the 
 (`streaming.evals_total`, `streaming.guard_calls`), which is engine cost, and they leave
 more of such a passage delivered before it is refused. A short, fast response gets a head
 block and a final block and no verdict in between: everything after the head is held
-until the final verdict. The bounds are declared in `pkg/infra/plugins/pluginutil/streaming.go`
-and mirrored by `pkg/infra/plugins/trustguard/config.go`.
+until the final verdict. The bounds are declared in [`pkg/infra/plugins/pluginutil/streaming.go`](../../pkg/infra/plugins/pluginutil/streaming.go)
+and mirrored by [`pkg/infra/plugins/trustguard/config.go`](../../pkg/infra/plugins/trustguard/config.go).
 
 Text leaves without the verdict a policy asked for in these cases:
 

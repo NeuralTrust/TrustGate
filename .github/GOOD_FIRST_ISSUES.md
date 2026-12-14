@@ -14,11 +14,11 @@ If you'd like to work on one, open a GitHub issue referencing this task so other
 
 ### Description
 
-Document the settings of the built-in policies, one subsection per policy in `docs/reference.md`. They are declared in [`pkg/app/plugins/catalog_metadata.go`](../pkg/app/plugins/catalog_metadata.go) and listed by `GET /v1/policies-catalog`, except `model_allowlist` and `tool_allowlist`, which that endpoint hides.
+Document the settings of the built-in policies, one subsection per policy in [`docs/reference.md`](../docs/reference.md). They are declared in [`pkg/app/plugins/catalog_metadata.go`](../pkg/app/plugins/catalog_metadata.go) and listed by `GET /v1/policies-catalog`, except `model_allowlist` and `tool_allowlist`, which that endpoint hides.
 
 ### Acceptance Criteria
 
-- [ ] Add a subsection under the Policies section of `docs/reference.md` for each of: `model_allowlist`, `tool_allowlist`, `per_tool_rate_limiter`, `prompt_template`, `prompt_compression`
+- [ ] Add a subsection under the Policies section of [`docs/reference.md`](../docs/reference.md) for each of: `model_allowlist`, `tool_allowlist`, `per_tool_rate_limiter`, `prompt_template`, `prompt_compression`
 - [ ] Document all configuration fields with types and defaults
 - [ ] Include example JSON snippets for each policy
 

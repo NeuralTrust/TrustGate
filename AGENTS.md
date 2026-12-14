@@ -170,7 +170,7 @@ are forbidden; exported Go doc comments **are** allowed.
 - Tooling directives: `//go:generate`, `//go:embed`, `//nolint:<linter> // reason`, build tags.
 - Rare **"why"** comments for a non-obvious trade-off/workaround (with a ticket ref where possible).
 - **Apache 2.0 license headers** (`make license` / `make license-check`).
-- **Swagger annotations** on HTTP handlers (`// @Summary`, `// @Router`, `// @Param`, `// @Success`, `// @Failure`, `// @Tags`, `// @Description`, `// @Accept`, `// @Produce`, ...). These feed `make swagger` / `make openapi` and are the source of `docs/swagger.{json,yaml}` and `docs/openapi.json`. **Never strip them.**
+- **Swagger annotations** on HTTP handlers (`// @Summary`, `// @Router`, `// @Param`, `// @Success`, `// @Failure`, `// @Tags`, `// @Description`, `// @Accept`, `// @Produce`, ...). These feed `make swagger` / `make openapi` and are the source of `docs/swagger.{json,yaml}` and [`docs/openapi.json`](docs/openapi.json). **Never strip them.**
 
 **Forbidden:**
 - Narrative comments restating code (`// loop over items`, `// return the result`).
@@ -197,7 +197,7 @@ issue-tracker keys in code and docs: they belong in branch names, commits and PR
 | Use case | `pkg/app/<entity>/<usecase>.go` — interface + impl + `//go:generate mockery` |
 | Repository implementation | `pkg/infra/repository/<entity>/` — implements the domain port; `database.WithTx` for atomic writes |
 | DB migration | `pkg/infra/database/migrations/<unix_ts>_<name>.go` |
-| Env var | `pkg/config/config.go` + `.env.example` |
+| Env var | [`pkg/config/config.go`](pkg/config/config.go) + `.env.example` |
 | DI module | `pkg/container/modules/<name>.go` — add to `fullModules` / `dataPlaneModules` as appropriate |
 
 ## Data-plane policy execution and caching
@@ -339,7 +339,7 @@ DB-less plane.
 Postgres. Key `vault:{gatewayID}:{principalSub}:{provider}`; `Find` miss →
 `vaultdomain.ErrNotFound` (re-consent).
 
-Proto: `pkg/infra/configsnapshot/proto/snapshot.proto` — regenerate with
+Proto: [`pkg/infra/configsnapshot/proto/snapshot.proto`](pkg/infra/configsnapshot/proto/snapshot.proto) — regenerate with
 `make proto`. Never hand-edit generated files.
 
 | Env | Meaning | Default |

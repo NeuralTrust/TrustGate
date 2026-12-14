@@ -147,7 +147,7 @@ runs as its own subject.
 
 All three are answered before the body is parsed and before any call to the agent.
 
-`scripts/a2a-user-check.sh` calls an agent the way an application does: it
+[`scripts/a2a-user-check.sh`](../scripts/a2a-user-check.sh) calls an agent the way an application does: it
 reads the card, sends a message, reads the task back, and checks the 401, the
 refused methods and, with a second application's key, task ownership.
 

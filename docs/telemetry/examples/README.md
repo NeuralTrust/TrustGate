@@ -3,8 +3,8 @@
 Per-sink example records for one gateway request fanned out to the three data-class sinks.
 
 > These are **schema-accurate representative** records derived from the OTLP mapping
-> (`pkg/infra/telemetry/otlp/mapping.go`) and the postgres exporter
-> (`pkg/infra/telemetry/postgres/exporter.go`), not a live capture. The scenario is an
+> ([`pkg/infra/telemetry/otlp/mapping.go`](../../../pkg/infra/telemetry/otlp/mapping.go)) and the postgres exporter
+> ([`pkg/infra/telemetry/postgres/exporter.go`](../../../pkg/infra/telemetry/postgres/exporter.go)), not a live capture. The scenario is an
 > OpenAI chat completion whose request contains an email that a TrustGuard policy flags as `pii`.
 
 **Live verification:** run the exhaustive 3-sink check (metadata OTLP, raw OTLP, postgres)
@@ -15,7 +15,7 @@ bash scripts/telemetry/verify_three_sinks.sh
 ```
 
 The script boots postgres/redis/otel-collector, starts admin+proxy with
-`config/telemetry.verify.yaml`, drives a proxy request, and checks all three sinks,
+[`config/telemetry.verify.yaml`](../../../config/telemetry.verify.yaml), drives a proxy request, and checks all three sinks,
 including `EventName: trustgate.3.metadata` / `trustgate.3.raw`, body presence/absence
 per class, and a `trustgate_data` row.
 
