@@ -105,7 +105,7 @@ will paste it into each sub-agent prompt.
 **Step 2 — Conventions.** Quickly locate `go.mod` (module path, Go version),
 `Makefile` / `Taskfile` (lint/test/vet targets), and any `AGENTS.md` or
 `.cursor/rules/*.mdc`. Repo rules OVERRIDE generic advice — e.g. TrustGate
-`.agents/AGENTS.md` allows exported Go doc comments, so the GO CONVENTIONS agent
+`AGENTS.md` allows exported Go doc comments, so the GO CONVENTIONS agent
 must NOT flag them as missing or as noise. Note the override in each prompt.
 
 **Step 3 — Comment cleanup (WRITE, alone).** Launch the cleanup sub-agent (see
@@ -229,7 +229,7 @@ model (`Task` call with `model: "composer-2.5-fast"`). Give it this brief:
 > you remove or trim. Preserve blank-line/structure so diffs stay minimal.
 
 **Follow the repo comment policy first (it wins):**
-- Canonical file: `AGENTS.md` (`.agents/AGENTS.md` in this repo). TrustGate
+- Canonical file: `AGENTS.md` at the repo root. TrustGate
   allows exported Go doc comments, one package comment per package, swagger
   annotations, license headers, and rare why comments — **do not strip those**.
 - If a different repo's policy forbids ALL comments, remove every comment except
