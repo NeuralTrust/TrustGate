@@ -9274,7 +9274,7 @@
                     "example": 2
                 },
                 "expose_route_header": {
-                    "description": "ExposeRouteHeader returns the provider, model and selection reason in a\nresponse header. Defaults to true.",
+                    "description": "ExposeRouteHeader returns the provider, model and selection reason in\nresponse headers (X-Selected-Provider, X-Selected-Model,\nX-Selected-Reason). Defaults to true. Anyone holding the Application's\nkey can read them, and the reasons retry and last_resort tell that the\npool's routes are failing; set it to false to hide all three.",
                     "type": "boolean",
                     "example": true
                 },
