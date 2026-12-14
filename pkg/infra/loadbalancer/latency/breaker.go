@@ -68,8 +68,10 @@ const (
 // readmits it, failure ejects it again. A call reaches an ejected route only
 // with a probe token, claimed when the call is sent; while the route is out,
 // only results carrying a token of the current ejection decide, so calls
-// chosen or sent before it never readmit the route or eject it again. Only
-// routes with failures or ejected hold an entry.
+// chosen or sent before it never readmit the route or eject it again. Once a
+// probe readmits a route, a failure sent before that readmission is ignored
+// too, for as long as the route keeps its entry. Only routes with failures,
+// ejected, or readmitted within breakerIdle hold an entry.
 type Breaker struct {
 	mu        sync.Mutex
 	routes    map[RouteID]*routeState
@@ -87,6 +89,9 @@ type routeState struct {
 	probeUntil   time.Time
 	firstProbe   uint64
 	lastActivity time.Time
+	// readmittedAt is when a probe last readmitted the route, zero if never:
+	// failures sent before it are from calls to the route as it was.
+	readmittedAt time.Time
 }
 
 // BreakerOption configures a Breaker.
@@ -125,6 +130,32 @@ func (b *Breaker) State(id RouteID) (BreakerState, time.Time) {
 		return BreakerOpen, st.openedAt
 	}
 	return BreakerHalfOpen, st.openedAt
+}
+
+// Admit decides, under one lock, whether a call about to be sent to id may go,
+// and returns the probe token its result must carry. A closed route admits
+// every call, without a token. An ejected route admits a call as its probe
+// once its cooldown has passed and no probe holds the slot; otherwise it
+// refuses the call, unless the call is a last resort: then it goes anyway,
+// and is the probe when the slot is free.
+func (b *Breaker) Admit(id RouteID, lastResort bool) (uint64, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st, ok := b.routes[id]
+	if !ok || !st.open {
+		return 0, true
+	}
+	now := b.now()
+	if !now.Before(st.openUntil) {
+		if token, claimed := b.claim(st, now); claimed {
+			return token, true
+		}
+	}
+	if !lastResort {
+		return 0, false
+	}
+	token, _ := b.claim(st, now)
+	return token, true
 }
 
 // TryProbe claims the probe slot of a half-open route for a call about to be
@@ -181,11 +212,19 @@ func (b *Breaker) Report(id RouteID, result routingdomain.CallResult) Transition
 	}
 	switch result.Kind {
 	case routingdomain.CallSuccess:
-		delete(b.routes, id)
+		if ok && !st.readmittedAt.IsZero() && now.Sub(st.readmittedAt) <= breakerIdle {
+			st.failures = 0
+			st.lastActivity = now
+		} else {
+			delete(b.routes, id)
+		}
 	case routingdomain.CallFailure:
 		if !ok {
 			st = &routeState{}
 			b.routes[id] = st
+		}
+		if !result.SentAt.IsZero() && result.SentAt.Before(st.readmittedAt) {
+			return Unchanged
 		}
 		st.lastActivity = now
 		st.failures++
@@ -204,7 +243,7 @@ func (b *Breaker) reportEjected(id RouteID, st *routeState, result routingdomain
 	}
 	switch result.Kind {
 	case routingdomain.CallSuccess:
-		delete(b.routes, id)
+		*st = routeState{readmittedAt: now, lastActivity: now}
 		return Readmitted
 	case routingdomain.CallFailure:
 		b.eject(st, now, result)
@@ -218,7 +257,8 @@ func (b *Breaker) reportEjected(id RouteID, st *routeState, result routingdomain
 	return Unchanged
 }
 
-// Len is the number of routes with failures or ejected.
+// Len is the number of routes holding an entry: with failures, ejected, or
+// readmitted within breakerIdle.
 func (b *Breaker) Len() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -44,8 +44,7 @@ type LatencyStore interface {
 // scoring and feeds with the result of every call.
 type RouteBreaker interface {
 	State(id latency.RouteID) (latency.BreakerState, time.Time)
-	TryProbe(id latency.RouteID) (uint64, bool)
-	ClaimProbe(id latency.RouteID) (uint64, bool)
+	Admit(id latency.RouteID, lastResort bool) (uint64, bool)
 	Report(id latency.RouteID, result routingdomain.CallResult) latency.Transition
 }
 
@@ -236,21 +235,7 @@ func (s *LowestLatency) AdmitCall(route routingdomain.Route, lastResort bool) (u
 	if s.breaker == nil || route.Registry == nil {
 		return 0, true
 	}
-	id := s.routeID(route)
-	switch state, _ := s.breaker.State(id); state {
-	case latency.BreakerClosed:
-		return 0, true
-	case latency.BreakerHalfOpen:
-		if probe, ok := s.breaker.TryProbe(id); ok {
-			return probe, true
-		}
-	case latency.BreakerOpen:
-	}
-	if !lastResort {
-		return 0, false
-	}
-	probe, _ := s.breaker.ClaimProbe(id)
-	return probe, true
+	return s.breaker.Admit(s.routeID(route), lastResort)
 }
 
 type ejectedRoute struct {
@@ -368,11 +353,8 @@ func (s *LowestLatency) key(route routingdomain.Route) latency.Key {
 	return latency.Key{RegistryID: route.RegistryID(), Model: selectionModel(route), Metric: s.cfg.Metric, Window: s.cfg.Window}
 }
 
-// selectionModel is the model a pool route sends when the client names none:
-// its pinned model, else its default. It identifies the route in the store.
+// selectionModel is the model that identifies a pool route in the store and
+// the breaker.
 func selectionModel(route routingdomain.Route) string {
-	if route.Model != "" {
-		return route.Model
-	}
-	return route.Default
+	return route.KeyModel()
 }

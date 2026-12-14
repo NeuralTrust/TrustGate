@@ -39,9 +39,12 @@ const (
 // triggers. RetryAfter is set only on a rate-limited failure whose provider
 // said how long to wait. Probe is the token the breaker gave the call when it
 // let it through to an ejected route, zero for an ordinary call: while a route
-// is out, only a probe's result decides whether it comes back.
+// is out, only a probe's result decides whether it comes back. SentAt is when
+// the call was sent, zero when unknown: a failure sent before the route was
+// last readmitted says nothing about the route as it is now.
 type CallResult struct {
 	Kind       CallResultKind
 	RetryAfter time.Duration
 	Probe      uint64
+	SentAt     time.Time
 }

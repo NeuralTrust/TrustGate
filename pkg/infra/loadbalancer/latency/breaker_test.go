@@ -143,8 +143,8 @@ func TestBreaker_ProbeSuccessReadmits(t *testing.T) {
 	clock.Advance(Cooldown)
 	b.Report(id, probed(routingdomain.CallSuccess, mustProbe(t, b, id)))
 	assertState(t, b, id, BreakerClosed)
-	if b.Len() != 0 {
-		t.Fatalf("Len = %d, want 0", b.Len())
+	if b.Len() != 1 {
+		t.Fatalf("Len = %d, want 1: the readmission is stamped, so older failures do not eject again", b.Len())
 	}
 }
 
@@ -416,4 +416,96 @@ func TestBreaker_ShortRetryAfterOnAFailedProbeIsHonoured(t *testing.T) {
 	assertState(t, b, id, BreakerOpen)
 	clock.Advance(time.Millisecond)
 	assertState(t, b, id, BreakerHalfOpen)
+}
+
+func sentAt(kind routingdomain.CallResultKind, at time.Time) routingdomain.CallResult {
+	return routingdomain.CallResult{Kind: kind, SentAt: at}
+}
+
+func TestBreaker_FailuresSentBeforeReadmissionDoNotEjectAgain(t *testing.T) {
+	b, clock, id := newTestBreaker()
+	hungSince := clock.Now()
+	ejectRoute(b, id)
+	clock.Advance(Cooldown)
+	probe := mustProbe(t, b, id)
+	if got := b.Report(id, probed(routingdomain.CallSuccess, probe)); got != Readmitted {
+		t.Fatalf("probe success: %v, want Readmitted", got)
+	}
+	readmittedAt := clock.Now()
+
+	clock.Advance(30 * time.Second)
+	for range FailureThreshold + 2 {
+		if got := b.Report(id, sentAt(routingdomain.CallFailure, hungSince)); got != Unchanged {
+			t.Fatalf("a failure from a call sent before the readmission: %v, want Unchanged", got)
+		}
+	}
+	stale := probe
+	if got := b.Report(id, routingdomain.CallResult{Kind: routingdomain.CallFailure, Probe: stale, SentAt: readmittedAt.Add(-time.Second)}); got != Unchanged {
+		t.Fatalf("an older probe's failure sent before the readmission: %v", got)
+	}
+	assertState(t, b, id, BreakerClosed)
+
+	for range FailureThreshold - 1 {
+		b.Report(id, sentAt(routingdomain.CallFailure, clock.Now()))
+	}
+	assertState(t, b, id, BreakerClosed)
+	if got := b.Report(id, sentAt(routingdomain.CallFailure, clock.Now())); got != Ejected {
+		t.Fatalf("failures sent after the readmission still count: %v, want Ejected", got)
+	}
+}
+
+func TestBreaker_FailureWithoutSendTimeCountsAfterReadmission(t *testing.T) {
+	b, clock, id := newTestBreaker()
+	ejectRoute(b, id)
+	clock.Advance(Cooldown)
+	b.Report(id, probed(routingdomain.CallSuccess, mustProbe(t, b, id)))
+
+	ejectRoute(b, id)
+	assertState(t, b, id, BreakerOpen)
+}
+
+func TestBreaker_ReadmissionStampEndsAfterIdle(t *testing.T) {
+	b, clock, id := newTestBreaker()
+	ejectRoute(b, id)
+	clock.Advance(Cooldown)
+	b.Report(id, probed(routingdomain.CallSuccess, mustProbe(t, b, id)))
+	b.Report(id, success)
+	if b.Len() != 1 {
+		t.Fatalf("a readmitted route keeps its stamp for a while: Len = %d", b.Len())
+	}
+	for range 11 {
+		clock.Advance(time.Minute)
+		b.Report(id, success)
+	}
+	if b.Len() != 0 {
+		t.Fatalf("Len = %d on a busy route past the stamp's window, want 0", b.Len())
+	}
+}
+
+func TestBreaker_Admit(t *testing.T) {
+	b, _, id := newTestBreaker()
+	if token, ok := b.Admit(id, false); !ok || token != 0 {
+		t.Fatalf("closed route: (%d, %v), want (0, true)", token, ok)
+	}
+	ejectRoute(b, id)
+	if _, ok := b.Admit(id, false); ok {
+		t.Fatal("an ejected route in its cooldown refuses an ordinary call")
+	}
+	if token, ok := b.Admit(id, true); !ok || token == 0 {
+		t.Fatalf("a last resort goes, as the probe: (%d, %v)", token, ok)
+	}
+	if token, ok := b.Admit(id, true); !ok || token != 0 {
+		t.Fatalf("a second last resort goes without the held slot: (%d, %v)", token, ok)
+	}
+
+	b2, clock2, id2 := newTestBreaker()
+	ejectRoute(b2, id2)
+	clock2.Advance(Cooldown)
+	token, ok := b2.Admit(id2, false)
+	if !ok || token == 0 {
+		t.Fatalf("a half-open route takes the call as its probe: (%d, %v)", token, ok)
+	}
+	if _, ok := b2.Admit(id2, false); ok {
+		t.Fatal("a second call is refused while the probe holds the slot")
+	}
 }

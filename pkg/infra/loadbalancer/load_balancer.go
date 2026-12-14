@@ -15,7 +15,6 @@
 package loadbalancer
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -308,8 +307,10 @@ func (lb *LoadBalancer) ReportLatency(route routingdomain.Route, obs latency.Obs
 // marked down in the shared health records or ejected by the strategy: the one
 // most likely to have recovered. The request fails open on it rather than
 // being refused; for an ejected route, AdmitCall makes that call its probe
-// when no other probe holds the slot. It returns nil when there is no such
-// route.
+// when no other probe holds the slot. A route both marked down and ejected
+// counts from the earlier of the two: each signal moves its time on every new
+// failure, and the route has been out at least since the earlier one. It
+// returns nil when there is no such route.
 func (lb *LoadBalancer) LastResort(
 	ctx context.Context,
 	exclude map[routingdomain.RouteKey]struct{},
@@ -385,14 +386,14 @@ func (lb *LoadBalancer) ReportResult(route routingdomain.Route, result routingdo
 	case latency.Ejected:
 		lb.logger.Info("circuit breaker ejected a route",
 			slog.String("registry_id", route.RegistryID().String()),
-			slog.String("model", cmp.Or(route.Model, route.Default)),
+			slog.String("model", route.KeyModel()),
 			slog.Bool("probe", result.Probe != 0),
 			slog.Duration("retry_after", result.RetryAfter),
 		)
 	case latency.Readmitted:
 		lb.logger.Info("circuit breaker readmitted a route",
 			slog.String("registry_id", route.RegistryID().String()),
-			slog.String("model", cmp.Or(route.Model, route.Default)),
+			slog.String("model", route.KeyModel()),
 		)
 	case latency.Unchanged:
 	}
