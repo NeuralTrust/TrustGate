@@ -218,3 +218,16 @@ func (f *forwarder) refreshModelAtStreamEnd(ctx context.Context, dto *forwardReq
 		}
 	}
 }
+
+// memberModelBehind is the model behind a group member's opaque Bedrock ARN,
+// waiting for the lookup as a native call does, or empty.
+func (f *forwarder) memberModelBehind(ctx context.Context, bk *registrydomain.Registry, model string) string {
+	if f.models == nil || bk == nil || bedrocknative.ValidateModelID(model) != nil {
+		return ""
+	}
+	if _, opaque := bedrocknative.ParseOpaqueBedrockARN(model); !opaque {
+		return ""
+	}
+	id, _ := f.models.Resolve(ctx, bk, model, f.nativeLookupWait)
+	return id
+}

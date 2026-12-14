@@ -442,3 +442,39 @@ func TestGroupBudget_HoldsOnlyAGroupKeyWithABudget(t *testing.T) {
 	}
 	assert.Empty(t, mr.Keys())
 }
+
+func TestGroupBudget_BlockingBudgetLeavesAGuardForGroupMembers(t *testing.T) {
+	tests := []struct {
+		name      string
+		action    string
+		wantGuard bool
+	}{
+		{name: "blocking", action: keygroupdomain.ActionBlock, wantGuard: true},
+		{name: "alerting", action: keygroupdomain.ActionAlert},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
+			g, _ := newClockedGroupBudget(t, &now, nil)
+			req := memberRequest("")
+			req.MemberPriceGuards = &infracontext.MemberPriceGuards{}
+
+			got, _ := runGroup(context.Background(), t, g, groupKey("alice", groupLimits(t, usdLimit(1), nil, nil, tc.action)),
+				policy.StagePreRequest, req, &infracontext.ResponseContext{})
+			require.Less(t, got.status, http.StatusBadRequest, "the client's model is priced")
+			require.Equal(t, !tc.wantGuard, req.MemberPriceGuards.Empty())
+			if !tc.wantGuard {
+				return
+			}
+
+			req.UpstreamModel = "priced-member"
+			require.NoError(t, req.MemberPriceGuards.Check(context.Background(), req))
+			req.UpstreamModel = unpricedMemberARN
+			pe, ok := appplugins.AsPluginError(req.MemberPriceGuards.Check(context.Background(), req))
+			require.True(t, ok, "a member whose model has no price is refused like the client's own")
+			assert.Equal(t, http.StatusForbidden, pe.StatusCode)
+			assert.Contains(t, string(pe.Body), modelUnpriced)
+			assert.Contains(t, string(pe.Body), unpricedMemberARN)
+		})
+	}
+}

@@ -66,8 +66,8 @@ var _ appplugins.Plugin = (*GroupBudget)(nil)
 // rules for a counter store that cannot be reached and for a model with no
 // price are the same, with the budget's action in place of the policy's mode:
 // a blocking budget fails closed (503 budget_unavailable) and refuses an
-// unpriced model (403 model_unpriced); an alerting one lets the request
-// through and records it.
+// unpriced model (403 model_unpriced), the client's or the one a group member
+// would send; an alerting one lets the request through and records it.
 type GroupBudget struct {
 	base     *Plugin
 	notifier keygroupdomain.Notifier
@@ -256,6 +256,9 @@ func (g *GroupBudget) gate(ctx context.Context, run groupRun, req *infracontext.
 			return nil, groupUnpricedError(model)
 		}
 	}
+	if appplugins.Blocks(mode) {
+		req.MemberPriceGuards.Add(g.memberPriced)
+	}
 
 	consumed := make([]int64, len(run.windows))
 	reached := -1
@@ -349,6 +352,15 @@ func (g *GroupBudget) charge(ctx context.Context, run groupRun, req *infracontex
 	}
 	setGroupExtras(event, data)
 	return &appplugins.Result{StatusCode: http.StatusOK}, nil
+}
+
+// memberPriced refuses, under a blocking budget, a call whose group member
+// sends a model with no price, as the gate refuses the client's own.
+func (g *GroupBudget) memberPriced(ctx context.Context, req *infracontext.RequestContext) error {
+	if _, _, memberUnpriced := g.rates(ctx, req, chargedModel(req, true)); memberUnpriced {
+		return groupUnpricedError(req.UpstreamModel)
+	}
+	return nil
 }
 
 func (g *GroupBudget) priced(ctx context.Context, req *infracontext.RequestContext, model string) bool {

@@ -195,11 +195,15 @@ type RequestContext struct {
 	// client's, set by routing when it chose a member of an equivalence group.
 	// Empty sends the client's model. The client's body and native model ID
 	// stay as received.
-	UpstreamModel   string
-	AllowedModels   []string
-	DefaultModel    string
-	RequestedModel  string
-	RoutingDecision *RoutingDecision
+	UpstreamModel string
+	// MemberPriceGuards holds what the pre_request budgets refuse in the model
+	// a group member sends. The forwarder sets it before the first stage on a
+	// request that may be routed within a group; it is nil on any other.
+	MemberPriceGuards *MemberPriceGuards
+	AllowedModels     []string
+	DefaultModel      string
+	RequestedModel    string
+	RoutingDecision   *RoutingDecision
 	// FallbackLeg is true while the gateway calls a registry it reached
 	// through the consumer's fallback rather than through routing.
 	FallbackLeg bool

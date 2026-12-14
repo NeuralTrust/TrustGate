@@ -358,6 +358,9 @@ func (f *forwarder) Forward(ctx context.Context, in ForwardInput) (*ForwardResul
 	if nativeBody != nil {
 		in.Request.NativeMask = &infracontext.NativeMaskLog{}
 	}
+	if pool.usable() {
+		in.Request.MemberPriceGuards = &infracontext.MemberPriceGuards{}
+	}
 	if short, err := f.runPreRequest(ctx, policies, plan, in.Request, resp); err != nil {
 		return nil, err
 	} else if short != nil {
@@ -582,6 +585,16 @@ func (f *forwarder) invokeWithFailover(
 				return f.relayLast(ctx, dto, last)
 			}
 			if r == 0 {
+				memberResolved, err := f.memberPriceRefusal(ctx, dto.request, upstreamModel(route, cur.route), bk)
+				if err != nil {
+					// Another member sends another model, so the request moves
+					// on within the group, as on a model the member refuses.
+					// The refusal is the budget's own answer, as at pre_request.
+					if lastKind == failureNone && last.resp == nil && last.rejection == nil {
+						last = memberPriceRejection(dto, err)
+					}
+					break
+				}
 				// The registry's readmission slot is asked first, so a breaker
 				// probe token is only taken for a call that will be sent; a
 				// slot the breaker then refuses is released at once.
@@ -596,6 +609,9 @@ func (f *forwarder) invokeWithFailover(
 				if model := upstreamModel(route, cur.route); model != dto.request.UpstreamModel {
 					dto.request.UpstreamModel = model
 					dto.request.ResolvedModel = ""
+				}
+				if dto.request.ResolvedModel == "" {
+					dto.request.ResolvedModel = memberResolved
 				}
 				dto.tierRouted = takeTierRouted(dto.request)
 			} else if cur.lastResort && call.probe != 0 {
@@ -1060,6 +1076,49 @@ func preferServing(
 		return pick, false
 	}
 	return next, true
+}
+
+// memberPriceRefusal is the refusal a pre_request budget left for the model
+// an attempt on bk would send as a group member, or nil, with the model behind
+// that one when it is an opaque Bedrock ARN the lookup knows. It is asked
+// before the route is admitted, so a member refused for its price takes no
+// probe, and on a copy of the request pointed at bk, as the attempt would be.
+// The ARN is looked up whatever the client's format, since a budget prices the
+// model behind it: the attempt carries the result, so it is charged the price
+// it was admitted at.
+func (f *forwarder) memberPriceRefusal(
+	ctx context.Context,
+	req *infracontext.RequestContext,
+	model string,
+	bk *domain.Registry,
+) (string, error) {
+	if model == "" || req.MemberPriceGuards.Empty() {
+		return "", nil
+	}
+	member := *req
+	if model != req.UpstreamModel || bk.ID.String() != req.RegistryID {
+		member.ResolvedModel = ""
+	}
+	stampTarget(&member, bk)
+	member.UpstreamModel = model
+	if member.ResolvedModel == "" {
+		member.ResolvedModel = f.memberModelBehind(ctx, bk, model)
+	}
+	if err := member.MemberPriceGuards.Check(ctx, &member); err != nil {
+		f.logger.WarnContext(ctx, "group member skipped: a blocking budget has no price for its model",
+			slog.String("registry_id", bk.ID.String()),
+			slog.String("model", model),
+			slog.String("resolved_model", member.ResolvedModel))
+		return "", err
+	}
+	return member.ResolvedModel, nil
+}
+
+func memberPriceRejection(dto *forwardRequestDTO, err error) failoverState {
+	if pe, ok := appplugins.AsPluginError(err); ok {
+		return keptRejection(dto, nil, applyPlanRateLimitDialect(dto.request, pluginErrorResult(pe)))
+	}
+	return keptAttempt(dto, nil, nil, err)
 }
 
 // refusedOnlyError is the answer of a smart-routing request whose only

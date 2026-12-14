@@ -226,6 +226,17 @@ func resolveRates(
 	return rates, found, memberUnpriced
 }
 
+// memberPriced refuses, under a blocking dollar budget, a call whose group
+// member sends a model with no price, as the gate refuses the client's own.
+func (p *Plugin) memberPriced(ctx context.Context, cfg *config, req *infracontext.RequestContext, model string) error {
+	_, _, memberUnpriced := resolveRates(ctx, p.pricing, cfg.CustomPricing, llmcost.RatesFromDomain(req.RegistryPricing), req.Provider, req,
+		model, req.RequestedModel, resolvedModel(req))
+	if memberUnpriced {
+		return modelUnpricedError(req.UpstreamModel)
+	}
+	return nil
+}
+
 func resolvedModel(req *infracontext.RequestContext) string {
 	if req == nil {
 		return ""
@@ -311,6 +322,11 @@ func (p *Plugin) budgetGate(
 			setTokenExtras(event, data)
 			return nil, modelUnpricedError(model)
 		}
+	}
+	if cfg.refusesUnpriced() && appplugins.Blocks(mode) && req != nil {
+		req.MemberPriceGuards.Add(func(ctx context.Context, r *infracontext.RequestContext) error {
+			return p.memberPriced(ctx, cfg, r, model)
+		})
 	}
 
 	failsClosed := cfg.keyPartitioned() && appplugins.Blocks(mode)

@@ -480,3 +480,38 @@ func TestPlugin_KeyDollars_ModelLessStreamAccruesAgainstTheDefault(t *testing.T)
 		})
 	}
 }
+
+func TestPlugin_BlockingDollarBudgetLeavesAGuardForGroupMembers(t *testing.T) {
+	tests := []struct {
+		name      string
+		settings  map[string]any
+		mode      policy.Mode
+		wantGuard bool
+	}{
+		{name: "key dollar budget in enforce", settings: keyDollarBudget(1), mode: policy.ModeEnforce, wantGuard: true},
+		{name: "key dollar budget in observe", settings: keyDollarBudget(1), mode: policy.ModeObserve},
+		{name: "budget not partitioned by key", settings: map[string]any{"unit": "dollars", "aggregate": map[string]any{"max": 1, "time_window": "24h"}}, mode: policy.ModeEnforce},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newTestPlugin(t)
+			req := memberRequest("")
+			req.MemberPriceGuards = &infracontext.MemberPriceGuards{}
+
+			got := execKey(context.Background(), t, p, policy.StagePreRequest, tc.mode, tc.settings, req, &infracontext.ResponseContext{})
+			require.Less(t, got.status, http.StatusBadRequest, "the client's model is priced")
+			require.Equal(t, !tc.wantGuard, req.MemberPriceGuards.Empty())
+			if !tc.wantGuard {
+				return
+			}
+
+			req.UpstreamModel = "priced-member"
+			require.NoError(t, req.MemberPriceGuards.Check(context.Background(), req))
+			req.UpstreamModel = unpricedMemberARN
+			pe, ok := appplugins.AsPluginError(req.MemberPriceGuards.Check(context.Background(), req))
+			require.True(t, ok, "a member whose model has no price is refused like the client's own")
+			assert.Equal(t, http.StatusForbidden, pe.StatusCode)
+			assert.Contains(t, string(pe.Body), modelUnpriced)
+		})
+	}
+}
