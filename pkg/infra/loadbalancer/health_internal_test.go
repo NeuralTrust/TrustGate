@@ -92,6 +92,7 @@ func TestHealthRetryInterval(t *testing.T) {
 		{name: "no health checks", checks: nil, want: defaultHealthRetryInterval},
 		{name: "zero interval", checks: &registry.HealthChecks{Passive: true, Threshold: 1}, want: defaultHealthRetryInterval},
 		{name: "registry interval", checks: &registry.HealthChecks{Passive: true, Threshold: 1, Interval: 120}, want: 2 * time.Minute},
+		{name: "capped at the down record's lifetime", checks: &registry.HealthChecks{Passive: true, Threshold: 1, Interval: 7200}, want: healthRecordTTL},
 	}
 	for _, tc := range tests {
 		tc := tc
@@ -160,4 +161,39 @@ func markInternalDown(t *testing.T, mr *miniredis.Miniredis, reg *registry.Regis
 	status, err := json.Marshal(HealthStatus{Healthy: false, LastCheck: since, Failures: 1})
 	require.NoError(t, err)
 	require.NoError(t, mr.Set(healthKey(reg.ID.String()), string(status)))
+}
+
+func TestPerformSuccessUpdate_DropsASuccessOlderThanTheDownRecord(t *testing.T) {
+	t.Parallel()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	cacheClient := cachemocks.NewClient(t)
+	cacheClient.EXPECT().RedisClient().Return(rdb).Maybe()
+
+	reg := newInternalBackend(t, "flaky")
+	lb, err := NewLoadBalancer(NewBaseFactory(nil, nil, nil, nil, nil), Pool{
+		Routes:    []routingdomain.Route{routingdomain.RouteForRegistry(reg)},
+		Algorithm: AlgorithmRoundRobin,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)), cacheClient)
+	require.NoError(t, err)
+	t.Cleanup(lb.Close)
+	downAt := time.Now()
+	markInternalDown(t, mr, reg, downAt)
+	require.NoError(t, mr.Set(failuresKey(reg.ID.String()), "3"))
+
+	lb.performSuccessUpdate(successReport{registry: reg, at: downAt.Add(-time.Second)})
+	assert.False(t, recordHealthy(t, mr, reg), "a success observed before the failure that marked it down is stale")
+	assert.True(t, mr.Exists(failuresKey(reg.ID.String())))
+
+	lb.performSuccessUpdate(successReport{registry: reg, at: downAt.Add(time.Second)})
+	assert.True(t, recordHealthy(t, mr, reg), "a success after the down mark is a recovery")
+	assert.False(t, mr.Exists(failuresKey(reg.ID.String())), "a recovery clears the failure count")
+}
+
+func recordHealthy(t *testing.T, mr *miniredis.Miniredis, reg *registry.Registry) bool {
+	t.Helper()
+	raw, err := mr.Get(healthKey(reg.ID.String()))
+	require.NoError(t, err)
+	return parseHealthy(raw)
 }

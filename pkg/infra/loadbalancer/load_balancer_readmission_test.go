@@ -187,7 +187,28 @@ func TestLoadBalancer_FirstFailureAfterReadmissionMarksDownWhateverTheThreshold(
 
 	require.True(t, pool.mr.Exists(failuresKey))
 	lb.UpdateBackendHealth(ctx, flaky, true, nil)
-	assert.False(t, pool.mr.Exists(failuresKey), "a synchronous success clears the failure count too")
+	assert.True(t, pool.mr.Exists(failuresKey), "a success on a healthy registry keeps its failure count")
+
+	pool.markDown(t, flaky, time.Now().Add(-time.Minute))
+	lb.UpdateBackendHealth(ctx, flaky, true, nil)
+	assert.True(t, pool.healthy(flaky))
+	assert.False(t, pool.mr.Exists(failuresKey), "a synchronous recovery clears the failure count too")
+}
+
+func TestLoadBalancer_SuccessesBetweenFailuresDoNotResetTheThreshold(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := newReadmissionPool(t)
+	flaky, up := newBackend(t, "flaky"), newBackend(t, "up")
+	flaky.LLMTarget.HealthChecks = &registry.HealthChecks{Passive: true, Threshold: 3, Interval: 60}
+	lb := pool.build(t, loadbalancer.AlgorithmRoundRobin, flaky, up)
+
+	lb.ReportFailure(ctx, flaky, errors.New("500"))
+	lb.ReportFailure(ctx, flaky, errors.New("500"))
+	lb.UpdateBackendHealth(ctx, flaky, true, nil)
+	require.True(t, pool.healthy(flaky))
+	lb.ReportFailure(ctx, flaky, errors.New("500"))
+	assert.False(t, pool.healthy(flaky), "three failures within the interval mark it down, whatever succeeded between them")
 }
 
 func TestLoadBalancer_FailuresBelowTheThresholdExpireAfterTheInterval(t *testing.T) {

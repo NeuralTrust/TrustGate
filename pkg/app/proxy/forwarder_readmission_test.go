@@ -17,6 +17,7 @@ package proxy_test
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,4 +94,41 @@ func TestForward_RoundRobinReadmitsARegistryAfterItsRetryInterval(t *testing.T) 
 		var status struct{ Healthy bool }
 		return json.Unmarshal([]byte(raw), &status) == nil && status.Healthy
 	}, 2*time.Second, 10*time.Millisecond, "the success clears the down record")
+}
+
+func TestForward_AClientErrorBetweenFailuresDoesNotResetTheThreshold(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	flaky := backendFor(gatewayID, "openai")
+	flaky.LLMTarget.HealthChecks = &registrydomain.HealthChecks{Passive: true, Threshold: 3, Interval: 60}
+	rc := roundRobinConsumer(gatewayID, flaky)
+
+	var status atomic.Int32
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(context.Context, *registrydomain.Registry, *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+			return &appproxy.ProviderResponse{StatusCode: int(status.Load()), Body: []byte("{}")}, nil
+		})
+	fwd := setup.forwarder(invoker)
+
+	for _, code := range []int32{500, 500, 400, 500} {
+		status.Store(code)
+		_, err := fwd.Forward(context.Background(), appproxy.ForwardInput{
+			GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{},
+		})
+		require.NoError(t, err)
+	}
+
+	down := func() bool {
+		raw, err := setup.mr.Get("lb:health:" + flaky.ID.String())
+		if err != nil {
+			return false
+		}
+		var record struct{ Healthy bool }
+		return json.Unmarshal([]byte(raw), &record) == nil && !record.Healthy
+	}
+	require.Eventually(t, down, 2*time.Second, 10*time.Millisecond,
+		"500, 500, 400, 500 is three failures within the interval")
+	time.Sleep(100 * time.Millisecond)
+	assert.True(t, down(), "the 400's success report, applied later, does not undo the newer down mark")
 }
