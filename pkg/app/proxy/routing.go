@@ -44,6 +44,7 @@ type routedBackend struct {
 	chain        []routingdomain.Route
 	excluded     map[routingdomain.RouteKey]struct{}
 	fromFallback bool
+	lastResort   bool
 	pinned       bool
 	baseline     *trace.RouteBaseline
 }
@@ -476,7 +477,7 @@ func (f *forwarder) routeBackend(
 			}, nil
 		}
 		if last := lb.LastResort(ctx, excluded); last != nil {
-			return routedBackend{lb: lb, route: *last, excluded: excluded, baseline: baseline}, nil
+			return routedBackend{lb: lb, route: *last, excluded: excluded, baseline: baseline, lastResort: true}, nil
 		}
 		return routedBackend{}, fmt.Errorf("%w: %s", ErrNoBackendAvailable, err.Error())
 	}

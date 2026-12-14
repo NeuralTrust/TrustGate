@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 	cachemocks "github.com/NeuralTrust/TrustGate/pkg/infra/cache/mocks"
@@ -79,23 +80,44 @@ func (p *readmissionPool) healthy(reg *registry.Registry) bool {
 	return json.Unmarshal([]byte(raw), &status) == nil && status.Healthy
 }
 
+// serve routes one request the way the forwarder does: select, then admit
+// right before sending, and select again without a route whose admission was
+// refused. A probe it wins is left in flight.
+func serve(t *testing.T, lb *loadbalancer.LoadBalancer) *routingdomain.Route {
+	t.Helper()
+	ctx := context.Background()
+	exclude := map[routingdomain.RouteKey]struct{}{}
+	for i := 0; i <= len(lb.Routes()); i++ {
+		route, err := lb.NextRoute(ctx, &infracontext.RequestContext{}, exclude)
+		if err != nil {
+			break
+		}
+		if _, admitted := lb.AdmitCall(ctx, *route, false); admitted {
+			return route
+		}
+		exclude[route.Key()] = struct{}{}
+	}
+	route := lb.LastResort(ctx, exclude)
+	require.NotNil(t, route, "no route admitted")
+	return route
+}
+
 func hitsOn(t *testing.T, lb *loadbalancer.LoadBalancer, reg *registry.Registry, calls int) int {
 	t.Helper()
 	hits := 0
 	for i := 0; i < calls; i++ {
-		route, err := lb.NextRoute(context.Background(), &infracontext.RequestContext{}, nil)
-		require.NoError(t, err)
-		if route.RegistryID() == reg.ID {
+		if serve(t, lb).RegistryID() == reg.ID {
 			hits++
 		}
 	}
 	return hits
 }
 
-func TestLoadBalancer_RotatingAlgorithmsReadmitDownRegistries(t *testing.T) {
+func TestLoadBalancer_RotatingAlgorithmsProbeDownRegistries(t *testing.T) {
 	t.Parallel()
 	for _, alg := range []string{
 		loadbalancer.AlgorithmRoundRobin,
+		loadbalancer.AlgorithmRandom,
 		loadbalancer.AlgorithmWeightedRoundRobin,
 		loadbalancer.AlgorithmLeastConnections,
 	} {
@@ -114,7 +136,7 @@ func TestLoadBalancer_RotatingAlgorithmsReadmitDownRegistries(t *testing.T) {
 			recovered, up := newBackend(t, "recovered"), newBackend(t, "up")
 			lb = pool.build(t, alg, recovered, up)
 			pool.markDown(t, recovered, time.Now().Add(-time.Minute))
-			assert.Equal(t, calls/2, hitsOn(t, lb, recovered, calls), "a registry down longer than its retry interval rejoins the rotation")
+			assert.Equal(t, 1, hitsOn(t, lb, recovered, calls), "a registry down longer than its retry interval gets one probe until it reports")
 		})
 	}
 }
@@ -129,8 +151,12 @@ func TestLoadBalancer_ReadmissionUsesEachRegistryInterval(t *testing.T) {
 	pool.markDown(t, slow, downAt)
 	pool.markDown(t, quick, downAt)
 
-	assert.Zero(t, hitsOn(t, lb, slow, 12), "a registry with a 120 s interval stays out after 60 s")
-	assert.Positive(t, hitsOn(t, lb, quick, 12), "a registry without health checks comes back after the default 30 s")
+	hits := map[ids.RegistryID]int{}
+	for i := 0; i < 12; i++ {
+		hits[serve(t, lb).RegistryID()]++
+	}
+	assert.Zero(t, hits[slow.ID], "a registry with a 120 s interval stays out after 60 s")
+	assert.Equal(t, 1, hits[quick.ID], "a registry without health checks is probed after the default 30 s")
 }
 
 func TestLoadBalancer_ReadmittedRegistryFollowsItsNextReport(t *testing.T) {
