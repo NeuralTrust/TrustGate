@@ -1924,6 +1924,19 @@ func TestGetUserTokenConfig(t *testing.T) {
 			t.Errorf("got %+v, want enabled", cfg)
 		}
 	})
+	t.Run("jwks url must be absolute http(s)", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_ISSUER", "https://auth.test")
+		t.Setenv("USER_TOKEN_JWKS_URL", "auth.test/jwks")
+		if err := getUserTokenConfig().validate(); err == nil {
+			t.Error("a relative jwks url must fail validation")
+		}
+	})
+	t.Run("jwks url alone is refused", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_JWKS_URL", "https://auth.test/jwks")
+		if err := getUserTokenConfig().validate(); err == nil {
+			t.Error("jwks url without issuer must fail validation")
+		}
+	})
 	t.Run("half configured is refused", func(t *testing.T) {
 		t.Setenv("USER_TOKEN_ISSUER", "https://auth.test")
 		if err := getUserTokenConfig().validate(); err == nil {

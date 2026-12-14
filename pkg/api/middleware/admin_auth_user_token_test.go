@@ -174,6 +174,7 @@ func TestAdminAuth_UserToken_ValidBuildsHumanIdentity(t *testing.T) {
 	require.Equal(t, "user-1", a.gotID.Subject)
 	require.Equal(t, "u@example.com", a.gotID.Email)
 	require.Equal(t, []string{"gateways:read", "llm-store:read"}, a.gotID.Scopes)
+	require.True(t, a.gotID.UserScoped)
 	require.EqualValues(t, 1, a.count(t, "ES256", "ok"))
 }
 
@@ -185,7 +186,18 @@ func TestAdminAuth_UserToken_HS256StillWorks(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, fiber.StatusOK, a.status(t, token))
-	require.EqualValues(t, 1, a.count(t, "HS256", "legacy"))
+	require.EqualValues(t, 1, a.count(t, "HS256", "ok"))
+}
+
+func TestAdminAuth_UserToken_HS256RejectedIsCounted(t *testing.T) {
+	f := newJWKSFixture(t)
+	a := newUserTokenApp(t, f, true)
+	other := jwt.NewJwtManager(&config.ServerConfig{SecretKey: "another-secret"})
+	token, err := other.CreateToken()
+	require.NoError(t, err)
+
+	require.Equal(t, fiber.StatusUnauthorized, a.status(t, token))
+	require.EqualValues(t, 1, a.count(t, "HS256", "rejected"))
 }
 
 func TestAdminAuth_UserToken_Rejections(t *testing.T) {

@@ -42,6 +42,57 @@ func NewAdminAuthzMiddleware(logger *slog.Logger, gateways appgateway.Finder) *A
 // enforces, in order: the service credential's gateway binding, the scope for
 // the resource and method, and the tenant that owns the gateway.
 func (m *AdminAuthzMiddleware) RequireGatewayAccess(resource AdminResource) fiber.Handler {
+	return m.requireGatewayAccess(resource, userScopeFamilies[resource])
+}
+
+// RequireStoreGatewayAccess is RequireGatewayAccess for the MCP Store group. A
+// service credential is checked on registries as before; a scoped user token
+// needs mcp or llm-store here, and each route then asks for its own family
+// through RequireUserScope.
+func (m *AdminAuthzMiddleware) RequireStoreGatewayAccess() fiber.Handler {
+	return m.requireGatewayAccess(ResourceRegistries, ScopeFamilyMCP, ScopeFamilyLLMStore)
+}
+
+// RequireUserScope guards a route for scoped user tokens only: it needs the
+// family's read scope on a safe method and its write scope otherwise. Every
+// other identity passes untouched.
+func (m *AdminAuthzMiddleware) RequireUserScope(family string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.UserScoped && !identity.HasScope(userScope(family, c.Method())) {
+			return m.forbidden(c, identity, "missing scope "+userScope(family, c.Method()))
+		}
+		return c.Next()
+	}
+}
+
+// DenyUserScoped refuses scoped user tokens on routes the scope catalog does
+// not cover.
+func (m *AdminAuthzMiddleware) DenyUserScoped() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.UserScoped {
+			return m.forbidden(c, identity, "route is not covered by user token scopes")
+		}
+		return c.Next()
+	}
+}
+
+// userScopeAllowed is true when the identity is not a scoped user token or
+// holds the method's scope on any of the families. No family denies.
+func userScopeAllowed(identity AdminIdentity, method string, families ...string) bool {
+	if !identity.UserScoped {
+		return true
+	}
+	for _, family := range families {
+		if family != "" && identity.HasScope(userScope(family, method)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *AdminAuthzMiddleware) requireGatewayAccess(resource AdminResource, families ...string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
 		gatewayID, err := httpio.ParseGatewayID(c)
@@ -58,12 +109,25 @@ func (m *AdminAuthzMiddleware) RequireGatewayAccess(resource AdminResource) fibe
 			}
 		}
 
+		if !userScopeAllowed(identity, userMethod(resource, c.Method()), families...) {
+			return m.forbidden(c, identity, "missing user scope for "+string(resource))
+		}
+
 		if identity.Kind == AdminIdentityPlatform {
 			return c.Next()
 		}
 
 		return m.requireOwnedGateway(c, identity, gatewayID)
 	}
+}
+
+// userMethod is the method a scoped user token is checked as: testing a secret
+// is a POST that only reads.
+func userMethod(resource AdminResource, method string) string {
+	if resource == ResourceSecretStores {
+		return fiber.MethodGet
+	}
+	return method
 }
 
 // RequireGatewayCollectionAccess guards the /v1/gateways collection and the
@@ -73,6 +137,9 @@ func (m *AdminAuthzMiddleware) RequireGatewayAccess(resource AdminResource) fibe
 func (m *AdminAuthzMiddleware) RequireGatewayCollectionAccess() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
+		if !userScopeAllowed(identity, c.Method(), ScopeFamilyGateways) {
+			return m.forbidden(c, identity, "missing scope "+userScope(ScopeFamilyGateways, c.Method()))
+		}
 		if !identity.IsService() {
 			return c.Next()
 		}

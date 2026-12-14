@@ -395,8 +395,14 @@ func (c UserTokenConfig) validate() error {
 	if (c.Issuer == "") != (c.JWKSURL == "") {
 		return fmt.Errorf("%w: USER_TOKEN_ISSUER and USER_TOKEN_JWKS_URL must be set together", errors.ErrInvalidConfig)
 	}
-	if c.Enabled() && c.Audience == "" {
+	if !c.Enabled() {
+		return nil
+	}
+	if c.Audience == "" {
 		return fmt.Errorf("%w: USER_TOKEN_AUDIENCE must not be empty when user tokens are enabled", errors.ErrInvalidConfig)
+	}
+	if u, err := url.Parse(c.JWKSURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%w: USER_TOKEN_JWKS_URL must be an absolute http(s) URL", errors.ErrInvalidConfig)
 	}
 	return nil
 }

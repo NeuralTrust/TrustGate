@@ -46,6 +46,9 @@ type AdminIdentity struct {
 	Subject   string
 	Email     string
 	Scopes    []string
+	// UserScoped marks a user token that carries its own scope grants (the
+	// ES256 token). Its scopes are enforced; console users are not scoped.
+	UserScoped bool
 	// Issuer is the token's iss claim. It attributes the call to the service
 	// that minted the token and is never used for authorization.
 	Issuer string
@@ -56,10 +59,14 @@ func (i AdminIdentity) IsService() bool {
 	return i.Kind == AdminIdentityService
 }
 
-// HasScope reports whether the identity carries the given scope. Non-service
-// identities are user-driven and already authorized by the console, so they are
-// not scope-restricted here.
+// HasScope reports whether the identity carries the given scope. Console users
+// are already authorized by the console, so they are not scope-restricted here.
+// A scoped user token is checked against its grants, where admin implies write
+// and write implies read.
 func (i AdminIdentity) HasScope(scope string) bool {
+	if i.UserScoped {
+		return grantsScope(i.Scopes, scope)
+	}
 	if !i.IsService() {
 		return true
 	}
@@ -94,7 +101,7 @@ func StoreAdminIdentity(c *fiber.Ctx, identity AdminIdentity) {
 // it is for the audit. Every entity write reads it from the request context.
 func SecretRefCaller(c *fiber.Ctx, identity AdminIdentity) appsecretstore.Caller {
 	return appsecretstore.Caller{
-		MayReference:    identity.HasScope(ScopeSecretStoresRead),
+		MayReference:    identity.UserScoped || identity.HasScope(ScopeSecretStoresRead),
 		AllowUnverified: c.QueryBool("allow_unverified_secret_refs"),
 		Actor:           cmp.Or(identity.Email, identity.Subject),
 	}

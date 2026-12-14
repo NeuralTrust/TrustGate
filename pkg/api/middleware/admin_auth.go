@@ -139,7 +139,7 @@ func (m *AdminAuthMiddleware) resolveIdentity(ctx context.Context, tokenString s
 	} else {
 		identity, fail = m.resolveConsoleIdentity(tokenString)
 	}
-	result := resultLegacy
+	result := resultOK
 	if fail != nil {
 		result = resultRejected
 	}
@@ -155,14 +155,15 @@ func (m *AdminAuthMiddleware) resolveUserIdentity(ctx context.Context, tokenStri
 		}
 		return AdminIdentity{}, &authFailure{message: "Invalid token", cause: err}
 	}
-	// Same shape as a console user: tenant-scoped, authorized by tenant
-	// ownership. Scopes and deployments are not enforced on the admin API.
+	// A tenant user like a console user, but its scopes are enforced by the
+	// authz guards. Deployments are not.
 	return AdminIdentity{
-		Kind:     AdminIdentityHuman,
-		TenantID: claims.TenantID,
-		Subject:  claims.Subject,
-		Email:    claims.Email,
-		Scopes:   claims.Scopes,
+		Kind:       AdminIdentityHuman,
+		TenantID:   claims.TenantID,
+		Subject:    claims.Subject,
+		Email:      claims.Email,
+		Scopes:     claims.Scopes,
+		UserScoped: true,
 	}, nil
 }
 
@@ -261,7 +262,6 @@ const (
 	resultOK          = "ok"
 	resultRejected    = "rejected"
 	resultUnavailable = "unavailable"
-	resultLegacy      = "legacy"
 )
 
 func userTokenResult(fail *authFailure) string {
