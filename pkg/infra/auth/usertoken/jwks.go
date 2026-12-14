@@ -1,0 +1,179 @@
+package usertoken
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sync"
+	"time"
+)
+
+const (
+	maxJWKSBody  = 1 << 20
+	fetchTimeout = 5 * time.Second
+)
+
+var errRateLimited = errors.New("refresh rate limited")
+
+type jwksCache struct {
+	url        string
+	client     *http.Client
+	ttl        time.Duration
+	minRefresh time.Duration
+	now        func() time.Time
+
+	mu          sync.RWMutex
+	keys        map[string]*ecdsa.PublicKey
+	fetchedAt   time.Time // last successful fetch
+	lastAttempt time.Time // last fetch attempt, successful or not
+
+	fetchMu sync.Mutex // serializes fetches so concurrent misses do one request
+}
+
+func (c *jwksCache) snapshot() (map[string]*ecdsa.PublicKey, time.Time) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.keys, c.fetchedAt
+}
+
+func (c *jwksCache) key(ctx context.Context, kid string) (*ecdsa.PublicKey, error) {
+	keys, fetchedAt := c.snapshot()
+	k := keys[kid]
+	var err error
+	switch {
+	case k != nil && c.now().Sub(fetchedAt) <= c.ttl:
+		return k, nil
+	case k != nil:
+		// Stale but known: one request refreshes, the rest keep the cached key instead of queueing.
+		if !c.fetchMu.TryLock() {
+			return k, nil
+		}
+		_ = c.refreshHeld(ctx)
+	default:
+		c.fetchMu.Lock()
+		err = c.refreshHeld(ctx)
+	}
+	keys, _ = c.snapshot()
+	if k := keys[kid]; k != nil {
+		return k, nil
+	}
+	if keys == nil {
+		if err == nil || errors.Is(err, errRateLimited) {
+			err = ErrJWKSUnavailable
+		}
+		return nil, err
+	}
+	return nil, ErrUnknownKey
+}
+
+// refreshHeld runs with fetchMu already held and releases it, even on panic.
+func (c *jwksCache) refreshHeld(ctx context.Context) error {
+	defer c.fetchMu.Unlock()
+	return c.refreshLocked(ctx)
+}
+
+// refreshLocked must be called with fetchMu held.
+func (c *jwksCache) refreshLocked(ctx context.Context) error {
+	c.mu.RLock()
+	last := c.lastAttempt
+	c.mu.RUnlock()
+	if !last.IsZero() && c.now().Sub(last) < c.minRefresh {
+		return errRateLimited
+	}
+
+	c.mu.Lock()
+	c.lastAttempt = c.now()
+	c.mu.Unlock()
+
+	keys, err := c.fetch(ctx)
+	if err != nil {
+		return err // cached keys, if any, keep being served
+	}
+	c.mu.Lock()
+	c.keys = keys
+	c.fetchedAt = c.now()
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *jwksCache) fetch(ctx context.Context) (map[string]*ecdsa.PublicKey, error) {
+	// Detached from the caller (one cancelled request must not burn the refresh slot for everyone),
+	// but bounded, so a client without Timeout cannot hold fetchMu forever.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrJWKSUnavailable, err)
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrJWKSUnavailable, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return nil, fmt.Errorf("%w: status %d", ErrJWKSUnavailable, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJWKSBody+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrJWKSUnavailable, err)
+	}
+	if len(body) > maxJWKSBody {
+		return nil, fmt.Errorf("%w: response too large", ErrJWKSUnavailable)
+	}
+	return parseJWKS(body)
+}
+
+type jwk struct {
+	Kty string `json:"kty"`
+	Crv string `json:"crv"`
+	Use string `json:"use"`
+	Alg string `json:"alg"`
+	Kid string `json:"kid"`
+	X   string `json:"x"`
+	Y   string `json:"y"`
+}
+
+func parseJWKS(body []byte) (map[string]*ecdsa.PublicKey, error) {
+	var set struct {
+		Keys []jwk `json:"keys"`
+	}
+	if err := json.Unmarshal(body, &set); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrJWKSUnavailable, err)
+	}
+	keys := make(map[string]*ecdsa.PublicKey, len(set.Keys))
+	for _, k := range set.Keys {
+		if k.Kid == "" || k.Kty != "EC" || k.Crv != "P-256" ||
+			(k.Use != "" && k.Use != "sig") || (k.Alg != "" && k.Alg != "ES256") {
+			continue
+		}
+		if pub := toPublicKey(k); pub != nil {
+			keys[k.Kid] = pub
+		}
+	}
+	return keys, nil
+}
+
+func toPublicKey(k jwk) *ecdsa.PublicKey {
+	x, err := base64.RawURLEncoding.DecodeString(k.X)
+	if err != nil || len(x) != 32 {
+		return nil
+	}
+	y, err := base64.RawURLEncoding.DecodeString(k.Y)
+	if err != nil || len(y) != 32 {
+		return nil
+	}
+	// ParseUncompressedPublicKey rejects points that are not on the curve.
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...))
+	if err != nil {
+		return nil
+	}
+	return pub
+}

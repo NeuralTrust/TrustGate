@@ -102,7 +102,6 @@ require (
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0
 	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0
 	github.com/NeuralTrust/TrustGate/pkg/metrics v0.0.0
-	github.com/NeuralTrust/nerauth/verify v0.0.0-20261214121402-a751d8a17b0d
 	github.com/alicebob/miniredis/v2 v2.40.0
 	github.com/anthropics/anthropic-sdk-go/v2 v2.15.0
 	github.com/aws/aws-sdk-go-v2 v1.47.7

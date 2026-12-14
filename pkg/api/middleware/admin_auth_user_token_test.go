@@ -34,7 +34,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/jwt"
-	"github.com/NeuralTrust/nerauth/verify"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/usertoken"
 	"github.com/gofiber/fiber/v2"
 	golangjwt "github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
@@ -122,7 +122,7 @@ func newUserTokenApp(t *testing.T, f *jwksFixture, enabled bool) *userTokenApp {
 	mgr := jwt.NewJwtManager(&config.ServerConfig{SecretKey: userSecret})
 	mw := middleware.NewAdminAuthMiddleware(slog.New(slog.NewTextHandler(io.Discard, nil)), mgr, nil, false)
 	if enabled {
-		v, err := verify.New(verify.Config{Issuer: userIssuer, Audience: userAudience, JWKSURL: f.srv.URL})
+		v, err := usertoken.New(usertoken.Config{Issuer: userIssuer, Audience: userAudience, JWKSURL: f.srv.URL})
 		require.NoError(t, err)
 		mw.WithUserTokens(v)
 	}

@@ -25,7 +25,7 @@ import (
 
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/jwt"
-	"github.com/NeuralTrust/nerauth/verify"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/usertoken"
 	"github.com/gofiber/fiber/v2"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -39,7 +39,7 @@ const (
 
 // UserTokenVerifier verifies the ES256 user token against the issuer's JWKS.
 type UserTokenVerifier interface {
-	Verify(ctx context.Context, raw string) (*verify.Claims, error)
+	Verify(ctx context.Context, raw string) (*usertoken.Claims, error)
 }
 
 type AdminAuthMiddleware struct {
@@ -139,7 +139,7 @@ type authFailure struct {
 // When user tokens are enabled, ES256 tokens with a kid go to the JWKS verifier
 // and never reach the RS256-only service verifier.
 func (m *AdminAuthMiddleware) resolveIdentity(ctx context.Context, tokenString string) (AdminIdentity, *authFailure) {
-	alg, kid, _ := verify.PeekHeader(tokenString)
+	alg, kid, _ := usertoken.PeekHeader(tokenString)
 	label := algLabel(alg)
 	if m.userVerifier != nil && alg == algES256 && kid != "" {
 		identity, fail := m.resolveUserIdentity(ctx, tokenString)
@@ -166,7 +166,7 @@ func (m *AdminAuthMiddleware) resolveIdentity(ctx context.Context, tokenString s
 func (m *AdminAuthMiddleware) resolveUserIdentity(ctx context.Context, tokenString string) (AdminIdentity, *authFailure) {
 	claims, err := m.userVerifier.Verify(ctx, tokenString)
 	if err != nil {
-		if errors.Is(err, verify.ErrJWKSUnavailable) {
+		if errors.Is(err, usertoken.ErrJWKSUnavailable) {
 			return AdminIdentity{}, &authFailure{message: "Authentication unavailable", cause: err, unavailable: true}
 		}
 		return AdminIdentity{}, &authFailure{message: "Invalid token", cause: err}

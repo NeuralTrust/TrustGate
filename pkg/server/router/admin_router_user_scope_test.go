@@ -26,8 +26,8 @@ import (
 	gatewaymocks "github.com/NeuralTrust/TrustGate/pkg/app/gateway/mocks"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/usertoken"
 	"github.com/NeuralTrust/TrustGate/pkg/server/router"
-	"github.com/NeuralTrust/nerauth/verify"
 	"github.com/gofiber/fiber/v2"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -35,8 +35,8 @@ import (
 
 type stubUserVerifier struct{ scopes []string }
 
-func (s stubUserVerifier) Verify(context.Context, string) (*verify.Claims, error) {
-	return &verify.Claims{Subject: "u1", TenantID: "t1", Scopes: s.scopes, AllDeployments: true}, nil
+func (s stubUserVerifier) Verify(context.Context, string) (*usertoken.Claims, error) {
+	return &usertoken.Claims{Subject: "u1", TenantID: "t1", Scopes: s.scopes, AllDeployments: true}, nil
 }
 
 // es256Token only needs a header the router recognises: the stub verifier
