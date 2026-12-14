@@ -50,6 +50,7 @@ func NewAuthorizeHandler(proxy appoauth.AuthProxy, gateways resolver.GatewayReso
 }
 
 func (h *AuthorizeHandler) Handle(c *fiber.Ctx) error {
+	keepPopupOpener(c)
 	req := appoauth.AuthorizeRequest{
 		ResponseType:        c.Query("response_type"),
 		ClientID:            c.Query("client_id"),
@@ -81,6 +82,7 @@ func (h *AuthorizeHandler) Handle(c *fiber.Ctx) error {
 // posted state: approval resumes its IdP redirect, anything else reports the
 // refusal to the client.
 func (h *AuthorizeHandler) Decide(c *fiber.Ctx) error {
+	keepPopupOpener(c)
 	if site := c.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
 		return writeOAuthError(c, &appoauth.OAuthError{Code: "invalid_request", Description: "consent must be submitted from the consent page"})
 	}

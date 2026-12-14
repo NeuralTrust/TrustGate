@@ -98,18 +98,23 @@ func TestOnlyConcurrentMigrationsBuildConcurrently(t *testing.T) {
 	}
 }
 
-func TestRequestMetadataMigrationBoundsItsLockWait(t *testing.T) {
+func TestRequestMetadataMigrationsBoundTheirLockWait(t *testing.T) {
 	t.Parallel()
+	bounded := map[string]bool{"0005": false, "0006": false}
 	for _, m := range All() {
-		if m.ID != "0005" {
+		if _, ok := bounded[m.ID]; !ok {
 			continue
 		}
+		bounded[m.ID] = true
 		for name, sql := range map[string]string{"up": m.UpSQL, "down": m.DownSQL} {
 			if !strings.HasPrefix(sql, requestMetadataLockTimeout) {
-				t.Fatalf("0005 %s does not set lock_timeout before its first ALTER", name)
+				t.Errorf("%s %s does not set lock_timeout before its first ALTER", m.ID, name)
 			}
 		}
-		return
 	}
-	t.Fatal("migration 0005 is not registered")
+	for id, found := range bounded {
+		if !found {
+			t.Errorf("migration %s is not registered", id)
+		}
+	}
 }

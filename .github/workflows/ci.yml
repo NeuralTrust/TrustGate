@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
       - name: Install addlicense
         run: go install github.com/google/addlicense@v1.2.0
@@ -34,7 +34,7 @@ jobs:
       id-token: write
     with:
       language: go
-      language_version: "1.27.4"
+      language_version: "1.27.5"
       lint_enabled: true
       # v2.13.x cannot load go1.27.2's stdlib export data ("could not import
       # internal/reflectlite"); v2.14.0 can. Keep in sync with the Makefile.
@@ -58,7 +58,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
 
       - name: Restore Go build cache
@@ -67,10 +67,10 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-race-cover-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: go-race-cover-${{ runner.os }}-1.27.5-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-race-cover-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-
-            go-race-cover-${{ runner.os }}-1.27.4-
+            go-race-cover-${{ runner.os }}-1.27.5-${{ hashFiles('go.sum') }}-
+            go-race-cover-${{ runner.os }}-1.27.5-
 
       - name: Prepare test environment
         run: cp .env.example .env
@@ -98,7 +98,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -128,7 +128,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
       - name: Build, vet and test pkg/metrics
         working-directory: pkg/metrics
@@ -187,7 +187,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
 
       - name: Restore Go build cache
@@ -196,10 +196,10 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-functional-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: go-functional-${{ runner.os }}-1.27.5-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-functional-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-
-            go-functional-${{ runner.os }}-1.27.4-
+            go-functional-${{ runner.os }}-1.27.5-${{ hashFiles('go.sum') }}-
+            go-functional-${{ runner.os }}-1.27.5-
 
       # psql and redis-cli run inside the service containers, so the job does not
       # depend on the Ubuntu package mirrors being reachable from the runner.
@@ -286,7 +286,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
 
       - name: Restore Go build cache
@@ -295,10 +295,10 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-functional-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: go-functional-${{ runner.os }}-1.27.5-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-functional-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-
-            go-functional-${{ runner.os }}-1.27.4-
+            go-functional-${{ runner.os }}-1.27.5-${{ hashFiles('go.sum') }}-
+            go-functional-${{ runner.os }}-1.27.5-
 
       - name: Wait for services to be ready
         env:
@@ -376,7 +376,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

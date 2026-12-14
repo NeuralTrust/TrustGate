@@ -1,6 +1,6 @@
 # Consumers & identity — target model
 
-Status: gateway and app implemented (see §10) · Owner: victor.garcia@neuraltrust.ai · Date: 2026-09-07
+Status: gateway and app implemented (see §10) · Owner: [@vgmartinez](https://github.com/vgmartinez) · Date: 2026-09-07
 
 > **Read §11, §12.3 and §14.3 for the model as it stands.** Two things named
 > throughout §§2–10 no longer exist. A consumer used to *declare* who its

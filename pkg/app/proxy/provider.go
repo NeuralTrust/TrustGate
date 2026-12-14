@@ -1288,8 +1288,5 @@ func withSelectionHeaders(
 }
 
 func sourceFormatFromRequest(req *infracontext.RequestContext) adapter.Format {
-	if req.SourceFormat == "" {
-		return adapter.FormatOpenAI
-	}
-	return adapter.Format(req.SourceFormat)
+	return adapter.ClientFormat(req.SourceFormat)
 }

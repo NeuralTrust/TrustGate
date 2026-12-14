@@ -1,6 +1,6 @@
 # Plan B — MCP Store & Platform-Gateway Identity Bridge
 
-Status: design (pre-implementation) · Owner: victor.garcia@neuraltrust.ai · Date: 2026-08-29
+Status: design (pre-implementation) · Owner: [@vgmartinez](https://github.com/vgmartinez) · Date: 2026-08-29
 
 ## 1. Goal
 

@@ -359,7 +359,7 @@ Proto: `pkg/infra/configsnapshot/proto/snapshot.proto` — regenerate with
 | `CONFIG_SYNC_HEARTBEAT_INTERVAL` | DP heartbeat on the Sync stream; CP `last_seen` refresh of held streams | `30s` |
 | `INSTANCE_REGION` / `INSTANCE_DEPLOYMENT_TYPE` | reported in the DP heartbeat (`saas` \| `self-hosted`) | `""` / `self-hosted` |
 
-**Heartbeat and presence (ENG-1500).** Right after `Hello`, and then every
+**Heartbeat and presence.** Right after `Hello`, and then every
 `CONFIG_SYNC_HEARTBEAT_INTERVAL`, the DP sends a `Heartbeat`: build version,
 `INSTANCE_REGION`, `INSTANCE_DEPLOYMENT_TYPE`, and the TrustGuard its guardrail
 policies call (`TRUSTGUARD_BASE_URL` stripped of userinfo, query and

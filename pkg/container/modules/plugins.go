@@ -100,7 +100,7 @@ func newPluginRegistry(p pluginParams) (appplugins.Registry, error) {
 		tokenratelimit.New(redisClient, p.Adapters, p.Pricing),
 		pertoolratelimit.New(redisClient, p.Adapters),
 		requestsize.New(),
-		semanticcache.New(store, p.Locator, p.Adapters),
+		semanticcache.New(store, p.Locator, p.Adapters, semanticcache.WithPricing(p.Pricing)),
 		modelallowlist.New(),
 		prompttemplate.New(),
 		promptcompression.New(p.Adapters, p.Logger),

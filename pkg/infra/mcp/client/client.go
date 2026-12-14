@@ -56,7 +56,7 @@ var upstreamTransport = newUpstreamTransport(netguard.Shared().DialContext, fals
 // variable substitution (Target.RestrictPrivateNetwork). Its dialer resolves the
 // host itself and refuses every non-public address, then connects to the very
 // address it checked — so neither an IP literal that slipped past validation
-// nor a hostname that rebinds to 10.0.0.5 between check and dial can reach the
+// nor a hostname that rebinds to a private address between check and dial can reach the
 // gateway's network. Restricted targets always dial directly, never through an
 // environment proxy.
 var restrictedUpstreamTransport = newUpstreamTransport(dialPublicOnly, true)

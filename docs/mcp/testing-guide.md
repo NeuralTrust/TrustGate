@@ -66,7 +66,7 @@ credential.
 ## 2. Prerequisites / process smoke
 
 ```bash
-# Full stack (admin + proxy + mcp + infra)
+# Full stack (admin + proxy + mcp + agent + infra)
 make up
 curl -sf localhost:8080/healthz   # admin
 curl -sf localhost:8082/healthz   # mcp
@@ -100,7 +100,7 @@ The gateway records withdrawal intent before deleting a registration. If Redis c
 intent, the DELETE returns HTTP 503 and the same registration access token can retry. If Redis
 deletes the client and quota cleanup fails, a later admission can finish releasing the reservation.
 
-Mint an Admin token the same way as the README “Admin token” section
+Mint an Admin token as in [Admin token](../admin-api-walkthrough.md#admin-token)
 (`SERVER_SECRET_KEY` → HS256 JWT).
 
 ## 3. Happy path (Admin API + curl)
@@ -117,7 +117,7 @@ TOKEN="$ADMIN_TOKEN"
 
 GW=$(curl -s -X POST "$ADMIN/v1/gateways" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"name":"MCP Demo","slug":"mcp-demo"}')
+  -d '{"slug":"mcp-demo"}')
 GW_ID=$(echo "$GW" | jq -r .id)
 GW_SLUG=$(echo "$GW" | jq -r .slug)
 MCP_HOST=$(echo "$GW" | jq -r .hosts.mcp)   # e.g. mcp-demo.mcp.neuraltrust.sandbox
@@ -291,7 +291,7 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST "$MCP/$CON_SLUG/mcp" \
   -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
 ```
 
-GET on the MCP path returns **405** (POST only for JSON-RPC).
+GET on the MCP path without `Accept: text/event-stream` returns **405** (POST only for JSON-RPC); with that header, GET opens the streamable-HTTP notification stream.
 
 ### Admin UI path
 
@@ -508,5 +508,5 @@ guard errors).
 | Toolkit call error `-32602` | Tool name not in toolkit (use `expose_as` alias if configured) |
 | Resource read error `-32002` | URI outside toolkit resource glob |
 | OAuth / session issues | Set a stable `STS_SIGNING_KEY` (required in prod); DB-less deployments need Redis vault (`dbless_mcp_vault_test.go`) |
-| GET → 405 | Expected — MCP JSON-RPC is POST-only on `/{slug}/mcp` |
+| GET → 405 | Expected without `Accept: text/event-stream` — MCP JSON-RPC is POST-only on `/{slug}/mcp` |
 | Confusing LLM tool_calls | That traffic hits the **Proxy** plane (`:8081`), not MCP (`:8082`) |

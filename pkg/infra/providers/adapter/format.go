@@ -55,6 +55,15 @@ const (
 	FormatGeminiBatchEmbed   Format = "gemini_batch_embed"
 )
 
+// ClientFormat is the wire format the client spoke, as recorded on the request:
+// an unrecorded source is an OpenAI Chat Completions client.
+func ClientFormat(source string) Format {
+	if source == "" {
+		return FormatOpenAI
+	}
+	return Format(source)
+}
+
 // GeminiModelsRoutePrefix is the fixed Gemini route segment that carries the
 // model in the URL instead of the body.
 const GeminiModelsRoutePrefix = "/v1beta/models/"

@@ -123,6 +123,8 @@ const (
 	attrCostCompletionUsd    = "trustgate.cost.completion_usd"
 	attrCostCurrency         = "trustgate.cost.currency"
 	attrCostSavingsUsd       = "trustgate.cost.savings_usd"
+	attrCostCompressionSaved = "trustgate.cost.compression_savings_usd"
+	attrCostCacheSaved       = "trustgate.cost.cache_savings_usd"
 	attrLatencyTotalMs       = "trustgate.latency.total_ms"
 	attrLatencyProviderMs    = "trustgate.latency.provider_ms"
 	attrLatencyPoliciesMs    = "trustgate.latency.policies_ms"
@@ -311,9 +313,9 @@ func eventToRecord(evt *events.Event) otellog.Record {
 			attribute.Float64(attrCostCompletionUsd, float64(evt.Cost.CompletionUsd)),
 		)
 		appendStr(attrCostCurrency, evt.Cost.Currency)
-		if evt.Cost.SavingsUsd != nil {
-			attrs = append(attrs, attribute.Float64(attrCostSavingsUsd, float64(*evt.Cost.SavingsUsd)))
-		}
+		attrs = appendSaving(attrs, attrCostSavingsUsd, evt.Cost.SavingsUsd)
+		attrs = appendSaving(attrs, attrCostCompressionSaved, evt.Cost.CompressionSavingsUsd)
+		attrs = appendSaving(attrs, attrCostCacheSaved, evt.Cost.CacheSavingsUsd)
 	}
 	attrs = append(attrs, attribute.Int64(attrLatencyTotalMs, evt.Latency.TotalMs))
 	// Absent and zero are different answers. A pre-request refusal has no
@@ -437,4 +439,11 @@ func programTools(calls []events.MCPCall) []string {
 		out = append(out, call.Tool)
 	}
 	return out
+}
+
+func appendSaving(attrs []attribute.KeyValue, key string, value *events.DecimalFloat) []attribute.KeyValue {
+	if value == nil {
+		return attrs
+	}
+	return append(attrs, attribute.Float64(key, float64(*value)))
 }

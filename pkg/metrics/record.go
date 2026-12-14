@@ -32,4 +32,5 @@ type SensibleRecord struct {
 	PrincipalMethod string `db:"principal_method" json:"principal_method"`
 	KeyKind         string `db:"key_kind" json:"key_kind"`
 	HTTPStatus      int32  `db:"http_status" json:"http_status"`
+	MCPMetaTool     bool   `db:"mcp_meta_tool" json:"mcp_meta_tool"`
 }

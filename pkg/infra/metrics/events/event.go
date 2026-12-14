@@ -301,12 +301,19 @@ type Usage struct {
 	ReasoningOutputTokens   int `json:"reasoning_output_tokens,omitempty"`
 }
 
+// Cost is what the request cost, plus what each optimising policy saved on it.
+// SavingsUsd is smart routing's figure; CompressionSavingsUsd and
+// CacheSavingsUsd are prompt compression's and the cache's. Each saving is nil
+// when its source made no decision on the request, so absent and zero stay
+// different answers.
 type Cost struct {
-	PromptUsd     DecimalFloat  `json:"prompt_usd"`
-	CompletionUsd DecimalFloat  `json:"completion_usd"`
-	TotalUsd      DecimalFloat  `json:"total_usd"`
-	SavingsUsd    *DecimalFloat `json:"savings_usd,omitempty"`
-	Currency      string        `json:"currency"`
+	PromptUsd             DecimalFloat  `json:"prompt_usd"`
+	CompletionUsd         DecimalFloat  `json:"completion_usd"`
+	TotalUsd              DecimalFloat  `json:"total_usd"`
+	SavingsUsd            *DecimalFloat `json:"savings_usd,omitempty"`
+	CompressionSavingsUsd *DecimalFloat `json:"compression_savings_usd,omitempty"`
+	CacheSavingsUsd       *DecimalFloat `json:"cache_savings_usd,omitempty"`
+	Currency              string        `json:"currency"`
 }
 
 // Latency splits the request wall clock into the stages that can be acted on:

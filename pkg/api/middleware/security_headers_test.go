@@ -44,3 +44,23 @@ func TestSecurityHeaders_ReferrerPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityHeaders_CrossOriginOpenerPolicy(t *testing.T) {
+	t.Parallel()
+	app := fiber.New()
+	app.Use(middleware.NewSecurityHeadersMiddleware().Middleware())
+	app.Get("/default", func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+	app.Get("/popup", func(c *fiber.Ctx) error {
+		c.Set("Cross-Origin-Opener-Policy", "unsafe-none")
+		return c.Redirect("https://client.example.com/cb", fiber.StatusFound)
+	})
+	for path, want := range map[string]string{"/default": "same-origin", "/popup": "unsafe-none"} {
+		res, err := app.Test(httptest.NewRequest(fiber.MethodGet, path, nil))
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if got := res.Header.Values("Cross-Origin-Opener-Policy"); len(got) != 1 || got[0] != want {
+			t.Fatalf("%s: Cross-Origin-Opener-Policy = %q, want exactly %q", path, got, want)
+		}
+	}
+}
