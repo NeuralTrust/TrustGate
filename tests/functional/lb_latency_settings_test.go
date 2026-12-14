@@ -165,7 +165,7 @@ func TestConsumerLatencySettings_HybridDataPlaneGate(t *testing.T) {
 	port := GlobalConfig.Server.ProxyPort + 150
 	overrides := append(dblessOverrides(filepath.Join(t.TempDir(), "snapshot.lkg"), mintConfigSyncScopedToken(t, f.gatewayID), uniqueName("lat-dp"), port),
 		"CONFIG_SYNC_HEARTBEAT_INTERVAL=1s",
-		"APPLICATION_VERSION=v1.4.0",
+		"APPLICATION_VERSION=v1.6.0",
 	)
 	startDBLessProxyPlane(t, port, overrides)
 
@@ -177,8 +177,8 @@ func TestConsumerLatencySettings_HybridDataPlaneGate(t *testing.T) {
 		return status == http.StatusUnprocessableEntity
 	}, 30*time.Second, 500*time.Millisecond, "an outdated data plane never blocked lowest-latency: %d %v", status, body)
 	assert.Equal(t, "data_plane_too_old", body["error"])
-	assert.Contains(t, body["message"], "v1.5.0")
-	assert.Contains(t, body["message"], "v1.4.0")
+	assert.Contains(t, body["message"], "v1.7.0")
+	assert.Contains(t, body["message"], "v1.6.0")
 
 	status, body = sendRequest(t, http.MethodPut, url, nil, map[string]any{"lb_config": latencyLBConfig(f, "round-robin", nil)})
 	require.Equal(t, http.StatusOK, status, "leaving lowest-latency is always allowed: %v", body)

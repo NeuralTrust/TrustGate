@@ -28,8 +28,10 @@ import (
 const MinStoreVersion = "v0.83.0"
 
 // MinLowestLatencyVersion is the first data-plane build that runs the
-// lowest-latency load-balancing algorithm.
-const MinLowestLatencyVersion = "v1.5.0"
+// lowest-latency load-balancing algorithm with its settings, equivalence
+// groups, circuit breaker and route header. Earlier builds route
+// lowest-latency with fixed defaults and ignore the rest.
+const MinLowestLatencyVersion = "v1.7.0"
 
 // InstanceFreshness is how long an instance counts as live after its stream
 // last refreshed last_seen. It matches the console's Unreachable threshold.
