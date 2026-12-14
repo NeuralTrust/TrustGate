@@ -122,3 +122,52 @@ func TestAdminRouterUserTokenCannotActOnAnotherPerson(t *testing.T) {
 		})
 	}
 }
+
+func statusWithBody(t *testing.T, app *fiber.App, method, path, body string) int {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+	req.Header.Set(fiber.HeaderAuthorization, "Bearer "+es256Token)
+	res, err := app.Test(req)
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	return res.StatusCode
+}
+
+// Store operations that take the recipient or the groups from the body are the
+// console's: a user token, even for itself, cannot name groups it is not in.
+func TestAdminRouterUserTokenCannotDelegateStoreOperations(t *testing.T) {
+	app := userScopeApp(t, []string{"gateways:admin", "llm-store:admin", "mcp:admin"}, true)
+	for name, tc := range map[string]struct{ path, body string }{
+		"install for another user":           {"/store/principal/installs", `{"principal_sub":"bob","code":"github"}`},
+		"install with groups it is not in":   {"/store/principal/installs", `{"principal_sub":"u1","code":"github","groups":["admins"]}`},
+		"connect link with foreign groups":   {"/store/principal/connect-link", `{"principal_sub":"u1","code":"github","groups":["admins"]}`},
+		"configure link with foreign groups": {"/store/principal/configure-link", `{"principal_sub":"u1","code":"github","groups":["admins"]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + tc.path
+			require.Equal(t, http.StatusForbidden, statusWithBody(t, app, http.MethodPost, path, tc.body))
+		})
+	}
+}
+
+// Writes on other people's personal MCP values and LLM key budgets, the bulk
+// reset included, are the console's.
+func TestAdminRouterUserTokenCannotManageOthersCredentials(t *testing.T) {
+	app := userScopeApp(t, []string{"gateways:admin", "llm-store:admin", "mcp:admin"}, true)
+	registryID := ids.New[ids.RegistryKind]().String()
+	for name, tc := range map[string]struct{ method, path, body string }{
+		"import values":            {http.MethodPut, "/registries/" + registryID + "/user-headers/values", `{"rows":[{"principal_sub":"bob","values":{"X-Token":"t"}}]}`},
+		"reset one owner":          {http.MethodDelete, "/registries/" + registryID + "/user-headers/values?principal_sub=bob", ``},
+		"bulk reset":               {http.MethodDelete, "/registries/" + registryID + "/user-headers/values", ``},
+		"issue a link":             {http.MethodPost, "/registries/" + registryID + "/user-headers/links", `{"principal_sub":"bob"}`},
+		"personal key budget":      {http.MethodPut, "/auths/" + ids.New[ids.AuthKind]().String() + "/budget", `null`},
+		"group key budget":         {http.MethodPut, "/key-groups/g1/budget", `{"max":1,"unit":"tokens","time_window":"calendar_day"}`},
+		"group key budget removal": {http.MethodDelete, "/key-groups/g1/budget", ``},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + tc.path
+			require.Equal(t, http.StatusForbidden, statusWithBody(t, app, tc.method, path, tc.body))
+		})
+	}
+}

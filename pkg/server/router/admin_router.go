@@ -234,9 +234,10 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	}
 	if r.deps.RegistryUserHeaders != nil {
 		registries.Get("/:id/user-headers", r.deps.RegistryUserHeaders.List)
-		registries.Put("/:id/user-headers/values", r.deps.RegistryUserHeaders.Import)
-		registries.Delete("/:id/user-headers/values", r.deps.RegistryUserHeaders.Reset)
-		registries.Post("/:id/user-headers/links", r.deps.RegistryUserHeaders.Link)
+		// Writing, resetting or linking other people's values is the console's.
+		registries.Put("/:id/user-headers/values", denyUserScoped, r.deps.RegistryUserHeaders.Import)
+		registries.Delete("/:id/user-headers/values", denyUserScoped, r.deps.RegistryUserHeaders.Reset)
+		registries.Post("/:id/user-headers/links", denyUserScoped, r.deps.RegistryUserHeaders.Link)
 	}
 	registries.Post("/:id/agent-card/refresh", r.deps.AgentCard.Refresh)
 	registries.Post("/:id/agent-card/approve", r.deps.AgentCard.Approve)
@@ -310,9 +311,10 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 		}
 		if r.deps.StorePrincipal != nil {
 			store.Get("/principal", mcpStore, r.deps.StorePrincipal.Get)
-			store.Post("/principal/installs", mcpStore, r.deps.StorePrincipal.Install)
-			store.Post("/principal/connect-link", mcpStore, r.deps.StorePrincipal.ConnectLink)
-			store.Post("/principal/configure-link", mcpStore, r.deps.StorePrincipal.ConfigureLink)
+			// These take the recipient and their groups from the body: the console's.
+			store.Post("/principal/installs", mcpStore, denyUserScoped, r.deps.StorePrincipal.Install)
+			store.Post("/principal/connect-link", mcpStore, denyUserScoped, r.deps.StorePrincipal.ConnectLink)
+			store.Post("/principal/configure-link", mcpStore, denyUserScoped, r.deps.StorePrincipal.ConfigureLink)
 			store.Delete("/principal/connections/:registry_id", mcpStore, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.StorePrincipal.Disconnect)
 			interactive := r.deps.AdminAuthz.RequireInteractiveIdentity()
 			store.Get("/principal/user-headers", mcpStore, interactive, r.deps.StorePrincipal.UserHeaders)
@@ -344,8 +346,8 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	if r.deps.KeyGroupBudgets != nil {
 		keyGroups := gw.Group("/:gateway_id/key-groups", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceAuths))
 		keyGroups.Get("/budgets", r.deps.KeyGroupBudgets.List)
-		keyGroups.Put("/:group_id/budget", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.KeyGroupBudgets.Set)
-		keyGroups.Delete("/:group_id/budget", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.KeyGroupBudgets.Delete)
+		keyGroups.Put("/:group_id/budget", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.KeyGroupBudgets.Set)
+		keyGroups.Delete("/:group_id/budget", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.KeyGroupBudgets.Delete)
 	}
 
 	// An OAuth client is a credential that signs people in to the gateway, so
@@ -366,7 +368,8 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	auths.Get("/:id", r.deps.GetAuth.Handle)
 	auths.Put("/:id", r.deps.UpdateAuth.Handle)
 	auths.Post("/:id/rotate", r.deps.RotateAuth.Handle)
-	auths.Put("/:id/budget", r.deps.UpdateAuthBudget.Handle)
+	// Budgets apply to personal keys only, which belong to other people.
+	auths.Put("/:id/budget", denyUserScoped, r.deps.UpdateAuthBudget.Handle)
 	// A service credential with auths:write must not write groups onto someone
 	// else's session. Every caller of these two routes is a console JWT
 	// (a person, or the platform token the functional tests mint).
