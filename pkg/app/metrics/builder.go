@@ -212,7 +212,6 @@ func (b *Builder) foldLLMSpans(requestTrace *trace.RequestTrace) (*trace.LLMAttr
 	if requestTrace == nil {
 		return nil, nil
 	}
-	var served *trace.LLMAttrs
 	var attempts []events.Attempt
 	for _, span := range requestTrace.Spans() {
 		if span.Type != trace.SpanLLM {
@@ -222,8 +221,6 @@ func (b *Builder) foldLLMSpans(requestTrace *trace.RequestTrace) (*trace.LLMAttr
 		if !ok {
 			continue
 		}
-		copied := attrs
-		served = &copied
 		attempts = append(attempts, events.Attempt{
 			RegistryID: attrs.RegistryID,
 			Provider:   attrs.Provider,
@@ -237,7 +234,11 @@ func (b *Builder) foldLLMSpans(requestTrace *trace.RequestTrace) (*trace.LLMAttr
 			LatencyMs:  span.Latency().Milliseconds(),
 		})
 	}
-	return served, attempts
+	served, ok := requestTrace.ServedLLMAttrs()
+	if !ok {
+		return nil, attempts
+	}
+	return &served, attempts
 }
 
 // pluginFold aggregates the policy spans of one request. totalMs covers every

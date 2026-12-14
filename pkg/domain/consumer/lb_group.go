@@ -28,12 +28,7 @@ const MaxLBGroupLength = 64
 
 var lbGroupPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-// validateGroups checks the equivalence groups of the pool. Members that share
-// a group are interchangeable: the same underlying model, for example on
-// different registries or regions. A group is only meaningful to the
-// lowest-latency algorithm, needs a pinned model on every member, and every
-// member pinned to a grouped model belongs to that one group, so that each
-// grouped model names a single, unambiguous set of members.
+// validateGroups makes each grouped model name one unambiguous set of members.
 func (l *LBConfig) validateGroups(name string) error {
 	groupOf := make(map[string]string, len(l.Members))
 	groupedAt := make(map[string]int, len(l.Members))
@@ -47,8 +42,8 @@ func (l *LBConfig) validateGroups(name string) error {
 		}
 		if len(member.Group) > MaxLBGroupLength || !lbGroupPattern.MatchString(member.Group) {
 			return fmt.Errorf(
-				"%w: members[%d].group %q must be at most %d letters, digits, '.', '-' or '_', starting with a letter or digit",
-				ErrInvalidLBConfig, i, member.Group, MaxLBGroupLength)
+				"%w: members[%d].group must be at most %d letters, digits, '.', '-' or '_', starting with a letter or digit",
+				ErrInvalidLBConfig, i, MaxLBGroupLength)
 		}
 		model := member.RouteModel()
 		if model == "" {

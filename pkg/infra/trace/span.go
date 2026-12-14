@@ -70,6 +70,10 @@ type LLMAttrs struct {
 	// ServedModelLabels are the model display names of the registry that served
 	// this attempt.
 	ServedModelLabels map[string]string
+	// Relayed marks the attempt whose answer the client got when a later
+	// attempt did not replace it, so readers take this attempt as the served
+	// one instead of the last.
+	Relayed bool
 }
 
 type PluginAttrs struct {
@@ -400,6 +404,28 @@ func (s *Span) ensurePlugin() {
 	if s.Plugin == nil {
 		s.Plugin = &PluginAttrs{}
 	}
+}
+
+// MarkRelayed sets LLMAttrs.Relayed. It is a no-op on a nil span or a span
+// without LLM attributes.
+func (s *Span) MarkRelayed() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.LLM != nil {
+		s.LLM.Relayed = true
+	}
+}
+
+func (s *Span) llmRelayed() (present, relayed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.LLM == nil {
+		return false, false
+	}
+	return true, s.LLM.Relayed
 }
 
 func (s *Span) LLMAttrsCopy() (LLMAttrs, bool) {
