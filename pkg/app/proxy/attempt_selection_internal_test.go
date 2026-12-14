@@ -51,3 +51,14 @@ func TestAttemptSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestAttemptSelectionKeepsTheBreakerProbe(t *testing.T) {
+	probe := routingdomain.Selection{Reason: routingdomain.SelectionHalfOpen, Estimate: 900, Metric: latency.MetricE2E}
+
+	assert.Equal(t, probe, attemptSelection(true, candidate{selection: probe}, 0),
+		"a probe the balancer picked keeps half_open and the estimate it was picked on")
+	assert.Equal(t, routingdomain.Selection{Reason: routingdomain.SelectionRetry}, attemptSelection(true, candidate{selection: probe}, 1),
+		"a further call to the probed route is a retry")
+	assert.Equal(t, routingdomain.Selection{Reason: routingdomain.SelectionLastResort}, attemptSelection(true, candidate{selection: probe, lastResort: true}, 0),
+		"a probe taken because no serving route was left is the last resort")
+}

@@ -346,8 +346,8 @@ type Attempt struct {
 	LatencyMs  int64  `json:"latency_ms"`
 	// Selection is why the load balancer sent this attempt to its route, set
 	// only for a strategy that explains its choices (lowest-latency): fastest,
-	// exploration, warmup, retry or last_resort. The set may grow; readers show
-	// an unknown value as it is. A consumer-fallback attempt has
+	// exploration, warmup, half_open, retry or last_resort. The set may grow;
+	// readers show an unknown value as it is. A consumer-fallback attempt has
 	// none, since Fallback already says why.
 	Selection string `json:"selection,omitempty"`
 	// Estimate is the chosen route's latency average when the balancer picked

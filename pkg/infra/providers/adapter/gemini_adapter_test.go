@@ -1576,3 +1576,16 @@ func TestGemini_EncodeRequestSendsEmptyArgsForCallsWithoutArguments(t *testing.T
 	require.NoError(t, err)
 	assert.Contains(t, string(body), `"name":"get_time","args":{}`)
 }
+
+func TestGeminiDecodeStreamChunk_BlockedPromptIsNotAFinish(t *testing.T) {
+	chunk, err := (&GeminiAdapter{}).DecodeStreamChunk([]byte(`{"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":3,"totalTokenCount":3}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chunk == nil || chunk.PromptBlocked != "SAFETY" {
+		t.Fatalf("chunk = %+v, want the block reason recorded", chunk)
+	}
+	if chunk.FinishReason != "" || chunk.UpstreamError != nil {
+		t.Fatalf("a refused prompt is not shown to encoders as a finish or an error: %+v", chunk)
+	}
+}

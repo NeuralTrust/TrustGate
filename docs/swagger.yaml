@@ -4210,8 +4210,8 @@ definitions:
         description: |-
           Selection is why the load balancer sent this attempt to its route, set
           only for a strategy that explains its choices (lowest-latency): fastest,
-          exploration, warmup, retry or last_resort. The set may grow; readers show
-          an unknown value as it is. A consumer-fallback attempt has
+          exploration, warmup, half_open, retry or last_resort. The set may grow;
+          readers show an unknown value as it is. A consumer-fallback attempt has
           none, since Fallback already says why.
         type: string
       sent_model:

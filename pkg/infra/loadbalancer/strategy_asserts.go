@@ -31,4 +31,5 @@ var (
 	_ LatencyObserver = (*strategies.LowestLatency)(nil)
 
 	_ Explainer = (*strategies.LowestLatency)(nil)
+	_ Ejector   = (*strategies.LowestLatency)(nil)
 )

@@ -38,6 +38,16 @@ type Route struct {
 	Group string
 }
 
+// KeyModel is the model a route is known by when its health and latency are
+// recorded: its pinned model, else the default it sends when the client names
+// none.
+func (r Route) KeyModel() string {
+	if r.Model != "" {
+		return r.Model
+	}
+	return r.Default
+}
+
 func (r Route) Key() RouteKey {
 	if r.Registry == nil {
 		return RouteKey{}

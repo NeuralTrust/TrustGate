@@ -1077,7 +1077,8 @@ func (a *AnthropicAdapter) DecodeStreamChunk(chunk []byte) (*CanonicalStreamChun
 	case "message_stop":
 		return &CanonicalStreamChunk{StreamEnd: true}, nil
 	case "error":
-		return failedStreamEvent("Anthropic"), nil
+		fields, _ := streamJSONFields(chunk)
+		return failedStreamEvent("Anthropic", streamErrorCause(fields["error"])), nil
 	default:
 		return nil, nil
 	}

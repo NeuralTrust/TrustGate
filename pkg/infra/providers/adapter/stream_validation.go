@@ -72,8 +72,8 @@ func invalidStreamEvent(provider string) *CanonicalStreamChunk {
 	}}
 }
 
-func failedStreamEvent(provider string) *CanonicalStreamChunk {
+func failedStreamEvent(provider, cause string) *CanonicalStreamChunk {
 	return &CanonicalStreamChunk{UpstreamError: &UpstreamStreamError{
-		Type: "upstream_error", Message: "upstream " + provider + " stream failed",
+		Type: "upstream_error", Message: "upstream " + provider + " stream failed", Cause: cause,
 	}}
 }

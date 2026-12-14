@@ -56,7 +56,7 @@ type routedBackend struct {
 	outsideGroup map[routingdomain.RouteKey]struct{}
 	// selection is why the load balancer picked route, when it explains its
 	// choices; lastResort marks a route taken although every pool route was
-	// out.
+	// out, so the call goes out even when the route's circuit breaker is open.
 	selection  routingdomain.Selection
 	lastResort bool
 }
