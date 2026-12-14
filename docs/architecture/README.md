@@ -18,15 +18,15 @@ Each plane is its own process from the same binary and scales on its own:
 
 Admin pushes config to the proxy, MCP and agent planes and uses Postgres; the
 other planes use Redis. Proxy, MCP and agent can call TrustGuard and third-party
-guardrails, and every plane exports to OTLP collectors. Upstreams: 17 model
-providers (proxy), MCP servers and OpenAPI tools (MCP), A2A agents (agent).
+guardrails, and every plane exports to OTLP collectors. What each plane fronts:
+[overview](../overview.md).
 
 | Plane | Port | Responsibilities |
 |---|---|---|
 | **Admin** | `8080` | Gateways, registries, applications, identity providers, policies, catalog. Config Sync to remote data planes. |
 | **Proxy** | `8081` | Authentication, routing, policy stages, dialect translation, provider calls, streaming. |
 | **MCP** | `8082` | MCP aggregation and the MCP Store, per-user upstream credentials and OAuth. See [mcp/](../mcp/). |
-| **Agent** | `8084` | A2A agents behind the gateway (A2A 0.3 and 1.0), with pinned cards, task ownership and delegated identity. See [a2a.md](../a2a.md). |
+| **Agent** | `8084` | A2A agents behind the gateway. See [a2a.md](../a2a.md). |
 
 A **data plane** (proxy, MCP or agent) can run without Postgres: it gets its
 configuration from the admin plane over Config Sync and keeps a last-known-good copy.

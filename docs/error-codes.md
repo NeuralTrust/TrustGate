@@ -2,10 +2,10 @@
 
 When TrustGate answers an LLM proxy request with an error of its own (policy
 block, rate limit, routing failure), the response carries a stable,
-machine-readable code. Only the gateway's own errors carry the
-`X-NeuralTrust-Error-Code` header, so it also tells a gateway error from a
-relayed provider error. HTTP statuses are unchanged (policy block 403, rate
-limit 429, failed dependency 5xx) and the existing body fields are kept.
+machine-readable code. HTTP statuses and existing body fields are unchanged.
+Every code starts with `trustgate_`, which no provider uses. The set is closed:
+a code is never renamed or given another meaning, but new ones may be added, so
+treat an unknown code by its HTTP status.
 
 ## Where the code is
 
@@ -14,25 +14,19 @@ limit 429, failed dependency 5xx) and the existing body fields are kept.
 | `X-NeuralTrust-Error-Code` response header | Every client and SDK. **Read this one first.** |
 | Top-level `code` member of the JSON body | Raw HTTP clients, the Anthropic SDKs (`e.body["code"]`), and the OpenAI SDKs when the body has no `error` member (`e.code`). Nothing inside an `error` object is changed. |
 
+- Only the gateway's own errors carry the header: an upstream
+  `X-NeuralTrust-Error-Code` is removed, so it also tells a gateway error from a
+  relayed provider error. A relayed body is passed on as sent, so its `code` can
+  be any value, `trustgate_*` included (for example an upstream TrustGate): treat
+  the body `code` as a hint.
 - The body value equals the header, except when the body already has its own
-  top-level `code` (for example from a guardrail service): that is kept and the
-  header is the code to read.
-- A response the provider answered never carries the header, and an upstream
-  `X-NeuralTrust-Error-Code` is removed, so the header is the only proof this
-  gateway refused the request. A relayed body is passed on as sent, so its `code`
-  can be any value, `trustgate_*` included (for example an upstream TrustGate):
-  treat the body `code` as a hint.
+  top-level `code` (for example from a guardrail service): that is kept.
 - When the body has an `error` member the OpenAI SDK reads only that, so use the
-  header. If `error` is an object, it is left as before, including an existing
-  `error.code` (such as `model_not_allowed` or `rate_limit_exceeded`). If `error`
-  is a string, the SDK keeps only the string.
-
-Every code starts with `trustgate_`, which no provider uses.
+  header. An `error` object is left as before, including an existing `error.code`
+  (such as `model_not_allowed`); if `error` is a string, the SDK keeps only the
+  string.
 
 ## Codes
-
-The set is closed: a code is never renamed or given another meaning. New codes
-may be added, so treat a code you don't know by its HTTP status.
 
 ### Policy blocks (403)
 
@@ -102,10 +96,10 @@ Which guardrail findings map to which code:
 | `trustgate_wrong_data_plane` | 421 | The gateway is served by its own data plane; send the request to that data plane's proxy. |
 | `trustgate_request_headers_too_large` | 431 | The request headers exceed the gateway's limit. |
 
-The three 402 codes come from the tenant's plan usage. They are returned only
-when usage enforcement is on (`USAGE_SYSTEM_ENABLED`, off by default; on data
-planes without a database, the snapshot's `usage_enforcement` flag), which
-needs NeuralTrust's usage service; a gateway without it does not return them.
+The three 402 codes come from tenant plan usage and are returned only when
+usage enforcement is on (`USAGE_SYSTEM_ENABLED`, off by default; on data planes
+without a database, the snapshot's `usage_enforcement` flag), which needs
+NeuralTrust's usage service.
 
 ### Gateway and upstream failures (5xx)
 
@@ -122,31 +116,26 @@ needs NeuralTrust's usage service; a gateway without it does not return them.
 | `trustgate_secret_unavailable` | 503 | A secret the route needs could not be resolved. |
 | `trustgate_upstream_timeout` | 504 | The upstream did not answer in time. |
 
-A third-party guardrail that gives no verdict does not answer with a 5xx for
-that reason. (An unexpected error in a blocking `pre_response` stage is a
-different case: `trustgate_guard_failed`, 502.) What happens depends on why:
+A third-party guardrail that gives no verdict does not answer 5xx for that
+reason (an unexpected error in a blocking `pre_response` stage is the separate
+`trustgate_guard_failed`, 502). It depends on why:
 
-- **The provider is unreachable, times out, throttles, or rejects the
-  credentials or configuration** (an availability failure). The request
-  continues without that guardrail's verdict and the failure is recorded as
-  `failed_open`, in every mode.
-- **The guardrail cannot inspect the content itself** (an input failure, for
-  example a body it cannot decode or one the provider refuses for its size). In
-  a mode that blocks, the request is refused with a **403**
-  `trustgate_content_uninspectable`. In observe it continues and the failure is
-  only recorded.
-- **A plugin's own `failure_mode: closed`.** TrustGuard, Alinia and Google
-  Model Armor take a `failure_mode` setting (`open` by default). With `closed`,
-  an availability failure is treated like an input failure: the same 403 in a
-  mode that blocks, recorded only in observe. Google Model Armor also takes
-  `timeout_failure_mode`, which decides a timeout and follows `failure_mode`
-  when empty. The other guardrails (Amazon Bedrock Guardrails, Azure Content
-  Safety, OpenAI Moderation) have no such setting, so an availability failure
-  always fails open.
+- **Provider unreachable, timing out, throttling, or rejecting credentials or
+  configuration** (availability failure): the request continues without that
+  verdict, recorded as `failed_open`, in every mode.
+- **The guardrail cannot inspect the content** (input failure, for example an
+  undecodable body or one the provider refuses for size): a blocking mode
+  refuses with 403 `trustgate_content_uninspectable`; observe continues and
+  records it.
+- **A plugin's `failure_mode: closed`** (TrustGuard, Alinia and Google Model
+  Armor; default `open`): an availability failure is treated like an input
+  failure. Google Model Armor's `timeout_failure_mode` decides a timeout and
+  follows `failure_mode` when empty. Amazon Bedrock Guardrails, Azure Content
+  Safety and OpenAI Moderation have no such setting and always fail open.
 
 ## Reading the code
 
-Read the header first, fall back to the body only if headers are unreadable.
+Read the header first; fall back to the body only if headers are unreadable.
 
 ```python
 import openai
@@ -158,33 +147,25 @@ except openai.APIStatusError as e:
     code = e.response.headers.get("x-neuraltrust-error-code")
     if code is None:
         raise  # a provider error relayed by the gateway
-    if code == "trustgate_prompt_injection":
-        ...
 ```
 
 - Anthropic SDK (base URL `https://<gateway>/<application>`): same, with
-  `anthropic.APIStatusError` and `e.response.headers`; `(e.body or {}).get("code")`
-  is the body fallback.
-- LangChain `ChatOpenAI` and `ChatAnthropic` raise subclasses of the provider
-  SDK's exceptions, so the code is read the same way.
+  `anthropic.APIStatusError`; `(e.body or {}).get("code")` is the body fallback.
+  LangChain `ChatOpenAI` and `ChatAnthropic` raise subclasses of these.
 - TypeScript: `err.headers?.get("x-neuraltrust-error-code")` on `OpenAI.APIError`
-  or `Anthropic.APIError`; LangChain passes the SDK error on with its headers.
+  or `Anthropic.APIError`.
 
-## Retries
+## Retries and scope
 
-The OpenAI and Anthropic SDKs retry 429 and 5xx twice by default and honor
-`Retry-After`; a 403 policy block is never retried. A gateway rate limit sends
-`Retry-After` when the time to reset is known.
-
-## Scope
-
+- The OpenAI and Anthropic SDKs retry 429 and 5xx twice by default and honor
+  `Retry-After`; a 403 policy block is never retried. A gateway rate limit sends
+  `Retry-After` when the time to reset is known.
 - The codes apply to the LLM proxy. The MCP gateway and the agent (A2A) gateway
-  answer errors as JSON-RPC errors with their own codes.
-- A policy block on a streamed response, at the first block or later, is not an
-  error response: the stream ends with a content-filter finish reason and, in
-  the dialects that have one, a blocked event. It carries no `trustgate_*` code
-  and no header. A refusal before the first byte that is not a policy block (a
-  response that could not be inspected, a mask that cannot be applied, a plan
-  limit) is an ordinary error response and does have a code.
-- A request whose HTTP method is not a standard one (for example `PROPFIND`) is
-  refused by the HTTP server itself with a plain-text 400 and no code.
+  answer with JSON-RPC errors and their own codes.
+- A policy block on a streamed response is not an error response: the stream
+  ends with a content-filter finish reason and, in dialects that have one, a
+  blocked event, with no `trustgate_*` code and no header. A refusal before the
+  first byte that is not a policy block (uninspectable response, mask that cannot
+  be applied, plan limit) is an ordinary error response with a code.
+- A request with a non-standard HTTP method (for example `PROPFIND`) is refused
+  by the HTTP server with a plain-text 400 and no code.

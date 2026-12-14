@@ -43,7 +43,7 @@ The files here are the engineering docs maintained with the code. Back to the [R
 
 ## API specifications
 
-`make docs` regenerates `swagger.json`, `swagger.yaml`, `docs.go` and `openapi.json` from the code's API annotations; edit the annotations, not those files. They stay at the top of `docs/` (the Makefile writes them there, `openapi.go` embeds `openapi.json` from its directory, and the Go import path is `.../TrustGate/docs`).
+`make docs` regenerates `swagger.json`, `swagger.yaml`, `docs.go` and `openapi.json` from the code's API annotations; edit the annotations, not those files. They stay at the top of `docs/` (the Makefile writes them there, `openapi.go` embeds `openapi.json`, and the Go import path is `.../TrustGate/docs`).
 
 | File | What it is |
 |---|---|
