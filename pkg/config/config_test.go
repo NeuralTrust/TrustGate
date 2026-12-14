@@ -1906,6 +1906,10 @@ func TestLoadConfig_RegistrationQuota(t *testing.T) {
 }
 
 func TestGetUserTokenConfig(t *testing.T) {
+	// Isolate from the process environment; each subtest sets what it needs.
+	for _, key := range []string{"USER_TOKEN_ISSUER", "USER_TOKEN_JWKS_URL", "USER_TOKEN_AUDIENCE"} {
+		t.Setenv(key, "")
+	}
 	t.Run("off and audience defaults", func(t *testing.T) {
 		cfg := getUserTokenConfig()
 		if cfg.Enabled() || cfg.Audience != "trustgate" {
