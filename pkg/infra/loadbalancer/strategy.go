@@ -60,6 +60,13 @@ type LatencyObserver interface {
 	Observe(route routingdomain.Route, obs latency.Observation)
 }
 
+// Explainer strategies report why they picked a route and the latency
+// estimate they picked it on. The load balancer reads it only from a strategy
+// that is also HealthAware.
+type Explainer interface {
+	Select(exclude map[routingdomain.RouteKey]struct{}) routingdomain.Selection
+}
+
 // Ejector strategies take failing routes out of the pool on their own, from
 // the call results their caller reports.
 type Ejector interface {

@@ -40,6 +40,7 @@ import (
 const (
 	headerSelectedProvider = "X-Selected-Provider"
 	headerSelectedModel    = "X-Selected-Model"
+	headerSelectedReason   = "X-Selected-Reason"
 	headerContentType      = "Content-Type"
 	contentTypeJSON        = "application/json"
 

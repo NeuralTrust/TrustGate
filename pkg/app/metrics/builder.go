@@ -17,6 +17,7 @@ package metrics
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/latency"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics/events"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/llmcost"
@@ -221,17 +223,27 @@ func (b *Builder) foldLLMSpans(requestTrace *trace.RequestTrace) (*trace.LLMAttr
 		if !ok {
 			continue
 		}
+		estimate, estimateMetric := roundedEstimate(attrs.Estimate, attrs.EstimateMetric)
+		sentModel := ""
+		if attrs.ReportsRouting {
+			sentModel = attrs.SentModel
+		}
 		attempts = append(attempts, events.Attempt{
-			RegistryID: attrs.RegistryID,
-			Provider:   attrs.Provider,
-			Attempt:    attrs.Attempt,
-			Fallback:   attrs.Fallback,
-			Pinned:     attrs.Pinned,
-			Route:      attrs.Route,
-			RouteModel: attrs.RouteModel,
-			Outcome:    attrs.Outcome,
-			StatusCode: span.StatusCode(),
-			LatencyMs:  span.Latency().Milliseconds(),
+			RegistryID:     attrs.RegistryID,
+			Provider:       attrs.Provider,
+			Attempt:        attrs.Attempt,
+			Fallback:       attrs.Fallback,
+			Pinned:         attrs.Pinned,
+			Route:          attrs.Route,
+			RouteModel:     attrs.RouteModel,
+			Outcome:        attrs.Outcome,
+			StatusCode:     span.StatusCode(),
+			LatencyMs:      span.Latency().Milliseconds(),
+			Selection:      attrs.Selection,
+			Estimate:       estimate,
+			EstimateMetric: estimateMetric,
+			Served:         attrs.Served,
+			SentModel:      sentModel,
 		})
 	}
 	served, ok := requestTrace.ServedLLMAttrs()
@@ -239,6 +251,33 @@ func (b *Builder) foldLLMSpans(requestTrace *trace.RequestTrace) (*trace.LLMAttr
 		return nil, attempts
 	}
 	return &served, attempts
+}
+
+// Bounds on the latency estimate an attempt reports, in the metric's units:
+// an hour for e2e and ttfb (milliseconds), a minute per output token for tpot.
+// Only timeout penalties stacked on a route that keeps timing out reach them.
+const (
+	maxReportedEstimate         = float64(time.Hour / time.Millisecond)
+	maxReportedEstimatePerToken = float64(time.Minute / time.Millisecond)
+)
+
+// roundedEstimate keeps an attempt's latency estimate to one decimal place,
+// and drops its metric with it when nothing is left, so the two are always
+// present or absent together. An estimate that is not a positive number
+// within its metric's bound is left out.
+func roundedEstimate(value float64, metric string) (float64, string) {
+	limit := maxReportedEstimate
+	if metric == string(latency.MetricTPOT) {
+		limit = maxReportedEstimatePerToken
+	}
+	if math.IsNaN(value) || value > limit {
+		return 0, ""
+	}
+	rounded := math.Round(value*10) / 10
+	if rounded <= 0 {
+		return 0, ""
+	}
+	return rounded, metric
 }
 
 // pluginFold aggregates the policy spans of one request. totalMs covers every

@@ -145,19 +145,19 @@ func TestPreferServing_FailoverSkipsTheRouteToProbe(t *testing.T) {
 	req := &infracontext.RequestContext{}
 
 	excluded := map[routingdomain.RouteKey]struct{}{routes["failed"].Key(): {}}
-	got, lastResort := preferServing(ctx, lb, req, excluded, &recovering)
-	assert.Equal(t, "healthy", got.Registry.Name, "a failover attempt goes to a serving route before the one to probe")
+	got, lastResort := preferServing(ctx, lb, req, excluded, routingdomain.Selection{Route: &recovering})
+	assert.Equal(t, "healthy", got.Route.Registry.Name, "a failover attempt goes to a serving route before the one to probe")
 	assert.False(t, lastResort)
 	assert.Len(t, excluded, 1, "the caller's exclusions are left as they were")
 
 	excluded[routes["healthy"].Key()] = struct{}{}
-	got, lastResort = preferServing(ctx, lb, req, excluded, &recovering)
-	assert.Equal(t, "recovering", got.Registry.Name, "with no serving route left, the failover probes")
+	got, lastResort = preferServing(ctx, lb, req, excluded, routingdomain.Selection{Route: &recovering})
+	assert.Equal(t, "recovering", got.Route.Registry.Name, "with no serving route left, the failover probes")
 	assert.True(t, lastResort, "with no serving route left, the ejected pick is the last resort")
 
 	healthy := routes["healthy"]
-	kept, lastResort := preferServing(ctx, lb, req, nil, &healthy)
-	assert.Same(t, &healthy, kept, "a serving pick is kept")
+	kept, lastResort := preferServing(ctx, lb, req, nil, routingdomain.Selection{Route: &healthy})
+	assert.Same(t, &healthy, kept.Route, "a serving pick is kept")
 	assert.False(t, lastResort)
 }
 
@@ -173,8 +173,8 @@ func TestPreferServing_KeepsThePickWhenOnlyProbesAreLeft(t *testing.T) {
 	first := routes["first"]
 	excluded := map[routingdomain.RouteKey]struct{}{routes["failed"].Key(): {}}
 
-	kept, lastResort := preferServing(context.Background(), lb, &infracontext.RequestContext{}, excluded, &first)
-	assert.Same(t, &first, kept, "another route waiting for its probe is no better than the one picked")
+	kept, lastResort := preferServing(context.Background(), lb, &infracontext.RequestContext{}, excluded, routingdomain.Selection{Route: &first})
+	assert.Same(t, &first, kept.Route, "another route waiting for its probe is no better than the one picked")
 	assert.True(t, lastResort)
 }
 
@@ -228,8 +228,8 @@ func TestPreferServing_SkipsEveryRouteWaitingForItsProbe(t *testing.T) {
 	first := routes["first"]
 	excluded := map[routingdomain.RouteKey]struct{}{routes["failed"].Key(): {}}
 
-	got, lastResort := preferServing(context.Background(), lb, &infracontext.RequestContext{}, excluded, &first)
-	assert.Equal(t, "healthy", got.Registry.Name, "with two routes waiting for a probe, the failover still goes to the serving one")
+	got, lastResort := preferServing(context.Background(), lb, &infracontext.RequestContext{}, excluded, routingdomain.Selection{Route: &first})
+	assert.Equal(t, "healthy", got.Route.Registry.Name, "with two routes waiting for a probe, the failover still goes to the serving one")
 	assert.False(t, lastResort)
 }
 

@@ -29,5 +29,7 @@ var (
 	_ HealthAware = (*strategies.LowestLatency)(nil)
 
 	_ LatencyObserver = (*strategies.LowestLatency)(nil)
-	_ Ejector         = (*strategies.LowestLatency)(nil)
+
+	_ Explainer = (*strategies.LowestLatency)(nil)
+	_ Ejector   = (*strategies.LowestLatency)(nil)
 )

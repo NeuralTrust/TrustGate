@@ -394,3 +394,28 @@ func BenchmarkLowestLatency_Observe(b *testing.B) {
 		s.Observe(f.routes[i%len(f.routes)], obs)
 	}
 }
+
+func TestLowestLatency_UnmeasuredPickCarriesNoEstimateOrMetric(t *testing.T) {
+	t.Parallel()
+	f := newLatencyFixture("measured", "new")
+	f.seed(f.routes[0], 100)
+
+	explored := NewLowestLatency(f.routes, latencydomain.DefaultConfig(), f.store, WithRandom(sequence(0.0, 0.0)))
+	sel := explored.Select(nil)
+	require.Equal(t, routingdomain.SelectionExploration, sel.Reason)
+	require.Equal(t, "new", routeName(t, sel.Route))
+	assert.Zero(t, sel.Estimate)
+	assert.Empty(t, sel.Metric, "a route with no average carries neither the estimate nor its metric")
+
+	banded := NewLowestLatency(f.routes, noExploration(), f.store, WithRandom(sequence(0.99)))
+	sel = banded.Select(nil)
+	require.Equal(t, routingdomain.SelectionFastest, sel.Reason)
+	require.Equal(t, "new", routeName(t, sel.Route), "scored at the pool mean, the new route shares the band")
+	assert.Zero(t, sel.Estimate)
+	assert.Empty(t, sel.Metric)
+
+	sel = NewLowestLatency(f.routes, noExploration(), f.store, WithRandom(sequence(0.0))).Select(nil)
+	require.Equal(t, "measured", routeName(t, sel.Route))
+	assert.Equal(t, latencydomain.MetricE2E, sel.Metric)
+	assert.InDelta(t, 100, sel.Estimate, 1e-9)
+}

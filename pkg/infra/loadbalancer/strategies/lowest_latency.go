@@ -48,14 +48,6 @@ type RouteBreaker interface {
 	Report(id latency.RouteID, result routingdomain.CallResult) latency.Transition
 }
 
-// Selection is a route with the reason it was chosen and the latency estimate
-// it was chosen on, in the metric's units (zero when the route had no data).
-type Selection struct {
-	Route    *routingdomain.Route
-	Reason   routingdomain.SelectionReason
-	Estimate float64
-}
-
 // LowestLatency sends each request to a route the provider is serving fastest.
 // Routes within TolerancePct of the fastest share the traffic in proportion to
 // the inverse of their latency; ExplorationPct of the requests go to a route
@@ -139,8 +131,8 @@ type scoredRoute struct {
 // Select picks a route among those not excluded and not ejected by the
 // breaker. A route whose cooldown has passed and that no probe holds is chosen
 // before any scoring, to be probed; AdmitCall claims the probe when the call
-// is sent. It returns a zero Selection when no route is left.
-func (s *LowestLatency) Select(exclude map[routingdomain.RouteKey]struct{}) Selection {
+// is sent. It returns a zero routingdomain.Selection when no route is left.
+func (s *LowestLatency) Select(exclude map[routingdomain.RouteKey]struct{}) routingdomain.Selection {
 	candidates := filterExcluded(s.routes, exclude)
 	if s.breaker != nil {
 		var probe *routingdomain.Route
@@ -150,12 +142,12 @@ func (s *LowestLatency) Select(exclude map[routingdomain.RouteKey]struct{}) Sele
 		}
 	}
 	if len(candidates) == 0 {
-		return Selection{}
+		return routingdomain.Selection{}
 	}
 	scored, mean, ok := s.score(candidates)
 	if !ok {
 		i := (s.rotation.Add(1) - 1) % uint64(len(candidates))
-		return Selection{Route: pick(candidates[i]), Reason: routingdomain.SelectionWarmup}
+		return routingdomain.Selection{Route: pick(candidates[i]), Reason: routingdomain.SelectionWarmup}
 	}
 
 	fastest := math.Inf(1)
@@ -271,12 +263,12 @@ func (s *LowestLatency) admit(candidates []routingdomain.Route) ([]routingdomain
 	return admitted, pick(oldest.route)
 }
 
-func (s *LowestLatency) probeSelection(route routingdomain.Route) Selection {
-	estimate := 0.0
+func (s *LowestLatency) probeSelection(route routingdomain.Route) routingdomain.Selection {
+	sel := routingdomain.Selection{Route: pick(route), Reason: routingdomain.SelectionHalfOpen}
 	if est, ok := s.store.Estimate(s.key(route)); ok {
-		estimate = est.Value
+		sel.Estimate, sel.Metric = est.Value, s.cfg.Metric
 	}
-	return Selection{Route: pick(route), Reason: routingdomain.SelectionHalfOpen, Estimate: estimate}
+	return sel
 }
 
 func (s *LowestLatency) routeID(route routingdomain.Route) latency.RouteID {
@@ -341,12 +333,12 @@ func (s *LowestLatency) index(n int) int {
 	return i
 }
 
-func (s *LowestLatency) selection(sr scoredRoute, reason routingdomain.SelectionReason) Selection {
-	estimate := 0.0
+func (s *LowestLatency) selection(sr scoredRoute, reason routingdomain.SelectionReason) routingdomain.Selection {
+	sel := routingdomain.Selection{Route: pick(sr.route), Reason: reason}
 	if sr.known {
-		estimate = sr.value
+		sel.Estimate, sel.Metric = sr.value, s.cfg.Metric
 	}
-	return Selection{Route: pick(sr.route), Reason: reason, Estimate: estimate}
+	return sel
 }
 
 func (s *LowestLatency) key(route routingdomain.Route) latency.Key {
