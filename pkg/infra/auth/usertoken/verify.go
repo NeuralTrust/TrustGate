@@ -149,11 +149,11 @@ func (v *Verifier) keyFor(ctx context.Context, t *jwt.Token) (*ecdsa.PublicKey, 
 
 // PeekHeader decodes the JOSE header WITHOUT verifying; used for routing.
 func PeekHeader(raw string) (alg, kid string, err error) {
-	parts := strings.Split(raw, ".")
-	if len(parts) != 3 {
+	if strings.Count(raw, ".") != 2 {
 		return "", "", fmt.Errorf("%w: malformed token", ErrInvalidToken)
 	}
-	b, err := base64.RawURLEncoding.DecodeString(parts[0])
+	head, _, _ := strings.Cut(raw, ".")
+	b, err := base64.RawURLEncoding.DecodeString(head)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: header encoding", ErrInvalidToken)
 	}

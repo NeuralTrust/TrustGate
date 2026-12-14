@@ -16,8 +16,6 @@ package middleware
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
@@ -139,7 +137,7 @@ type authFailure struct {
 // When user tokens are enabled, ES256 tokens with a kid go to the JWKS verifier
 // and never reach the RS256-only service verifier.
 func (m *AdminAuthMiddleware) resolveIdentity(ctx context.Context, tokenString string) (AdminIdentity, *authFailure) {
-	alg, kid, _ := usertoken.PeekHeader(tokenString)
+	alg, kid, asymmetric := classifyToken(tokenString)
 	label := algLabel(alg)
 	if m.userVerifier != nil && alg == algES256 && kid != "" {
 		identity, fail := m.resolveUserIdentity(ctx, tokenString)
@@ -150,7 +148,7 @@ func (m *AdminAuthMiddleware) resolveIdentity(ctx context.Context, tokenString s
 		identity AdminIdentity
 		fail     *authFailure
 	)
-	if isAsymmetricToken(tokenString) {
+	if asymmetric {
 		identity, fail = m.resolveServiceIdentity(tokenString)
 	} else {
 		identity, fail = m.resolveConsoleIdentity(tokenString)
@@ -241,32 +239,19 @@ func (m *AdminAuthMiddleware) resolveConsoleIdentity(tokenString string) (AdminI
 	return identity, nil
 }
 
-// isAsymmetricToken reports whether the JOSE header advertises a public-key
-// algorithm. The header is untrusted routing information only: the selected
-// verifier still pins the accepted algorithms before trusting any claim.
-func isAsymmetricToken(tokenString string) bool {
-	parts := strings.Split(tokenString, ".")
-	if len(parts) != 3 {
-		return false
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return false
-	}
-	var header struct {
-		Alg string `json:"alg"`
-	}
-	if err := json.Unmarshal(raw, &header); err != nil {
-		return false
-	}
+// classifyToken reads the JOSE header once: alg and kid route the token and
+// label the metric. The header is untrusted routing information only: the
+// selected verifier still pins the accepted algorithms before trusting any claim.
+func classifyToken(tokenString string) (alg, kid string, asymmetric bool) {
+	alg, kid, _ = usertoken.PeekHeader(tokenString)
 	switch {
-	case strings.HasPrefix(header.Alg, "RS"),
-		strings.HasPrefix(header.Alg, "PS"),
-		strings.HasPrefix(header.Alg, "ES"),
-		header.Alg == "EdDSA":
-		return true
+	case strings.HasPrefix(alg, "RS"),
+		strings.HasPrefix(alg, "PS"),
+		strings.HasPrefix(alg, "ES"),
+		alg == "EdDSA":
+		return alg, kid, true
 	default:
-		return false
+		return alg, kid, false
 	}
 }
 
