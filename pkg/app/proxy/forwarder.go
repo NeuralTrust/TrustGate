@@ -606,7 +606,7 @@ func (f *forwarder) invokeWithFailover(
 			dto.request.NativeMask.Reset(policydomain.StagePreResponse)
 			dto.request.FallbackLeg = cur.fromFallback
 			dto.request.SentModel = ""
-			dto.selection = attemptSelection(explains, cur, r)
+			dto.selection = attemptSelection(explains, cur, call.probe != 0, r)
 			startedAt := time.Now()
 			call.sentAt = startedAt
 			callCtx, wrote := call.trace(ctx, stream)
@@ -1003,6 +1003,35 @@ func (f *forwarder) nextCandidate(
 	return candidate{}, false
 }
 
+// attemptSelection is why an attempt went to its route, for a pool that
+// reports its routing. A further call to the same route is a retry; the route
+// taken when every pool route was out is the last resort; a call the circuit
+// breaker admitted as a route's probe is half_open. Any other pool route keeps
+// the reason the balancer picked it for, except a half_open pick that was not
+// admitted as the probe (another request's probe readmitted the route in the
+// meantime), which is reported as exploration. An attempt on the consumer's
+// fallback chain, or of a pool that does not report its routing, has none.
+func attemptSelection(explains bool, c candidate, probe bool, retry int) routingdomain.Selection {
+	switch {
+	case !explains || c.fromFallback:
+		return routingdomain.Selection{}
+	case retry > 0:
+		return routingdomain.Selection{Reason: routingdomain.SelectionRetry}
+	case c.lastResort:
+		return routingdomain.Selection{Reason: routingdomain.SelectionLastResort}
+	case probe:
+		return withReason(c.selection, routingdomain.SelectionHalfOpen)
+	case c.selection.Reason == routingdomain.SelectionHalfOpen:
+		return withReason(c.selection, routingdomain.SelectionExploration)
+	}
+	return withReason(c.selection, c.selection.Reason)
+}
+
+// withReason is sel's estimate and metric under reason, without its route.
+func withReason(sel routingdomain.Selection, reason routingdomain.SelectionReason) routingdomain.Selection {
+	return routingdomain.Selection{Reason: reason, Estimate: sel.Estimate, Metric: sel.Metric}
+}
+
 // preferServing keeps a failover attempt off the routes that are only offered
 // to be probed while a serving route is left: a request that already failed
 // once should not spend its next attempt finding out whether a route is back.
@@ -1031,24 +1060,6 @@ func preferServing(
 		return pick, false
 	}
 	return next, true
-}
-
-// attemptSelection is why an attempt went to its route, for a load balancer
-// that explains its choices: a further call to the same route is a retry, the
-// route taken when every pool route was out is the last resort, and any other
-// pool route keeps the reason the balancer picked it for. An attempt on the
-// consumer's fallback chain, or behind a balancer that does not explain its
-// choices, has none.
-func attemptSelection(explains bool, c candidate, retry int) routingdomain.Selection {
-	switch {
-	case !explains || c.fromFallback:
-		return routingdomain.Selection{}
-	case retry > 0:
-		return routingdomain.Selection{Reason: routingdomain.SelectionRetry}
-	case c.lastResort:
-		return routingdomain.Selection{Reason: routingdomain.SelectionLastResort}
-	}
-	return routingdomain.Selection{Reason: c.selection.Reason, Estimate: c.selection.Estimate, Metric: c.selection.Metric}
 }
 
 // refusedOnlyError is the answer of a smart-routing request whose only
