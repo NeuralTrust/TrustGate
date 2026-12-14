@@ -882,3 +882,65 @@ func TestInvokeWithFailover_CallSentBeforeAReadmissionDoesNotCount(t *testing.T)
 	assert.False(t, s.lb.RouteEjected(member),
 		"the first call started before the route was ejected and readmitted, so only the two after it count")
 }
+
+func withFallback(s *ejectedAfterSelection, fallback *registrydomain.Registry, triggers ...domainconsumer.FallbackTrigger) {
+	s.rc.Consumer.Fallback = &domainconsumer.Fallback{Enabled: true, Chain: registrydomain.Registries{fallback.ID}, Triggers: triggers}
+	s.rc.FallbackBackends = []*registrydomain.Registry{fallback}
+}
+
+func TestInvokeWithFailover_TheFallbackChainComesBeforeAWaitingProbe(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	s, regs := newClockedFailoverPool(t, clock, "failed", "recovering")
+	for range latency.FailureThreshold {
+		s.lb.ReportResult(s.route(t, regs["recovering"]), routingdomain.CallResult{Kind: routingdomain.CallFailure})
+	}
+	clock.now = clock.now.Add(latency.Cooldown)
+	fallback := llmRegistry(t, regs["failed"].GatewayID, "fallback")
+	withFallback(s, fallback, domainconsumer.TriggerHTTP5xx)
+	invoker := &scriptedInvoker{respond: func(bk *registrydomain.Registry, _ int) *ProviderResponse {
+		if bk.ID == regs["failed"].ID {
+			return &ProviderResponse{StatusCode: 500, Body: []byte("boom")}
+		}
+		return &ProviderResponse{StatusCode: 200, Body: []byte("ok")}
+	}}
+	s.fwd.invoker = invoker
+	dto := &forwardRequestDTO{request: &infracontext.RequestContext{Body: []byte(`{}`)}, response: &infracontext.ResponseContext{}}
+
+	res, err := s.fwd.invokeWithFailover(context.Background(), s.rc, dto, false,
+		routedBackend{lb: s.lb, route: s.route(t, regs["failed"]), excluded: map[routingdomain.RouteKey]struct{}{}})
+
+	require.NoError(t, err)
+	assert.Equal(t, 200, res.StatusCode)
+	assert.Equal(t, []ids.RegistryID{regs["failed"].ID, fallback.ID}, invoker.called(),
+		"with no serving pool route left, the consumer fallback comes before the route waiting for its probe")
+	probe, admitted := s.lb.AdmitRoute(s.route(t, regs["recovering"]), false)
+	assert.True(t, admitted)
+	assert.NotZero(t, probe, "the probe slot is left for a first routing decision")
+}
+
+func TestInvokeWithFailover_ARouteTheBreakerRefusedOpensTheFallbackChain(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	only := llmRegistry(t, ids.New[ids.GatewayKind](), "only")
+	s := newClockedPoolOf(t, clock, []*registrydomain.Registry{only},
+		[]domainconsumer.LBPoolMember{{RegistryID: only.ID, Models: []string{"gpt-4o", "o3"}}},
+		domainconsumer.ModelPolicies{only.ID: {Allowed: []string{"gpt-4o", "o3"}, Default: "gpt-4o"}})
+	for range latency.FailureThreshold {
+		s.lb.ReportResult(s.chosen, routingdomain.CallResult{Kind: routingdomain.CallFailure})
+	}
+	clock.now = clock.now.Add(latency.Cooldown)
+	fallback := llmRegistry(t, only.GatewayID, "fallback")
+	withFallback(s, fallback)
+	invoker := &scriptedInvoker{respond: func(*registrydomain.Registry, int) *ProviderResponse {
+		return &ProviderResponse{StatusCode: 200, Body: []byte("ok")}
+	}}
+	s.fwd.invoker = invoker
+
+	s.sendBody(t, `{"model":"o3"}`)
+
+	assert.Equal(t, []ids.RegistryID{fallback.ID}, invoker.called(),
+		"an o3 call the breaker refused goes to the consumer fallback, not unprobed to the route it holds out")
+	assert.True(t, s.lb.RouteEjected(s.chosen))
+	probe, admitted := s.lb.AdmitRoute(s.chosen, false)
+	assert.True(t, admitted)
+	assert.NotZero(t, probe, "the probe slot is still free for a gpt-4o call")
+}

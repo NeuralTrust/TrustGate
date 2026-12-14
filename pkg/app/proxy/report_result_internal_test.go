@@ -243,7 +243,10 @@ func callFor(
 	probe uint64,
 	failureCounted *bool,
 ) *breakerCall {
-	call := newBreakerCall(lb, route, fromFallback, nil, bk, failureCounted)
+	call := newBreakerCall(lb, route, fromFallback, nil, bk)
+	if call.active() {
+		call.failureCounted = failureCounted
+	}
 	call.probe = probe
 	return &call
 }

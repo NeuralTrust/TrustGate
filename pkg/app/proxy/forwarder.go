@@ -572,8 +572,7 @@ func (f *forwarder) invokeWithFailover(
 			continue
 		}
 		admitted := true
-		failureCounted := false
-		call := newBreakerCall(lb, cur.route, cur.fromFallback, dto.request, bk, &failureCounted)
+		call := newBreakerCall(lb, cur.route, cur.fromFallback, dto.request, bk)
 		for r := 0; r < attemptsPerBackend; r++ {
 			selectingRegistry := sequential && modelMissOnly
 			if selectingRegistry && budget.deadlineExceeded() {
@@ -969,14 +968,22 @@ func (f *forwarder) nextCandidate(
 	}
 	lb := route.lb
 	poolExcluded := withOutsideGroup(excluded, route.outsideGroup)
+	// ejectedPick is a pool route the breaker holds out, picked only because
+	// no serving route is left: like any last resort, it waits behind the
+	// consumer's fallback chain.
+	var ejectedPick *candidate
 	if lb != nil {
 		if sel, err := timedNextRoute(ctx, lb, req, poolExcluded); err == nil && sel.Route != nil {
 			if _, seen := poolExcluded[sel.Route.Key()]; !seen {
 				pick, viaLastResort := preferServing(ctx, lb, req, poolExcluded, sel)
-				return candidate{route: *pick.Route, selection: pick, lastResort: viaLastResort}, true
+				next := candidate{route: *pick.Route, selection: pick, lastResort: viaLastResort}
+				if !viaLastResort {
+					return next, true
+				}
+				ejectedPick = &next
 			}
 		}
-		if lb.Algorithm() == algorithm.SmartRouting {
+		if ejectedPick == nil && lb.Algorithm() == algorithm.SmartRouting {
 			return candidate{}, false
 		}
 	}
@@ -984,6 +991,9 @@ func (f *forwarder) nextCandidate(
 		if bk := firstAvailableFallback(rc, excluded); bk != nil {
 			return candidate{route: routingdomain.RouteForRegistry(bk), fromFallback: true}, true
 		}
+	}
+	if ejectedPick != nil {
+		return *ejectedPick, true
 	}
 	if lb != nil {
 		if last := lb.LastResort(ctx, poolExcluded); last != nil {
@@ -1082,7 +1092,6 @@ func newBreakerCall(
 	fromFallback bool,
 	req *infracontext.RequestContext,
 	bk *domain.Registry,
-	failureCounted *bool,
 ) breakerCall {
 	if lb == nil || fromFallback || !lb.EjectsRoutes() {
 		return breakerCall{}
@@ -1095,7 +1104,7 @@ func newBreakerCall(
 			callerCredentials: passthroughAuth(bk),
 			sharedKey:         route.KeyModel() == "",
 		},
-		failureCounted: failureCounted,
+		failureCounted: new(bool),
 	}
 }
 

@@ -203,9 +203,9 @@ func countedTokens(cfg *config, usage *adapter.CanonicalUsage) int {
 
 // resolveRates prices a call. When the attempt sent a model other than the
 // client's (a group member), that model, and what it resolves to, are priced
-// through every tier (custom pricing, registry override, catalog) before the
-// request's other names (the client's, the served one) are tried, rather than
-// accruing zero; memberUnpriced reports that the member's own model had no
+// through every tier (custom pricing, registry override, catalog) first; the
+// request's other names (the client's, the served one) are tried only when it
+// has no price. memberUnpriced reports that the member's own model had no
 // price at charge time, including an ARN whose lookup had not resolved yet.
 func resolveRates(
 	ctx context.Context,
