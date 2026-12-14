@@ -39,6 +39,10 @@ jobs:
               && go build -o /dev/null ./cmd/trustgate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/private-go-modules
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

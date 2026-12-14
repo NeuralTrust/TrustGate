@@ -7,7 +7,8 @@ WORKDIR /build
 # cgo disabled Go uses its pure-Go DNS resolver, which reads /etc/resolv.conf
 # (search domains, ndots) and /etc/hosts but ignores nsswitch.conf.
 ENV GIT_TERMINAL_PROMPT=0 \
-    CGO_ENABLED=0
+    CGO_ENABLED=0 \
+    GOPRIVATE=github.com/NeuralTrust/*
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -17,7 +18,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY go.mod go.sum ./
 COPY pkg/metrics/go.mod ./pkg/metrics/go.mod
 
-RUN go mod download
+# GH_TOKEN enables fetching the private nerauth module. It arrives as a BuildKit
+# secret and lives only in this RUN's environment, so it never lands in a layer.
+RUN --mount=type=secret,id=GH_TOKEN \
+    if [ -s /run/secrets/GH_TOKEN ]; then \
+      export GIT_CONFIG_COUNT=1 \
+             GIT_CONFIG_KEY_0="url.https://x-access-token:$(cat /run/secrets/GH_TOKEN)@github.com/.insteadOf" \
+             GIT_CONFIG_VALUE_0="https://github.com/"; \
+    fi && \
+    go mod download
 
 COPY . .
 

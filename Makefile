@@ -197,12 +197,17 @@ install-pre-commit: ## Install the git hooks from .pre-commit-config.yaml
 	@command -v pre-commit >/dev/null 2>&1 || { echo "pre-commit not found; install it with 'brew install pre-commit' or 'pipx install pre-commit'" >&2; exit 1; }
 	pre-commit install -f --install-hooks -t pre-commit -t commit-msg -t pre-push
 
+# GH_TOKEN lets the build fetch private NeuralTrust modules; it is passed as a BuildKit secret.
+DOCKER_SECRET_ARGS = $(if $(GH_TOKEN),--secret id=GH_TOKEN$(__comma)env=GH_TOKEN)
+__comma := ,
+
 docker-build: ## Build the production docker image
 	@$(info $(M) Building docker image $(DOCKER_IMAGE):$(DOCKER_TAG) ...)
 	docker build \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg COMMIT=$(COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
+		$(DOCKER_SECRET_ARGS) \
 		-t $(DOCKER_IMAGE):$(DOCKER_TAG) \
 		-t $(DOCKER_IMAGE):latest \
 		.

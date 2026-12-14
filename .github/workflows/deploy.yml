@@ -38,6 +38,7 @@ jobs:
       build_args: |
         VERSION=${{ github.sha }}
         COMMIT=${{ github.sha }}
+      github_token_build_secret: GH_TOKEN
     secrets:
       WIF_PROVIDER: ${{ secrets.DEV_WIF_PROVIDER }}
       WIF_SERVICE_ACCOUNT: ${{ secrets.DEV_WIF_SERVICE_ACCOUNT }}
