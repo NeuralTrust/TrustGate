@@ -275,8 +275,9 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	consumers.Delete("/:id", r.deps.DeleteConsumer.Handle)
 	consumers.Post("/:id/registries/:registry_id", r.deps.ConsumerAssociation.AttachRegistry)
 	consumers.Delete("/:id/registries/:registry_id", r.deps.ConsumerAssociation.DetachRegistry)
-	consumers.Post("/:id/auths/:auth_id", r.deps.ConsumerAssociation.AttachAuth)
-	consumers.Delete("/:id/auths/:auth_id", r.deps.ConsumerAssociation.DetachAuth)
+	// Personal keys are linked through consumers: the console's, not a user token's.
+	consumers.Post("/:id/auths/:auth_id", denyUserScoped, r.deps.ConsumerAssociation.AttachAuth)
+	consumers.Delete("/:id/auths/:auth_id", denyUserScoped, r.deps.ConsumerAssociation.DetachAuth)
 	consumers.Post("/:id/policies/:policy_id", r.deps.ConsumerAssociation.AttachPolicy)
 	consumers.Delete("/:id/policies/:policy_id", r.deps.ConsumerAssociation.DetachPolicy)
 

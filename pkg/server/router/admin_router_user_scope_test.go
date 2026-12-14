@@ -157,13 +157,15 @@ func TestAdminRouterUserTokenCannotManageOthersCredentials(t *testing.T) {
 	app := userScopeApp(t, []string{"gateways:admin", "llm-store:admin", "mcp:admin"}, true)
 	registryID := ids.New[ids.RegistryKind]().String()
 	for name, tc := range map[string]struct{ method, path, body string }{
-		"import values":            {http.MethodPut, "/registries/" + registryID + "/user-headers/values", `{"rows":[{"principal_sub":"bob","values":{"X-Token":"t"}}]}`},
-		"reset one owner":          {http.MethodDelete, "/registries/" + registryID + "/user-headers/values?principal_sub=bob", ``},
-		"bulk reset":               {http.MethodDelete, "/registries/" + registryID + "/user-headers/values", ``},
-		"issue a link":             {http.MethodPost, "/registries/" + registryID + "/user-headers/links", `{"principal_sub":"bob"}`},
-		"personal key budget":      {http.MethodPut, "/auths/" + ids.New[ids.AuthKind]().String() + "/budget", `null`},
-		"group key budget":         {http.MethodPut, "/key-groups/g1/budget", `{"max":1,"unit":"tokens","time_window":"calendar_day"}`},
-		"group key budget removal": {http.MethodDelete, "/key-groups/g1/budget", ``},
+		"import values":                {http.MethodPut, "/registries/" + registryID + "/user-headers/values", `{"rows":[{"principal_sub":"bob","values":{"X-Token":"t"}}]}`},
+		"reset one owner":              {http.MethodDelete, "/registries/" + registryID + "/user-headers/values?principal_sub=bob", ``},
+		"bulk reset":                   {http.MethodDelete, "/registries/" + registryID + "/user-headers/values", ``},
+		"issue a link":                 {http.MethodPost, "/registries/" + registryID + "/user-headers/links", `{"principal_sub":"bob"}`},
+		"personal key budget":          {http.MethodPut, "/auths/" + ids.New[ids.AuthKind]().String() + "/budget", `null`},
+		"group key budget":             {http.MethodPut, "/key-groups/g1/budget", `{"max":1,"unit":"tokens","time_window":"calendar_day"}`},
+		"group key budget removal":     {http.MethodDelete, "/key-groups/g1/budget", ``},
+		"link a key to a consumer":     {http.MethodPost, "/consumers/" + ids.New[ids.ConsumerKind]().String() + "/auths/" + ids.New[ids.AuthKind]().String(), ``},
+		"unlink a key from a consumer": {http.MethodDelete, "/consumers/" + ids.New[ids.ConsumerKind]().String() + "/auths/" + ids.New[ids.AuthKind]().String(), ``},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + tc.path
