@@ -1,51 +1,35 @@
 # A2A agent plane
 
 The agent plane (`./trustgate agent`) puts [A2A](https://a2a-protocol.org)
-agents behind a gateway. An application calls an agent with its consumer
+agents behind a gateway: an application calls an agent with its consumer
 credential; the gateway checks the call, runs the consumer's policies, binds
 tasks to their caller and forwards the JSON-RPC call with the registry's own
-credential.
-
-JSON-RPC only, A2A 0.3 and 1.0. Each registry is pinned to one version; the
-gateway never translates between them.
-
-Agents on Amazon Bedrock AgentCore, Microsoft Foundry or Google Vertex AI Agent
-Engine differ only as in [Hosted agents](#hosted-agents). Agents that do not
-speak A2A (AgentCore harness, Databricks agent) are in
-[Translated agents](#translated-agents).
+credential. JSON-RPC only, A2A 0.3 and 1.0; each registry is pinned to one
+version, never translated. Cloud-hosted agents: [Hosted agents](#hosted-agents);
+non-A2A agents: [Translated agents](#translated-agents).
 
 ## Running the plane
 
 | Variable | Where | Meaning |
 |---|---|---|
-| `SERVER_AGENT_PORT` | agent | Listen port. Default `8084`. |
-| `AGENT_BASE_DOMAIN` | admin, MCP | Suffix of the agent host, `{gateway_slug}.{AGENT_BASE_DOMAIN}`. Unset: no agents offered; `hosts.agent` is absent and `/whoami` lists no agent URLs. |
-| `STS_SIGNING_KEY` | agent (and MCP) | RSA key signing delegation tokens and backing `/.well-known/jwks.json`. No key outside prod: each pod generates its own and `delegation` is refused (`-32092`, `signing_key_unavailable`). In prod an unset key is read from the key shared in Redis. |
+| `SERVER_AGENT_PORT` | agent | Listen port, default `8084`. |
+| `AGENT_BASE_DOMAIN` | admin, MCP | Agent host suffix, `{gateway_slug}.{AGENT_BASE_DOMAIN}`. Unset: no agents; `hosts.agent` absent, `/whoami` lists no agent URLs. |
+| `STS_SIGNING_KEY` | agent (and MCP) | RSA key signing delegation tokens, backing `/.well-known/jwks.json`. No key outside prod: each pod generates its own and `delegation` is refused (`-32092`, `signing_key_unavailable`). In prod an unset key is read from the key shared in Redis. |
 | `STS_ISSUER` | agent, admin | `iss` of delegation tokens. Default `trustgate`. |
-| `CONFIG_SYNC_DATA_PLANE_ENABLED` | agent | `true` runs the plane DB-less from the config snapshot, like `proxy` and `mcp`. `/readyz` is 503 until a snapshot is loaded. |
+| `CONFIG_SYNC_DATA_PLANE_ENABLED` | agent | `true`: DB-less from the config snapshot, like `proxy` and `mcp`; `/readyz` is 503 until one is loaded. |
 
-Redis is required (task ownership). Routes:
+Redis is required (task ownership).
 
-| Route | |
-|---|---|
-| `GET /health`, `/healthz`, `/readyz` | Health |
-| `GET /.well-known/jwks.json` | Keys verifying delegation tokens |
-| `GET /{consumer}/agents/{agent}/.well-known/agent-card.json` | The pinned card, rewritten |
-| `POST /{consumer}/agents/{agent}` | JSON-RPC |
+Routes: `GET /health`, `/healthz`, `/readyz`; `GET /.well-known/jwks.json`
+(keys verifying delegation tokens); `GET /{consumer}/agents/{agent}/.well-known/agent-card.json`
+(the pinned card, rewritten); `POST /{consumer}/agents/{agent}` (JSON-RPC).
 
-`{consumer}` is the consumer slug. `{agent}` is the registry id, or its name
-when exactly one enabled A2A registry of the consumer has it. Anything else is
-404.
+`{consumer}` is the consumer slug; `{agent}` the registry id, or its name when
+exactly one enabled A2A registry of the consumer has it. Anything else: 404.
 
-`GET /v1/gateways/{id}` publishes the host and the issuer agents should expect
-(both absent when `AGENT_BASE_DOMAIN` is unset):
-
-```json
-{
-  "hosts": {"proxy": "acme.llm.example.com", "mcp": "acme.mcp.example.com", "agent": "acme.agents.example.com"},
-  "agent_token_issuer": "trustgate"
-}
-```
+`GET /v1/gateways/{id}` publishes `hosts.agent` (e.g. `acme.agents.example.com`)
+and `agent_token_issuer` (the issuer agents should expect); both absent when
+`AGENT_BASE_DOMAIN` is unset.
 
 ## Setup
 
@@ -56,7 +40,7 @@ when exactly one enabled A2A registry of the consumer has it. Anything else is
    {"card_url": "https://travel.example.com"}
    ```
 
-   Answers `resolved_card_url`, `card`, `card_digest` (`sha256:…`), `versions` (e.g. `["0.3","1.0"]`) and `default_version`.
+   Answers `resolved_card_url`, `card`, `card_digest` (`sha256:…`), `versions` and `default_version`.
 
 2. Register the agent:
 
@@ -75,7 +59,7 @@ when exactly one enabled A2A registry of the consumer has it. Anything else is
    | `a2a_target` field | |
    |---|---|
    | `card_url` | Card URL or the agent's base URL. `https`; `http` only with `OUTBOUND_ALLOW_PRIVATE_NETWORKS`. |
-   | `protocol_version` | `"0.3"` or `"1.0"`. Default: `1.0` if the card offers it, else `0.3`. |
+   | `protocol_version` | `"0.3"` or `"1.0"`; default `1.0` if the card offers it, else `0.3`. |
    | `url` | `https` endpoint replacing the one the card names. |
    | `headers` | Static headers sent to the agent. `Authorization`, `Cookie`, `Host`, `Content-Length`, `A2A-Version` and `X-AG-*` are refused. |
    | `auth` | See [Identity](#identity). Default `none`. |
@@ -83,7 +67,7 @@ when exactly one enabled A2A registry of the consumer has it. Anything else is
 
    The response adds read-only `resolved_card_url`, `protocol_version`,
    `endpoint`, `card`, `card_digest`, `card_pinned_at`. Header values and auth
-   secrets are encrypted at rest and masked in responses.
+   secrets are encrypted at rest and masked.
 
 3. Create a consumer of type `A2A` and bind the registry (then attach a key):
 
@@ -102,63 +86,57 @@ when exactly one enabled A2A registry of the consumer has it. Anything else is
      -d '{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"m1","role":"ROLE_USER","parts":[{"text":"Plan a trip"}]}}}'
    ```
 
-   A2A clients can start from `…/agents/{registry_id}/.well-known/agent-card.json`.
+   Clients can start from `…/agents/{registry_id}/.well-known/agent-card.json`;
    `GET /whoami` on the MCP host lists each A2A consumer's agents with card URLs.
 
 ## Callers
 
-Authenticated like the MCP plane:
-
-- API key in `X-AG-API-Key`, or `Authorization: Bearer ag_…`;
-- client certificate (mTLS or a trusted `X-Forwarded-Client-Cert`);
-- JWT from an identity provider configured on the gateway (`external_jwt` or introspection).
+As on the MCP plane: API key (`X-AG-API-Key` or `Authorization: Bearer ag_…`),
+client certificate (mTLS or a trusted `X-Forwarded-Client-Cert`), or a JWT from
+an identity provider configured on the gateway (`external_jwt` or
+introspection).
 
 A bearer token without the `ag_` prefix is validated as a token even when
 `X-AG-API-Key` is also sent. MCP session tokens are not accepted.
 
 With an API key or certificate, `X-NeuralTrust-End-User: <user>` runs the call
-as that user (`app:<consumer_id>:<user>`); without it, as the application
-(`app:<consumer_id>`). A token runs as its own subject.
+as `app:<consumer_id>:<user>`; without it, as `app:<consumer_id>`. A token runs
+as its own subject.
 
-| Status | When |
-|---|---|
-| 401 | No valid credential |
-| 403 | Credential not attached to the consumer, or the consumer's `auth_binding` refuses the caller |
-| 404 | Unknown consumer or agent, a non-A2A consumer, or a disabled registry |
+Refusals, answered before the body is parsed or the agent is called: 401 no
+valid credential; 403 credential not attached to the consumer, or the
+consumer's `auth_binding` refuses the caller; 404 unknown consumer or agent, a
+non-A2A consumer, or a disabled registry. Codes: [Errors](#errors).
 
-All are answered before the body is parsed and before any call to the agent.
-
-[`scripts/a2a-user-check.sh`](../scripts/a2a-user-check.sh) calls an agent as an application does (card, message, task read-back, 401, refused methods, and with a second key task ownership). Env: `AGENT_URL=https://<gateway>.agents.<domain>/<consumer>/agents/<agent>`, `API_KEY`, `API_KEY_2` (another application's key).
+[`scripts/a2a-user-check.sh`](../scripts/a2a-user-check.sh) exercises an agent as an application (card, message, task read-back, 401, refused methods, ownership). Env: `AGENT_URL=https://<gateway>.agents.<domain>/<consumer>/agents/<agent>`, `API_KEY`, `API_KEY_2` (another application's key).
 
 ### OpenAI chat completions
 
 An agent can be called as a model at
 `POST /{consumer}/agents/{agent}/v1/chat/completions`, with the same
-credentials, policies and ownership as JSON-RPC:
+credentials, policies and ownership as JSON-RPC. OpenAI SDK:
+`base_url=https://<gateway>.agents.<domain>/<consumer>/agents/<agent>/v1`, any
+`api_key`, header `X-AG-API-Key`, any `model`.
 
-OpenAI SDK: `base_url=https://<gateway>.agents.<domain>/<consumer>/agents/<agent>/v1`, any `api_key`, header `X-AG-API-Key`, any `model`.
-
-- The last user message (its text, or text parts) goes to the agent as one A2A
-  message (`message/send` or `SendMessage`). Earlier messages and `model` are
-  ignored: the agent keeps the conversation.
-- The answer is a `chat.completion`: a message's text, else a task's artifacts,
-  else its status message. `usage` is set when the agent reports tokens.
-- The conversation is the agent's contextId, returned in the
-  `X-AG-A2A-Context-Id` header and as `a2a_context_id` on the completion and
-  every chunk; send the header to continue it. A context the caller does not
-  own: 404.
-- `"stream": true` streams `chat.completion.chunk`s of the agent's text when
-  the agent streams, then a chunk with `finish_reason: "stop"` and
-  `data: [DONE]`. Working-status notes are not sent. A non-streaming agent
-  answers its whole text as one chunk.
-- Errors are OpenAI errors: policy block 403 (`policy_blocked`), rate limit
-  429, agent or gateway failure 502 (`upstream_error`), user identity required
-  401. In a stream the error is the last event before `[DONE]`.
+- The last user message (text or text parts) goes to the agent as one A2A
+  message; earlier messages and `model` are ignored (the agent keeps the
+  conversation).
+- The answer is a `chat.completion` of the message text, else the task's
+  artifacts, else its status message; `usage` when the agent reports tokens.
+- The conversation is the agent's contextId, returned in `X-AG-A2A-Context-Id`
+  and as `a2a_context_id` on the completion and every chunk; send the header to
+  continue it. A context the caller does not own: 404.
+- `"stream": true` streams `chat.completion.chunk`s when the agent streams
+  (else the whole text as one chunk), then `finish_reason: "stop"` and
+  `data: [DONE]`. Working-status notes are not sent.
+- Errors are OpenAI errors: policy block 403 (`policy_blocked`), rate limit 429,
+  agent or gateway failure 502 (`upstream_error`), user identity required 401.
+  In a stream the error is the last event before `[DONE]`.
 
 ## Card pinning
 
 For a `card_url` whose path ends in `.json` or `/agentCard/v1.0` the gateway
-reads that URL. Otherwise it tries `/.well-known/agent-card.json`,
+reads that URL; otherwise it tries `/.well-known/agent-card.json`,
 `/.well-known/agent.json`, `/agentCard/v1.0` under it, in order, keeping the
 first JSON object. Reads go through the outbound network guard: 10 s total,
 1 MiB per response.
@@ -172,28 +150,24 @@ The card must have `name` and offer the chosen version:
 
 `card_digest` is `sha256:` over the card without `signatures`, keys sorted.
 
-After pinning, the gateway checks the endpoint answers A2A: it sends `tasks/get`
-(0.3) or `GetTask` (1.0) for a nonexistent task with the registry's credential
-and expects a JSON-RPC response (normally "task not found"; nothing changes on
-the agent). A website, missing path, redirect or refused credential fails the
-create/update with 422 and says what came back, e.g. `did not answer A2A
-JSON-RPC: HTTP 405 (text/html)`. A card whose `url` is a website rather than
-its JSON-RPC endpoint needs `url` set on the registry. The check runs when the
-call's credential is the registry's own (`none`, `static`,
-`client_credentials`); with an exchange there is no user token at registration
-and it is skipped.
+After pinning, the gateway checks the endpoint answers A2A: `tasks/get` (0.3) or
+`GetTask` (1.0) for a nonexistent task, with the registry's credential,
+expecting a JSON-RPC response (nothing changes on the agent). A website,
+missing path, redirect or refused credential fails create/update with 422 and
+says what came back (e.g. `did not answer A2A JSON-RPC: HTTP 405 (text/html)`).
+A card whose `url` is a website needs `url` set on the registry. The check runs
+only when the credential is the registry's own (`none`, `static`,
+`client_credentials`); with an exchange it is skipped.
 
-The plane always serves the pinned card, never the live one, with:
+The plane always serves the pinned card, never the live one, with the gateway's
+URL as the only JSON-RPC interface, the gateway API key (`X-AG-API-Key`) as the
+only security scheme (no per-skill security), push notifications and the
+extended card off, and `signatures` and the other version's interface and
+security fields removed. Other fields are kept. The card needs the same
+credential as a call.
 
-- the gateway's URL as the only JSON-RPC interface;
-- the gateway API key (`X-AG-API-Key`) as the only security scheme, no per-skill security;
-- push notifications and the extended card off;
-- `signatures` removed, and the other version's interface and security fields.
-
-Other fields are kept. The card requires the same credential as a call.
-
-An update re-reads and re-pins only when `card_url` or `protocol_version`
-changes. To take a new card from the same URL:
+An update re-pins only when `card_url` or `protocol_version` changes. To take a
+new card from the same URL:
 
 ```http
 POST /v1/gateways/{gateway_id}/registries/{id}/agent-card/refresh
@@ -218,20 +192,19 @@ POST /v1/gateways/{gateway_id}/registries/{id}/agent-card/approve
 ### Skill scan
 
 Each skill of a card (name, description and examples as one text) is scored by
-TrustGuard's indirect prompt injection model when the card is previewed, pinned
-or approved, and on every refresh. The gateway gets a `scan`-scope token for the
-agent's gateway from `POST {TRUSTGUARD_BASE_URL}/v1/token` with
-`TRUSTGUARD_CLIENT_ID` and `TRUSTGUARD_CLIENT_SECRET`, reuses it until shortly
-before expiry, and calls
+TrustGuard's indirect prompt injection model on preview, pin, approve and every
+refresh. The gateway gets a `scan`-scope token from
+`POST {TRUSTGUARD_BASE_URL}/v1/token` with `TRUSTGUARD_CLIENT_ID` and
+`TRUSTGUARD_CLIENT_SECRET`, reuses it until shortly before expiry, and calls
 `POST {TRUSTGUARD_BASE_URL}/v1/scan/indirect-prompt-injection`. No policy is
 involved and nothing is blocked.
 
-Verdicts are `[{"skill_id", "flagged", "score"}]`, shown as `skill_scan` on the registry's `a2a_target` and on a preview. A
-refresh rescans the pinned card's skills, saves the verdicts with the pinned
-card (unless re-pinned meanwhile) and answers them as `skill_scan`; if the live
-card changed it also answers `fetched_skill_scan`. Absent means not scanned: no
-TrustGuard credentials, a card without skills, a gateway-built card, or no
-TrustGuard answer. An unscanned card is still pinned.
+Verdicts are `[{"skill_id", "flagged", "score"}]`, shown as `skill_scan` on the
+registry's `a2a_target` and on a preview. A refresh rescans the pinned card's
+skills, saves the verdicts with it (unless re-pinned meanwhile) and answers
+them as `skill_scan`, plus `fetched_skill_scan` if the live card changed.
+Absent means not scanned (no TrustGuard credentials, no skills, a
+gateway-built card, or no TrustGuard answer); the card is still pinned.
 
 ## Identity
 
@@ -247,8 +220,7 @@ TrustGuard answer. An unscanned card is still pinned.
 | `exchange` + `pattern: "token_exchange"` | A token from the user's IdP by RFC 8693 |
 
 `passthrough`, `forwarded` and `exchange`/`impersonation` are refused with 422:
-the caller's own credential never reaches an agent, and the agent must know
-which application acts.
+the caller's own credential never reaches an agent.
 
 `obo` and `token_exchange` need a caller authenticated by an identity provider;
 an API key (with or without `X-NeuralTrust-End-User`) gets `-32093`. A refused
@@ -266,20 +238,16 @@ exchange: `-32092` (`identity_exchange_failed`).
 | `scope` | The caller's scopes, when any |
 | `iat`, `exp`, `jti` | Lifetime 5 minutes |
 
-Signed RS256 with the `kid` of a key in `https://{gateway_slug}.{AGENT_BASE_DOMAIN}/.well-known/jwks.json`. The agent verifies signature (RS256 via that JWKS), `iss` (`agent_token_issuer`) and `aud` (its own endpoint).
+Signed RS256; keys at `https://{gateway_slug}.{AGENT_BASE_DOMAIN}/.well-known/jwks.json`. The agent verifies signature, `iss` (`agent_token_issuer`) and `aud` (its own endpoint).
 
 ## What reaches the agent
 
-The pinned endpoint (or `url`) gets the caller's JSON-RPC body unchanged and:
-
-- the registry's credential and static headers;
-- `Content-Type` and `Accept`;
-- `A2A-Version: 1.0` on 1.0 registries;
-- `X-AG-Trace-Id`;
-- the caller's `X-A2A-Extensions` (0.3) or `A2A-Extensions` (1.0).
-
-No other caller header is sent (not `Authorization`, `Cookie` or any `X-AG-*`).
-The response keeps the caller's JSON-RPC `id`.
+The pinned endpoint (or `url`) gets the caller's JSON-RPC body unchanged plus
+the registry's credential and static headers, `Content-Type`, `Accept`,
+`A2A-Version: 1.0` (1.0 registries), `X-AG-Trace-Id` and the caller's
+`X-A2A-Extensions` (0.3) or `A2A-Extensions` (1.0). No other caller header is
+sent (not `Authorization`, `Cookie` or any `X-AG-*`). The response keeps the
+caller's JSON-RPC `id`.
 
 ## Methods
 
@@ -294,8 +262,7 @@ The response keeps the caller's JSON-RPC `id`.
 | `agent/getAuthenticatedExtendedCard` | `GetExtendedAgentCard` | Refused, `-32007` |
 | — | `ListTasks` | Refused, `-32004` |
 
-A method of the other version, or unknown: `-32601`. Refused calls never reach
-the agent.
+A method of the other version, or unknown: `-32601`. Refused calls never reach the agent.
 
 ## Task ownership
 
@@ -305,10 +272,9 @@ of one application share tasks; two users of one application do not.
 
 - Before `tasks/get`, `tasks/cancel`, `tasks/resubscribe` (and 1.0 names) and
   before a message naming a `taskId`, `contextId` or `referenceTaskIds`, the
-  gateway checks the owner. Another owner, or none: `TaskNotFoundError`
-  (`-32001`) without calling the agent. A new conversation sends no
-  `contextId`; the agent assigns it. A referenced task is only checked, not
-  re-bound.
+  gateway checks the owner. Another owner, or none: `-32001` without calling
+  the agent. A new conversation sends no `contextId`; the agent assigns it. A
+  referenced task is only checked, not re-bound.
 - Each task/context id an answer or stream event names is recorded for the
   caller in Redis for 7 days, renewed whenever an answer names it again.
 - An answer naming an id another caller owns is not delivered (`-32092`,
@@ -326,18 +292,16 @@ plugins are left out of A2A plans.
 TrustGuard evaluates an A2A call with `protocol: "a2a"`, as an LLM chat: one
 `user` message on input and one `assistant` message on output, a text block per
 text and data part (data as its JSON), file parts as `attachments`, the
-application as `application_id`, and the caller's `contextId` as `session_id`
-(so conversation detectors score one A2A conversation's turns). No
+application as `application_id`, the caller's `contextId` as `session_id`. No
 `attributes.model` is sent.
 
 A masking verdict (TrustGuard DLP) is applied: TrustGuard masks each block
-separately, the plugin writes masked text into its text part and masked JSON
-into its data part, and the gateway writes those back where the parts came
-from (the call before sending, or the answer before relaying). Everything else
-is left as it was. A mask the gateway cannot write blocks the call (`-32090`,
-`mask_unsupported`) in a blocking mode: a data part whose masked JSON is no
-longer JSON, a mask in text the caller already got (streams), or a rewrite that
-does not line up with the parts given.
+separately and the gateway writes the masked text/JSON back into the part it
+came from (the call before sending, the answer before relaying). A mask the
+gateway cannot write blocks the call in a blocking mode (`-32090`,
+`mask_unsupported`): a data part whose masked JSON is no longer JSON, a mask in
+text the caller already got (streams), or a rewrite that does not line up with
+the parts given.
 
 Plugins see a normalised body, the same for both versions:
 
@@ -350,20 +314,19 @@ Plugins see a normalised body, the same for both versions:
 
 `pre_request` sees the message parts. `pre_response` sees the parts of a
 Message answer, or of a Task's status message, artifacts and agent messages in
-its history. After those come, as more parts, what the protocol carries beside
-them: an artifact's `name` and `description` as text parts, and every non-empty
-`metadata` object (params, message, part, artifact, task or stream event) as a
-data part. A policy may rewrite a text part's text and a data part's data (a
-mask) but must keep every part, in place. `request_size_limiter` measures the
-JSON-RPC body as sent to the agent, metadata and configuration included.
+its history, then as more parts an artifact's `name` and `description` (text)
+and every non-empty `metadata` object (data). A policy may rewrite a text
+part's text and a data part's data but must keep every part, in place.
+`request_size_limiter` measures the JSON-RPC body as sent to the agent,
+metadata and configuration included.
 
 A part the gateway cannot read fails the call rather than reaching policies
-unchecked: a `parts`, `artifacts` or `history` that is not a list, a non-object
-item, a non-string text, or a part of no known kind. In a request: `-32602`; in
-an answer or stream event: `-32092` `invalid_upstream_response`. A request's
-file part must carry content one way: `file.bytes` or `file.uri` (0.3), `raw`
-or `url` (1.0). A file with neither (such as Vertex's REST `fileWithBytes`, not
-A2A's) answers `-32602`.
+unchecked (a `parts`, `artifacts` or `history` that is not a list, a
+non-object item, a non-string text, a part of no known kind): `-32602` in a
+request, `-32092` `invalid_upstream_response` in an answer or stream event. A
+request's file part must carry `file.bytes` or `file.uri` (0.3), `raw` or `url`
+(1.0); a file with neither (such as Vertex's REST `fileWithBytes`) answers
+`-32602`.
 
 A `tasks/cancel` (`CancelTask`) answer is relayed with the task's state only
 (artifacts, history and status message removed); read them with `tasks/get`,
@@ -371,51 +334,46 @@ where `pre_response` runs.
 
 A block answers `-32090` instead of calling the agent or instead of its answer.
 In a stream each event with content is checked before relay and masks are
-written into the relayed event. A blocked event is replaced by a `-32090`
-event, the stream is closed and the gateway sends `tasks/cancel`
-(`CancelTask`) for the task to the agent.
+written into it. A blocked event is replaced by a `-32090` event, the stream is
+closed and the gateway sends `tasks/cancel` (`CancelTask`) to the agent.
 
 An artifact streamed in chunks (`append: true`) is read chunk by chunk: the
-first text part of each chunk carries the end of the text already relayed for
-that artifact (up to its last 1 KiB) as `prior`, and TrustGuard reads both as
-one block. A value split across two chunks within that span (email, card or
-account number, phrase) is seen whole. A mask in the chunk's own text is
-written to it; a mask reaching into the prior cannot be undone, so the event is
-blocked and the stream closed. Content split more than 1 KiB apart is not read
-whole.
+first text part of each chunk carries the end of the text already relayed (up
+to its last 1 KiB) as `prior`, and TrustGuard reads both as one block, so a
+value split across two chunks within that span is seen whole; content split
+further apart is not. A mask in the chunk's own text is written to it; a mask
+reaching into the prior cannot be undone, so the event is blocked and the
+stream closed.
 
 ## Limits
 
-| Limit | Value | On breach |
-|---|---|---|
-| Request body | 8 MiB | 413 |
-| Tasks one message references (`referenceTaskIds`) | 32 | `-32602` |
-| Buffered answer | 8 MiB | `-32092` `response_too_large` |
-| Buffered call | 300 s | `-32092` `upstream_timeout` |
-| One stream event, all its `data:` lines | 1 MiB | `-32092` `response_too_large`, stream closed |
-| Agent opens no stream | 120 s | `-32092` `upstream_timeout` |
-| Agent answers a stream call with a JSON body | 300 s to read it | `-32092` `upstream_timeout` |
-| Silence between stream events | 120 s | `-32092` `stream_idle`, stream closed |
-| Stream duration | 55 min | `-32092` `stream_max_duration`, stream closed; continue with `tasks/resubscribe` or `SubscribeToTask` |
-| Ownership record | 7 days after an answer last named the id | `-32001` |
+Fixed values; breach answers:
 
-Values are fixed. Keep the load balancer's backend timeout above 55 minutes
-(bundled manifests use 3600 s).
+- Request body 8 MiB: 413. `referenceTaskIds` over 32: `-32602`.
+- Buffered answer 8 MiB: `-32092` `response_too_large`. One stream event (all
+  its `data:` lines) 1 MiB: same, stream closed.
+- Buffered call 300 s, agent opens no stream 120 s, agent answers a stream call
+  with a JSON body 300 s to read it: `-32092` `upstream_timeout`.
+- Silence between stream events 120 s: `-32092` `stream_idle`, stream closed.
+- Stream duration 55 min: `-32092` `stream_max_duration`, stream closed;
+  continue with `tasks/resubscribe` or `SubscribeToTask`.
+- Ownership record 7 days after an answer last named the id: `-32001`.
+
+Keep the load balancer's backend timeout above 55 minutes (bundled manifests use 3600 s).
 
 ## Errors
 
-JSON-RPC errors are HTTP 200, except 401, 403, 404 above, 413, and 402 when the
-gateway's usage plan is exhausted (`-32092`, `plan_unavailable`).
+JSON-RPC errors are HTTP 200, except the 401, 403, 404 refusals, 413, and 402
+when the usage plan is exhausted (`-32092`, `plan_unavailable`).
 
-The 401, 403 and 404 refusals keep their status and carry `-32094`, with `id`
-null (request not read) and `error.data.reason`: `unauthenticated`,
-`credential_not_allowed`, `caller_not_allowed`, `no_application`,
-`invalid_end_user`, or `gateway_data_unavailable` (500). On
-`/v1/chat/completions` they are OpenAI errors instead:
-`{"error": {"message", "type", "code"}}` with the reason as `code`.
+The 401/403/404 refusals carry `-32094`, `id` null (request not read) and
+`error.data.reason`: `unauthenticated`, `credential_not_allowed`,
+`caller_not_allowed`, `no_application`, `invalid_end_user`, or
+`gateway_data_unavailable` (500). On `/v1/chat/completions` they are OpenAI
+errors instead: `{"error": {"message", "type", "code"}}`, reason as `code`.
 
-A request without an `id` is a notification: answered `204` with no body;
-nothing reaches the agent (A2A has no notification method).
+A request without an `id` is a notification: `204`, no body, nothing reaches
+the agent.
 
 | Code | Meaning | `error.data` |
 |---|---|---|
@@ -447,8 +405,7 @@ Each call records an `a2a` span (registry, agent, method, version, task/context 
 ## Agents in the Employee portal
 
 People call the gateway's A2A agents from the Employee portal (the Store) and
-from an MCP client connected to the Store at `/store/mcp`, without an
-application in between.
+from an MCP client connected to it at `/store/mcp`, without an application.
 
 ### Access
 
@@ -461,22 +418,18 @@ Access → Agents stores one row per principal:
 | `mode` | `all`, `selected` or `none` |
 | `registry_ids` | the A2A registries picked when `selected`, else empty |
 
-A person may call:
-
-1. Nothing, when their own `user` row is `none`.
-2. Nothing, when they have no own row and one of their groups' rows is `none`.
-3. Otherwise everything their own row, their groups' rows and the `all` row
-   give, added up: `all` is every enabled A2A registry of the gateway,
-   including later ones; `selected` is the picked ones that are enabled A2A
-   registries.
-4. Nothing, when no row applies: agents are published to people explicitly.
-
-A group key has no subject: its group's row and the `all` row decide.
+A person may call, in order: nothing when their own `user` row is `none`;
+nothing when they have no own row and one of their groups' rows is `none`;
+otherwise everything their own row, their groups' rows and the `all` row give,
+added up (`all` is every enabled A2A registry of the gateway, later ones
+included; `selected` the picked ones that are enabled); nothing when no row
+applies (agents are published explicitly). A group key has no subject: its
+group's row and the `all` row decide.
 
 `GET /v1/gateways/{gateway_id}/store/agent-access` answers
 `{"rows": [{"principal_type", "principal_id", "mode", "registry_ids"}]}`. `PUT`
 on the same path takes one row and answers it (200), or 204 when `mode` is
-empty, which deletes the row. An unreadable body or a registry id that is not a
+empty, which deletes the row. Unreadable body or a registry id that is not a
 UUID: 400; any other invalid row, or a registry that is not an A2A registry of
 the gateway: 422. Deleting a registry removes it from every row. The rows ride
 the config snapshot (field 19), so DB-less planes apply them; a plane built
@@ -484,40 +437,37 @@ before the field offers no agent.
 
 ### Tools
 
-The Store's MCP surface has no agent tools of its own. Agents are found with
+Agents are found with
 `trustgate_search` (kind `agent`) and called with `trustgate_call`
-`{"agent", "message" | "task_id", "context_id"?}` (see the gateway's own MCP
-tools). The earlier names `trustgate_list_agents` and `trustgate_call_agent`
-are no longer listed but still answer on `tools/call` on the Store.
+`{"agent", "message" | "task_id", "context_id"?}`. The earlier names
+`trustgate_list_agents` and `trustgate_call_agent` are no longer listed but
+still answer on `tools/call` on the Store.
 
-- Search with kind `agent` lists the agents the caller may call: id, name, the
-  card's description, skills (a skill TrustGuard flagged is left out, the agent
+- Search lists the agents the caller may call: id, name, the card's
+  description, skills (a skill TrustGuard flagged is left out, the agent
   stays), A2A version and whether it streams. The query filters on name,
   description and skill names, case-insensitive.
 - `trustgate_call` with `agent` sends `message` (text only) to the agent, by id
   or exact name when no other agent the caller may call has it, and answers the
-  agent's text with `context_id: …`; a task not completed adds
-  `task_id: … (state: …)`. `task_id` instead of `message` reads that task
-  (`tasks/get`, `GetTask`). `structuredContent` is
-  `{text, context_id, task_id?, state?}`. An agent the caller may not call and
-  one that does not exist answer the same tool error. A refusal is a tool error
-  (`isError`): a block reads "Blocked by the gateway's policy.", an agent's own
-  error carries its message. On a connection that is not the Store, `agent`
+  agent's text with `context_id: …` (plus `task_id: … (state: …)` if the task
+  is not completed). `task_id` instead of `message` reads that task.
+  `structuredContent` is `{text, context_id, task_id?, state?}`. An agent the
+  caller may not call and one that does not exist give the same tool error. A
+  refusal is a tool error (`isError`): a block reads "Blocked by the gateway's
+  policy.", an agent's own error carries its message. Off the Store, `agent`
   answers a `not_available` tool error.
 
-The call goes through the agent plane's forwarder in the MCP request, as the
-portal's agent consumer: the Store's id, slug and name with type A2A, carrying
-the gateway's global policies whose plugin supports A2A, so TrustGuard
-evaluates it with `protocol: "a2a"` as on the agent plane. Tasks and contexts
-belong to the Store and the person's subject: a `context_id` or `task_id`
-continues only for the person who started it. Activity records the call under
-the agent's name, with the message as preview.
+The call goes through the agent plane's forwarder as the portal's agent
+consumer (the Store's id, slug and name, type A2A), carrying the gateway's
+global policies whose plugin supports A2A, so TrustGuard evaluates it as on the
+agent plane. Tasks and contexts belong to the Store and the person's subject: a
+`context_id` or `task_id` continues only for the person who started it.
+Activity records the call under the agent's name, the message as preview.
 
-An answer has to fit in the tools/call response, so the call gives up after
-three quarters of `SERVER_WRITE_TIMEOUT` (45 s by default) with "… did not
-answer in time", naming the task to read later when the call read one. The
-answer is not streamed: the MCP plane sends no notifications during a
-tools/call.
+The call gives up after three quarters of `SERVER_WRITE_TIMEOUT` (45 s by
+default) with "… did not answer in time", naming the task to read later when
+the call read one. The answer is not streamed: the MCP plane sends no
+notifications during a tools/call.
 
 ## Hosted agents
 
@@ -548,12 +498,11 @@ only to that host over HTTPS.
   from non-2xx answers; `-32054` "Session operation in progress" is retried
   twice (100 ms, 400 ms) on buffered calls; 401 is `-32093`, a bare 403 is
   `-32092` `upstream_auth_failed`.
-- Vertex speaks HTTP+JSON. Callers still use JSON-RPC 0.3 (`message/send`,
-  `tasks/get`, `tasks/cancel`); the gateway calls `/v1/message:send`,
-  `/v1/tasks/{id}` and `/v1/tasks/{id}:cancel`. Not yet verified against a
-  deployed Agent Engine. A call Vertex refuses as invalid (400, 422) answers
-  `-32602` with `error.data` `{"reason": "agent_rejected", "upstream_status",
-  "message"}` (the agent's own message).
+- Vertex speaks HTTP+JSON; callers still use JSON-RPC 0.3 and the gateway calls
+  `/v1/message:send`, `/v1/tasks/{id}` and `/v1/tasks/{id}:cancel`. Not yet
+  verified against a deployed Agent Engine. A call Vertex refuses as invalid
+  (400, 422) answers `-32602` with `agent_rejected` data (see
+  [Errors](#errors)).
 - A credential the gateway cannot obtain: `-32092` `cloud_auth_failed`.
 
 ## Translated agents
@@ -563,7 +512,7 @@ not speak A2A: the gateway turns each `message/send` into a call to the
 provider's API and the answer into an A2A 0.3 message; `message/stream`
 answers as a task (working, the text as one artifact appended chunk by chunk,
 completed). They publish no card, so the gateway builds one (agent name, a
-single `chat` skill, A2A 0.3, streaming) and pins it like any other.
+single `chat` skill, A2A 0.3, streaming) and pins it.
 
 | | `agentcore_harness` | `databricks_agent` |
 |---|---|---|
@@ -579,18 +528,15 @@ single `chat` skill, A2A 0.3, streaming) and pins it like any other.
   its `response.output_text.delta` events are relayed as they come (a message
   item without deltas is sent when done).
 - Databricks: `custom_inputs` and `databricks_options` (JSON objects) in the
-  message's `metadata`, else the call's `params.metadata`, go to the agent as
-  they are.
+  message's `metadata`, else `params.metadata`, go to the agent as they are.
 - Tokens the agent reports (a harness's `metadata` event, the Responses
-  `usage`) are the event's usage, as an LLM call's: Activity shows them on the
-  request.
+  `usage`) are shown in Activity as an LLM call's.
 - The message's text parts, and data parts as JSON, are sent as one text. A
   file part answers `-32005`.
 - The conversation is the call's `contextId`, or a new one the reply carries,
   bound to its owner like any context. On a harness it is the runtime session
-  (`X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`), so the harness keeps the
-  history. A Databricks agent gets it as `context.conversation_id` and keeps
-  history only if it stores it under that id.
+  (`X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`); a Databricks agent gets it
+  as `context.conversation_id` and keeps history only if it stores it there.
 - An error the agent answers (a harness `runtimeClientError`, a Databricks
   400) is `-32603` with the agent's message; a refused credential is `-32092`
   `upstream_auth_failed`.

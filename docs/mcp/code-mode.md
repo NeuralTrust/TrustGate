@@ -1,15 +1,11 @@
 # MCP Code Mode
 
-For engineers on the MCP plane and admins deciding whether to enable Code Mode.
 `trustgate_execute` runs a short JavaScript program, written by the model, that
 calls the user's tools inside the gateway and returns one result. With
-`trustgate_search` it is the whole surface a model needs: one tool to find, one
-to run.
-
-Why: a multi-step task (list issues, read each one's comments, count the
-unanswered) otherwise costs one model call per step, with every intermediate
-result in context. With Code Mode only what the program returns reaches the
-model. `trustgate_search` already gives each tool's TypeScript signature.
+`trustgate_search` (which gives each tool's TypeScript signature) it is the
+whole surface a model needs. A multi-step task otherwise costs one model call
+per step with every intermediate result in context; here only what the program
+returns reaches the model.
 
 ```js
 const { issues } = await tools.linear_list_issues({ assignee: "me", state: "started" });
@@ -21,71 +17,44 @@ return issues.slice(0, 10).map((i, k) => ({ id: i.identifier, comments: comments
 
 ## Turning it on
 
-A gateway setting, off by default:
-
-```http
-PUT /v1/gateways/{id}
-{"mcp_code_mode": "on"}
-```
-
-| `mcp_code_mode` | Offered tools |
-|---|---|
-| `off` | none |
-| `on` | `trustgate_execute` |
-
-The legacy values `read_only` and `full` are accepted and mean `on`. The
-gateway response always carries `off` or `on`. The value lives in reserved
-gateway metadata (`mcp_code_mode`); a client cannot set or remove it through
+A gateway setting, off by default: `PUT /v1/gateways/{id}` with
+`{"mcp_code_mode": "on"}`. `off` offers no tools; `on` offers
+`trustgate_execute`. The legacy values `read_only` and `full` mean `on`; the
+response always carries `off` or `on`. The value lives in reserved gateway
+metadata (`mcp_code_mode`); a client cannot set or remove it through
 `metadata`.
 
-Clients see the tools on their next `tools/list`. Claude's hosted connectors
-keep their list until the person reconnects. A call to a tool the gateway does
+Clients see the tool on their next `tools/list` (Claude's hosted connectors
+keep their list until the person reconnects). A call to a tool the gateway does
 not offer returns a tool error (`not_enabled`).
 
 ### Listing only the gateway's tools
 
-To stop models calling the user's tools one at a time when a program would do:
-
-```http
-PUT /v1/gateways/{id}
-{"mcp_tool_listing": "gateway"}
-```
-
-`tools/list` then returns only `trustgate_search`, `trustgate_call`,
-`trustgate_access` and the Code Mode tools, without asking upstreams for their
-lists. The model finds tools with `trustgate_search` and calls one with
-`trustgate_call` or several from a program. Direct calls to tools the client
-already knows still work. Default is `all` (lists both).
-
-Trade-offs: a single call costs a search first; clients approve `trustgate_call`
-once instead of per tool (gateway policies still apply to every call); clients'
+`PUT /v1/gateways/{id}` with `{"mcp_tool_listing": "gateway"}` makes `tools/list`
+return only `trustgate_search`, `trustgate_call`, `trustgate_access` and the
+Code Mode tools, without asking upstreams for their lists; models find tools
+with `trustgate_search` and call one with `trustgate_call` or several from a
+program. Direct calls to tools the client already knows still work. Default
+`all`. Trade-offs: a single call costs a search first; clients approve
+`trustgate_call` once instead of per tool (policies still apply to every call);
 per-tool toggles only see the gateway's tools.
 
 ## How the model learns to write a program
 
-A Code Mode tool is an ordinary MCP tool with one string argument, `code`. The
-model learns it from:
+`trustgate_execute` is an ordinary MCP tool with one string argument, `code`.
+The model learns it from the tool description (when to use it,
+`await tools.<name>(args)`, what a call returns, the limits), the `initialize`
+instructions (settings-dependent sentences right after the opening one) and
+`trustgate_search` answers (TypeScript signatures, with a closing line saying
+they are the API a program calls).
 
-1. **The tool description** (the one place every client passes on): when to use
-   it, `await tools.<name>(args)`, what a call returns, the limits.
-2. **The `initialize` instructions**: settings-dependent sentences come right
-   after the opening one, since clients cut long instructions.
-3. **`trustgate_search` answers**: TypeScript signatures, and with Code Mode on a
-   closing line saying they are the API a program calls.
-
-### Clients with a stale tool list
-
-A client that listed tools before Code Mode was enabled has no
-`trustgate_execute`. Two call-throughs run a program for it:
-`trustgate_call {"tool": "trustgate_execute", "arguments": {"code": …}}` and the
-older `trustgate_call_tool {"name": "trustgate_execute", …}`. The gateway mode
-applies the same way.
-
-`trustgate_query` (programs limited to read-only tools) is retired. A client
-that kept it gets a tool error (`replaced`) telling it to send the same code to
-`trustgate_execute`; the program is not run, because that client listed the tool
-as read-only and may run it without asking. Such clients learn this from the
-`initialize` instructions and the earlier `trustgate_list_tools` answer.
+A client that listed tools before Code Mode was enabled can still run a program
+with `trustgate_call {"tool": "trustgate_execute", "arguments": {"code": …}}` or
+the older `trustgate_call_tool {"name": "trustgate_execute", …}`; the gateway
+mode applies the same way. `trustgate_query` is retired: a client that kept it
+gets a tool error (`replaced`) to send the same code to `trustgate_execute`; the
+program is not run, because that client listed the tool as read-only and may run
+it without asking.
 
 ## What a program can do
 
@@ -118,13 +87,11 @@ Each call goes through the same path as a `tools/call` naming that tool:
 resolution (consumer's toolkit and Store scoper), one rate-limit check, the
 destination's policy plan, then request policies, upstream, response policies.
 
-- **Ends the program:** a consent the user must give, or a rate limit. The
-  client gets the protocol error a direct call would, so it can show the
-  consent link.
-- **Can be caught:** a policy refusal or upstream failure, reported as the
-  `tools/call` handler would. Errors the gateway did not word for callers (they
-  can carry an upstream URL with a token) become `internal error` or `upstream
-  MCP server unreachable`; the detail goes to the log.
+- **Ends the program:** a consent the user must give, or a rate limit; the
+  client gets the protocol error a direct call would (e.g. the consent link).
+- **Can be caught:** a policy refusal or upstream failure. Errors the gateway
+  did not word for callers (they can carry an upstream URL with a token) become
+  `internal error` or `upstream MCP server unreachable`; detail goes to the log.
 
 What the program hands back (its answer, and its message and logs on failure)
 passes the response policies once more as a whole, because it can decode, join
@@ -133,60 +100,43 @@ each once, so a policy scoped to one server, tool or user group sees answers
 built from that data. A program with no tool calls, or a consumer without
 scoped policies, uses the consumer's base plan.
 
-A program that stops early (time, consent, rate limit) has already made its
-earlier calls; nothing is rolled back and a rerun repeats them.
-
-Request policies do not inspect the program's code (a code-injection detector
-would flag every program); they inspect each call it makes.
+A program that stops early has already made its earlier calls; nothing is
+rolled back and a rerun repeats them. Request policies do not inspect the
+program's code, only each call it makes.
 
 ## No read-only mode
 
-A program may call any tool the user can call. `trustgate_query` was removed
-because:
-
-- Annotations (`readOnlyHint`, `openWorldHint`) are the server's unverified
-  claim and servers differ (Slack marks channel reads open-world, many mark
-  nothing), so rules on them refused ordinary reads and passed mislabelled
-  writes.
-- The gateway already has the real controls: the application's tool
-  restrictions decide which tools exist, and each call passes request and
-  response policies, consent and rate limits.
-- `trustgate_execute` is annotated `destructiveHint: true`, so clients that
-  confirm such tools show the program first. A client's per-tool allow/ask/deny
-  rules do not reach calls inside a program, and allowing `trustgate_execute`
-  without asking allows every tool the user can call. Rules that must hold
-  belong in the gateway: tool restrictions and policies.
-
-To keep an application's agents from writing, restrict it to tools that read.
-`mcp_target.read_only_tools` is no longer read or returned, and is ignored when
-sent.
+A program may call any tool the user can call. Annotations (`readOnlyHint`,
+`openWorldHint`) are unverified server claims, so rules on them refused
+ordinary reads and passed mislabelled writes; the real controls are the
+application's tool restrictions, request and response policies, consent and
+rate limits. `trustgate_execute` is annotated `destructiveHint: true`, so
+clients that confirm such tools show the program first. A client's per-tool
+allow/ask/deny rules do not reach calls inside a program, and allowing
+`trustgate_execute` without asking allows every tool the user can call: rules
+that must hold belong in the gateway. To keep an application's agents from
+writing, restrict it to tools that read. `mcp_target.read_only_tools` is
+ignored.
 
 ## The sandbox
 
-QuickJS compiled to WebAssembly under wazero, no cgo. The engine is a patched
-copy of fastschema/qjs in `third_party/qjs` (its README lists the patches); the
-runner is `pkg/infra/jsrun`.
+QuickJS compiled to WebAssembly under wazero, no cgo (patched fastschema/qjs in
+`third_party/qjs`, runner `pkg/infra/jsrun`).
 
 - **Isolation.** A fresh runtime per program, discarded after. No directory
   mounted; QuickJS `std`/`os` removed from the global object (`import("qjs:std")`
   still loads them but sees an empty filesystem); no sockets, environment or
-  processes. The runner's own functions are read-only and the JSON functions it
-  uses are captured before the program runs. The runner trusts nothing handed
-  back: every limit is enforced again in Go on what crosses over (step size,
-  log lines, error message, each call's name and JSON-object arguments, result
-  as valid JSON).
+  processes. The runner trusts nothing handed back: every limit is enforced
+  again in Go on what crosses over.
 - **Memory.** WebAssembly memory 64 MiB; QuickJS allocations 48 MiB. Overrun
   gives an out-of-memory error.
 - **Time.** The program's context ends its runtime anywhere, including infinite
-  loops. There is no real sleep (a timer spins inside WebAssembly).
-- **Compute.** Separate budget for JavaScript execution time (call waits
-  excluded); a runaway loop stops with `compute`.
-- **Crashes.** Stack overflow traps inside WebAssembly: `crashed`, runtime
-  discarded.
+  loops; there is no real sleep. A separate compute budget (JavaScript time,
+  call waits excluded) stops runaway loops with `compute`. Stack overflow
+  traps: `crashed`, runtime discarded.
 - **Concurrency.** 8 programs per process, 2 per gateway; past that a program
   waits up to 5 s for a slot, then fails with `busy`.
-- **Warm-up.** Engine compiled once per process (about 0.5 s) in the background
-  when the MCP plane starts.
+- **Warm-up.** Engine compiled once per process (about 0.5 s) at MCP plane start.
 
 | Limit | Default |
 |---|---|
@@ -231,11 +181,10 @@ names it, several joined by name); that is Activity's Provider.
   on requests from before it was retired). Each call is in `mcp.calls[]`:
   `tool`, `upstream_tool`, `server_name`, `registry_id`, `catalog_code`,
   `upstream_status`, `rpc_error_code`, `latency_ms`, `tool_risk`, `decision`,
-  `error` (the error's name only, never its quoted message). The request also
-  has `program_bytes_read` (what its calls handed the program, as it saw them)
-  and `program_bytes_returned` (the text the client got). The console estimates
-  tokens kept out of context from the difference at 4 bytes per token, a floor
-  since direct results also carry the MCP envelope and are resent each turn.
+  `error` (the error's name only, never its message). The request also has
+  `program_bytes_read` (what its calls handed the program) and
+  `program_bytes_returned` (the text the client got); the console estimates
+  tokens kept out of context from the difference at 4 bytes per token.
   On OTLP: `trustgate.mcp.program_calls`, `trustgate.mcp.program_tools`,
   `trustgate.mcp.program_bytes_read`, `trustgate.mcp.program_bytes_returned`
   (see [the OTLP contract](../telemetry/otlp-metadata-contract.md)). Each call
@@ -253,34 +202,27 @@ names it, several joined by name); that is Activity's Provider.
 
 ## Code
 
-| Where | What |
-|---|---|
-| `pkg/infra/jsrun` | runner: limits, batched event loop, prelude |
-| `third_party/qjs` | patched engine |
-| [`pkg/app/mcp/code_mode.go`](../../pkg/app/mcp/code_mode.go) | the tool, each call's path, result shaping |
-| [`pkg/app/mcp/code_mode_metrics.go`](../../pkg/app/mcp/code_mode_metrics.go) | metrics |
-| `pkg/domain/gateway` | `MCPCodeMode` setting |
-| [`pkg/app/metrics/builder.go`](../../pkg/app/metrics/builder.go), `pkg/app/usage` | Activity and usage of a program's calls |
-
-Tests: `go test ./pkg/infra/jsrun/ ./pkg/app/mcp/ -run 'Run|CodeMode'`.
+Runner `pkg/infra/jsrun` (limits, batched event loop, prelude); engine
+`third_party/qjs`; tool, call path and result shaping
+[`pkg/app/mcp/code_mode.go`](../../pkg/app/mcp/code_mode.go); metrics
+[`pkg/app/mcp/code_mode_metrics.go`](../../pkg/app/mcp/code_mode_metrics.go);
+`MCPCodeMode` in `pkg/domain/gateway`; Activity and usage in
+[`pkg/app/metrics/builder.go`](../../pkg/app/metrics/builder.go) and
+`pkg/app/usage`. Tests: `go test ./pkg/infra/jsrun/ ./pkg/app/mcp/ -run 'Run|CodeMode'`.
 
 ## Measuring whether models use it
 
-The agent eval measures whether a model writes a program when one helps. It runs
-by hand (calls a model API, costs money):
+The agent eval (calls a model API, costs money; run by hand) measures whether a
+model writes a program when one helps. Run it before and after changing a tool
+description or the instructions:
 
 ```sh
 EVAL_MODEL=<model id> go test -tags agenteval ./pkg/app/mcp -run TestCodeModeAgentEval -v -timeout 30m
 ```
 
-It gives a model the gateway's real tool list, Code Mode sentence and
-dispatcher over fake Linear, GitHub and Calendar servers
-([`pkg/app/mcp/code_mode_eval_world_test.go`](../../pkg/app/mcp/code_mode_eval_world_test.go)),
-with ten tasks (eight multi-step), and reports per gateway mode: correct
-answers, tool calls per task, input/output tokens, multi-step tasks that got a
-program, first programs that ran. `EVAL_MODES` picks modes (default `off,on`),
-`EVAL_TASKS` a subset, `EVAL_REPORT` a JSON results file. Run it before and
-after changing a tool description or the instructions.
-
-A model-free reference program solves each task through `trustgate_execute`;
-that test runs in CI.
+It runs ten tasks (eight multi-step) over fake Linear, GitHub and Calendar servers
+([`pkg/app/mcp/code_mode_eval_world_test.go`](../../pkg/app/mcp/code_mode_eval_world_test.go))
+and reports per gateway mode: correct answers, tool calls, tokens, programs
+written. `EVAL_MODES` (default `off,on`), `EVAL_TASKS` (subset), `EVAL_REPORT`
+(JSON file). A model-free reference program solves each task through
+`trustgate_execute`; that test runs in CI.
