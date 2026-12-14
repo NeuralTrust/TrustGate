@@ -15,7 +15,6 @@
 package middleware
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -93,23 +92,34 @@ func userScope(family, method string) string {
 }
 
 // grantsScope reports whether granted covers want: write implies read and
-// admin implies both.
+// admin implies both. It compares family and level without building strings.
 func grantsScope(granted []string, want string) bool {
 	family, level, ok := strings.Cut(want, ":")
-	if !ok {
-		return slices.Contains(granted, want)
-	}
-	covers := []string{want}
-	switch level {
-	case "read":
-		covers = append(covers, family+":write", family+":admin")
-	case "write":
-		covers = append(covers, family+":admin")
-	}
-	for _, g := range covers {
-		if slices.Contains(granted, g) {
+	need := scopeRank(level)
+	for _, g := range granted {
+		if g == want {
+			return true
+		}
+		if !ok || need == 0 {
+			continue
+		}
+		if gf, gl, found := strings.Cut(g, ":"); found && gf == family && scopeRank(gl) >= need {
 			return true
 		}
 	}
 	return false
+}
+
+// scopeRank orders the catalog levels; 0 is a level the catalog does not know.
+func scopeRank(level string) int {
+	switch level {
+	case "read":
+		return 1
+	case "write":
+		return 2
+	case "admin":
+		return 3
+	default:
+		return 0
+	}
 }
