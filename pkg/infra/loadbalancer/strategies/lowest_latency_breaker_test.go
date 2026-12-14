@@ -102,6 +102,7 @@ func TestLowestLatencyBreaker_HalfOpenRouteIsOfferedAndProbedOnSend(t *testing.T
 	assert.Equal(t, f.routes[0].Key(), offered.Route.Key())
 	assert.Equal(t, routingdomain.SelectionHalfOpen, offered.Reason)
 	assert.InDelta(t, 500, offered.Estimate, 0.001)
+	assert.Equal(t, latencydomain.MetricE2E, offered.Metric, "a probe's estimate comes with its metric")
 
 	again := s.Select(nil)
 	require.NotNil(t, again.Route)
@@ -238,4 +239,18 @@ func BenchmarkLowestLatency_NextWithBreaker(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestLowestLatencyBreaker_ProbeWithoutDataCarriesNoEstimateOrMetric(t *testing.T) {
+	f := newBreakerFixture("a", "b")
+	f.seed(f.routes[1], 100)
+	s := f.strategy(noExploration(), sequence(0))
+	eject(s, f.routes[0])
+	f.clock.Advance(latency.Cooldown)
+
+	offered := s.Select(nil)
+	require.NotNil(t, offered.Route)
+	require.Equal(t, routingdomain.SelectionHalfOpen, offered.Reason)
+	assert.Zero(t, offered.Estimate)
+	assert.Empty(t, offered.Metric)
 }

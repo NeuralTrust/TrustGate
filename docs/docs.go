@@ -14052,7 +14052,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "selection": {
-                    "description": "Selection is why the load balancer sent this attempt to its route, set\nonly for a strategy that explains its choices (lowest-latency): fastest,\nexploration, warmup, half_open, retry or last_resort. The set may grow;\nreaders show an unknown value as it is. A consumer-fallback attempt has\nnone, since Fallback already says why.",
+                    "description": "Selection is why the load balancer sent this attempt to its route, set\nonly for a strategy that explains its choices (lowest-latency): fastest,\nexploration, warmup, half_open (the probe sent to a route the circuit\nbreaker ejected), retry or last_resort. The set may grow; readers show an\nunknown value as it is. A consumer-fallback attempt has\nnone, since Fallback already says why.",
                     "type": "string"
                 },
                 "sent_model": {

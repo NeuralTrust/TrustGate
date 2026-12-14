@@ -161,6 +161,24 @@ func TestPreferServing_FailoverSkipsTheRouteToProbe(t *testing.T) {
 	assert.False(t, lastResort)
 }
 
+func TestNextCandidate_FailoverPastAProbeKeepsTheServingPicksReason(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	lb, routes, _ := newClockedPool(t, clock, "failed", "healthy", "recovering")
+	recovering := routes["recovering"]
+	for range latency.FailureThreshold {
+		lb.ReportResult(recovering, routingdomain.CallResult{Kind: routingdomain.CallFailure})
+	}
+	clock.now = clock.now.Add(latency.Cooldown)
+	excluded := map[routingdomain.RouteKey]struct{}{routes["failed"].Key(): {}}
+
+	next, ok := (&forwarder{}).nextCandidate(context.Background(), nil, &infracontext.RequestContext{}, routedBackend{lb: lb}, excluded, false)
+	require.True(t, ok)
+	assert.Equal(t, "healthy", next.route.Registry.Name, "the failover skips the route waiting for its probe")
+	assert.NotEqual(t, routingdomain.SelectionHalfOpen, next.selection.Reason, "the reason is the serving pick's, not the skipped probe's")
+	assert.NotEmpty(t, next.selection.Reason)
+	assert.False(t, next.lastResort)
+}
+
 func TestPreferServing_KeepsThePickWhenOnlyProbesAreLeft(t *testing.T) {
 	clock := &testClock{now: time.Now()}
 	lb, routes, _ := newClockedPool(t, clock, "failed", "first", "second")
