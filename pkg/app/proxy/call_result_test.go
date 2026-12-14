@@ -69,12 +69,20 @@ func TestCallResult(t *testing.T) {
 		t.Fatal("expected a URL parse error")
 	}
 	cases := []struct {
-		name   string
-		resp   *ProviderResponse
-		err    error
-		caller bool
-		want   routingdomain.CallResult
+		name     string
+		resp     *ProviderResponse
+		err      error
+		caller   bool
+		shared   bool
+		awaiting bool
+		want     routingdomain.CallResult
 	}{
+		{name: "no headers in time after the request reached the provider", err: &url.Error{Op: "Post", URL: "https://provider.invalid", Err: namedTimeout("net/http: timeout awaiting response headers")}, awaiting: true, want: neutral},
+		{name: "connection closed after the request reached the provider", err: &url.Error{Op: "Post", URL: "https://provider.invalid", Err: io.EOF}, awaiting: true, want: failure},
+		{name: "429 on a route keyed by no model", resp: status(http.StatusTooManyRequests, retryAfter), shared: true, want: neutral},
+		{name: "rate limit in a 2xx body on a route keyed by no model", resp: &ProviderResponse{StatusCode: http.StatusOK, Body: []byte(`{"error":{"type":"insufficient_quota","message":"q"}}`)}, shared: true, want: neutral},
+		{name: "503 on a route keyed by no model", resp: status(http.StatusServiceUnavailable, nil), shared: true, want: failure},
+		{name: "registry credential failing on a route keyed by no model", err: registrydomain.ErrSecretUnavailable, shared: true, want: failure},
 		{name: "TLS handshake timeout", err: &url.Error{Op: "Post", URL: "https://provider.invalid", Err: namedTimeout("net/http: TLS handshake timeout")}, want: failure},
 		{name: "our deadline before any response", err: &url.Error{Op: "Post", URL: "https://provider.invalid", Err: context.DeadlineExceeded}, want: failure},
 		{name: "read timeout while reading the body", err: fmt.Errorf("failed to read response body: %w", &net.OpError{Op: "read", Net: "tcp", Err: netTimeout{}}), want: neutral},
@@ -153,7 +161,7 @@ func TestCallResult(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := callResult(tc.resp, tc.err, tc.caller); got != tc.want {
+			if got := callResult(tc.resp, tc.err, callTraits{callerCredentials: tc.caller, sharedKey: tc.shared, awaitingAnswer: tc.awaiting}); got != tc.want {
 				t.Fatalf("callResult = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -429,7 +437,7 @@ func BenchmarkCallResult(b *testing.B) {
 			resp := &ProviderResponse{StatusCode: http.StatusOK, Body: bc.body}
 			b.ReportAllocs()
 			for b.Loop() {
-				callResult(resp, nil, false)
+				callResult(resp, nil, callTraits{})
 			}
 		})
 	}

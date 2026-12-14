@@ -26,8 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aws/smithy-go"
-
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
@@ -52,15 +50,15 @@ var (
 // route's, and is neutral. When the registry calls the provider with the
 // caller's own credential, a rate limit or a credential error is the caller's
 // too.
-func callResult(resp *ProviderResponse, err error, callerCredentials bool) routingdomain.CallResult {
+func callResult(resp *ProviderResponse, err error, traits callTraits) routingdomain.CallResult {
 	if err != nil {
-		return errorResult(err, callerCredentials)
+		return errorResult(err, traits)
 	}
 	if resp == nil {
 		return failureCall
 	}
 	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
-		return successBodyResult(answerBody(resp), callerCredentials)
+		return successBodyResult(answerBody(resp), traits.rateLimitsNeutral())
 	}
 	if !backendFailureStatus(resp.StatusCode) {
 		return neutralCall
@@ -68,7 +66,7 @@ func callResult(resp *ProviderResponse, err error, callerCredentials bool) routi
 	if resp.StatusCode != http.StatusTooManyRequests {
 		return failureCall
 	}
-	if callerCredentials {
+	if traits.rateLimitsNeutral() {
 		return neutralCall
 	}
 	result := failureCall
@@ -95,15 +93,15 @@ func answerBody(resp *ProviderResponse) []byte {
 // quota. Any other error is neutral, and a body with no error is a success.
 // The body is the provider's own: the trigger reads the body as adapted to the
 // client's format, which may have dropped the error.
-func successBodyResult(body []byte, callerCredentials bool) routingdomain.CallResult {
+func successBodyResult(body []byte, rateLimitsNeutral bool) routingdomain.CallResult {
 	if !carriesErrorKey(body) {
 		return successCall
 	}
 	cause, ok := adapter.ErrorBodyCause(body)
-	if result := causeResult(cause, callerCredentials); ok && result != neutralCall {
+	if result := causeResult(cause, rateLimitsNeutral); ok && result != neutralCall {
 		return result
 	}
-	if adapter.BodyCarriesRetryableError(body) && !callerCredentials {
+	if adapter.BodyCarriesRetryableError(body) && !rateLimitsNeutral {
 		return failureCall
 	}
 	if !ok {
@@ -118,11 +116,11 @@ func successBodyResult(body []byte, callerCredentials bool) routingdomain.CallRe
 // rate limit counts, unless it is on the caller's own credential. Anything
 // else, such as a rejected request, a timeout or an error with no cause, says
 // nothing known about the route.
-func causeResult(cause string, callerCredentials bool) routingdomain.CallResult {
+func causeResult(cause string, rateLimitsNeutral bool) routingdomain.CallResult {
 	cause = strings.ToLower(cause)
 	switch {
 	case causeNames(cause, rateLimitCauses, rateLimitCodes):
-		if callerCredentials {
+		if rateLimitsNeutral {
 			return neutralCall
 		}
 		return failureCall
@@ -158,14 +156,14 @@ func causeNames(cause string, words, codes []string) bool {
 	return false
 }
 
-func errorResult(err error, callerCredentials bool) routingdomain.CallResult {
+func errorResult(err error, traits callTraits) routingdomain.CallResult {
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, registrydomain.ErrCallerCredentialRejected), neverSent(err):
 		return neutralCall
-	case routeUnreachable(err):
+	case routeUnreachable(err, traits.awaitingAnswer):
 		return failureCall
 	case errors.Is(err, registrydomain.ErrSecretUnavailable), errors.Is(err, registrydomain.ErrCredentialAcquisition):
-		if callerCredentials {
+		if traits.callerCredentials {
 			return neutralCall
 		}
 		return failureCall
@@ -178,14 +176,16 @@ func errorResult(err error, callerCredentials bool) routingdomain.CallResult {
 // call: no response came back before the timeout, the provider could not be
 // reached or closed the connection first, or it dropped an answer midway. The
 // HTTP client wraps every error it returns before the response headers in a
-// *url.Error, so a timeout there is one with no response, whatever the request:
-// a buffered answer's headers come only once it is generated, but a route that
-// keeps no answer coming is down. A timeout once the answer is coming, while a
-// body or a stream is read, is neutral: its length is the request's.
-func routeUnreachable(err error) bool {
+// *url.Error, so a timeout there is one with no response. awaitingAnswer marks
+// a buffered call whose request reached the provider in full: its headers come
+// only once the whole answer is generated, so a timeout waiting for them
+// measures the request rather than the route, and it is left to the latency
+// the strategy records. A timeout once the answer is coming, while a body or a
+// stream is read, does not count either.
+func routeUnreachable(err error, awaitingAnswer bool) bool {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
-		return urlErr.Timeout() || errors.Is(urlErr.Err, io.EOF) || connectionLost(urlErr.Err)
+		return (urlErr.Timeout() && !awaitingAnswer) || errors.Is(urlErr.Err, io.EOF) || connectionLost(urlErr.Err)
 	}
 	return connectionLost(err)
 }
@@ -255,7 +255,7 @@ func carriesErrorKey(body []byte) bool {
 func judgeStream(
 	stream iter.Seq2[[]byte, error],
 	rawFrames bool,
-	callerCredentials bool,
+	rateLimitsNeutral bool,
 	ending *streamEnding,
 	report func(routingdomain.CallResult),
 ) iter.Seq2[[]byte, error] {
@@ -268,7 +268,7 @@ func judgeStream(
 		for line, err := range stream {
 			if err != nil && !reported {
 				reported = true
-				report(streamErrorResult(err, callerCredentials, ending))
+				report(streamErrorResult(err, rateLimitsNeutral, ending))
 			}
 			if rawFrames {
 				last = line
@@ -281,22 +281,22 @@ func judgeStream(
 			}
 		}
 		if !reported {
-			report(streamEndResult(rawFrames, last, callerCredentials, ending))
+			report(streamEndResult(rawFrames, last, rateLimitsNeutral, ending))
 		}
 	}
 }
 
 // streamEndResult judges a stream whose sequence ended without an error.
-func streamEndResult(rawFrames bool, last []byte, callerCredentials bool, ending *streamEnding) routingdomain.CallResult {
+func streamEndResult(rawFrames bool, last []byte, rateLimitsNeutral bool, ending *streamEnding) routingdomain.CallResult {
 	switch {
 	case ending != nil && ending.upstream != nil:
-		return causeResult(ending.upstream.Cause, callerCredentials)
+		return causeResult(ending.upstream.Cause, rateLimitsNeutral)
 	case ending != nil && ending.truncated:
 		return failureCall
 	}
 	if rawFrames {
 		if exceptionType, ok := adapter.BedrockExceptionType(last); ok {
-			return causeResult(exceptionType, callerCredentials)
+			return causeResult(exceptionType, rateLimitsNeutral)
 		}
 	}
 	return successCall
@@ -311,10 +311,10 @@ func streamEndResult(rawFrames bool, last []byte, callerCredentials bool, ending
 // cause; a provider that dropped the connection counts; anything else, such as
 // a timeout (once connected, a stream's length is the request's), a line over
 // the scanner's limit or an event the gateway could not decode, is neutral.
-func streamErrorResult(err error, callerCredentials bool, ending *streamEnding) routingdomain.CallResult {
+func streamErrorResult(err error, rateLimitsNeutral bool, ending *streamEnding) routingdomain.CallResult {
 	switch {
 	case ending != nil && ending.upstream != nil:
-		return causeResult(ending.upstream.Cause, callerCredentials)
+		return causeResult(ending.upstream.Cause, rateLimitsNeutral)
 	case ending.answered():
 		return successCall
 	case errors.Is(err, context.Canceled):
@@ -327,16 +327,34 @@ func streamErrorResult(err error, callerCredentials bool, ending *streamEnding) 
 		if upstream.DecoderFailure() {
 			return neutralCall
 		}
-		return causeResult(upstream.Cause, callerCredentials)
+		return causeResult(upstream.Cause, rateLimitsNeutral)
 	}
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		return causeResult(apiErr.ErrorCode(), callerCredentials)
+	if code, ok := adapter.SDKErrorCode(err); ok {
+		return causeResult(code, rateLimitsNeutral)
 	}
-	if !neverSent(err) && routeUnreachable(err) {
+	if !neverSent(err) && routeUnreachable(err, false) {
 		return failureCall
 	}
 	return neutralCall
+}
+
+// callTraits is what the circuit breaker needs to know about a call besides
+// its answer.
+type callTraits struct {
+	// callerCredentials: the registry called the provider with the caller's
+	// own credential, so a rate limit or a credential error is the caller's.
+	callerCredentials bool
+	// sharedKey: the route is keyed by no model, so its calls go to whichever
+	// allowed model the caller names, and a rate limit on one of them is not
+	// the route's.
+	sharedKey bool
+	// awaitingAnswer: a buffered call whose request reached the provider in
+	// full (see routeUnreachable).
+	awaitingAnswer bool
+}
+
+func (t callTraits) rateLimitsNeutral() bool {
+	return t.callerCredentials || t.sharedKey
 }
 
 // passthroughAuth reports a registry that calls the provider with the caller's

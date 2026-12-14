@@ -61,38 +61,40 @@ func TestReportResult_SkipsFallbackCalls(t *testing.T) {
 	failed := &ProviderResponse{StatusCode: 500}
 
 	for range latency.FailureThreshold {
-		reportResult(lb, route, true, true, failed, nil, nil, 0, new(bool))
+		callFor(lb, route, true, nil, 0, new(bool)).report(failed, nil)
 	}
 	assert.False(t, routeEjected(lb, route, false), "a consumer fallback call never feeds the pool's breaker")
 
 	for range latency.FailureThreshold {
-		reportResult(lb, route, false, true, failed, nil, nil, 0, new(bool))
+		callFor(lb, route, false, nil, 0, new(bool)).report(failed, nil)
 	}
 	assert.True(t, routeEjected(lb, route, false))
 	assert.False(t, routeEjected(lb, route, true), "a fallback route is never treated as ejected")
 	assert.False(t, routeEjected(nil, route, false))
-	reportResult(nil, route, false, true, failed, nil, nil, 0, new(bool))
+	callFor(nil, route, false, nil, 0, new(bool)).report(failed, nil)
 }
 
 func TestAdmitCall_RefusesAnEjectedRouteUnlessLastResort(t *testing.T) {
 	lb, route := newBreakerTestPool(t)
-	_, ok := admitCall(lb, route, false, false)
+	ok := callFor(lb, route, false, nil, 0, new(bool)).admit(false)
 	require.True(t, ok, "a closed route takes every call")
 	for range latency.FailureThreshold {
-		reportResult(lb, route, false, true, &ProviderResponse{StatusCode: 500}, nil, nil, 0, new(bool))
+		callFor(lb, route, false, nil, 0, new(bool)).report(&ProviderResponse{StatusCode: 500}, nil)
 	}
 
-	_, ok = admitCall(lb, route, false, false)
+	ok = callFor(lb, route, false, nil, 0, new(bool)).admit(false)
 	assert.False(t, ok, "a route chosen before it was ejected is not called after")
-	_, ok = admitCall(lb, route, true, false)
+	ok = callFor(lb, route, true, nil, 0, new(bool)).admit(false)
 	assert.True(t, ok, "a consumer fallback call is not the breaker's to refuse")
-	_, ok = admitCall(nil, route, false, false)
+	ok = callFor(nil, route, false, nil, 0, new(bool)).admit(false)
 	assert.True(t, ok)
 
-	probe, ok := admitCall(lb, route, false, true)
+	last := callFor(lb, route, false, nil, 0, new(bool))
+	ok = last.admit(true)
+	probe := last.probe
 	require.True(t, ok, "a last resort goes out although the route is ejected")
 	require.NotZero(t, probe, "and it is the route's probe")
-	reportResult(lb, route, false, true, &ProviderResponse{StatusCode: 200}, nil, nil, probe, new(bool))
+	last.report(&ProviderResponse{StatusCode: 200}, nil)
 	assert.False(t, routeEjected(lb, route, false), "the last resort's success readmits the route")
 }
 
@@ -143,16 +145,20 @@ func TestPreferServing_FailoverSkipsTheRouteToProbe(t *testing.T) {
 	req := &infracontext.RequestContext{}
 
 	excluded := map[routingdomain.RouteKey]struct{}{routes["failed"].Key(): {}}
-	got := preferServing(ctx, lb, req, excluded, &recovering)
+	got, lastResort := preferServing(ctx, lb, req, excluded, &recovering)
 	assert.Equal(t, "healthy", got.Registry.Name, "a failover attempt goes to a serving route before the one to probe")
+	assert.False(t, lastResort)
 	assert.Len(t, excluded, 1, "the caller's exclusions are left as they were")
 
 	excluded[routes["healthy"].Key()] = struct{}{}
-	got = preferServing(ctx, lb, req, excluded, &recovering)
+	got, lastResort = preferServing(ctx, lb, req, excluded, &recovering)
 	assert.Equal(t, "recovering", got.Registry.Name, "with no serving route left, the failover probes")
+	assert.True(t, lastResort, "with no serving route left, the ejected pick is the last resort")
 
 	healthy := routes["healthy"]
-	assert.Same(t, &healthy, preferServing(ctx, lb, req, nil, &healthy), "a serving pick is kept")
+	kept, lastResort := preferServing(ctx, lb, req, nil, &healthy)
+	assert.Same(t, &healthy, kept, "a serving pick is kept")
+	assert.False(t, lastResort)
 }
 
 func TestPreferServing_KeepsThePickWhenOnlyProbesAreLeft(t *testing.T) {
@@ -167,8 +173,9 @@ func TestPreferServing_KeepsThePickWhenOnlyProbesAreLeft(t *testing.T) {
 	first := routes["first"]
 	excluded := map[routingdomain.RouteKey]struct{}{routes["failed"].Key(): {}}
 
-	assert.Same(t, &first, preferServing(context.Background(), lb, &infracontext.RequestContext{}, excluded, &first),
-		"another route waiting for its probe is no better than the one picked")
+	kept, lastResort := preferServing(context.Background(), lb, &infracontext.RequestContext{}, excluded, &first)
+	assert.Same(t, &first, kept, "another route waiting for its probe is no better than the one picked")
+	assert.True(t, lastResort)
 }
 
 func TestLoadBalancer_LogsEjectionAndReadmission(t *testing.T) {
@@ -221,6 +228,27 @@ func TestPreferServing_SkipsEveryRouteWaitingForItsProbe(t *testing.T) {
 	first := routes["first"]
 	excluded := map[routingdomain.RouteKey]struct{}{routes["failed"].Key(): {}}
 
-	got := preferServing(context.Background(), lb, &infracontext.RequestContext{}, excluded, &first)
+	got, lastResort := preferServing(context.Background(), lb, &infracontext.RequestContext{}, excluded, &first)
 	assert.Equal(t, "healthy", got.Registry.Name, "with two routes waiting for a probe, the failover still goes to the serving one")
+	assert.False(t, lastResort)
+}
+
+// callFor is the circuit breaker's view of a call to route made with bk's
+// credential, carrying probe.
+func callFor(
+	lb *loadbalancer.LoadBalancer,
+	route routingdomain.Route,
+	fromFallback bool,
+	bk *registrydomain.Registry,
+	probe uint64,
+	failureCounted *bool,
+) *breakerCall {
+	call := newBreakerCall(lb, route, fromFallback, nil, bk, failureCounted)
+	call.probe = probe
+	return &call
+}
+
+func (c *breakerCall) withOwnModel(own bool) *breakerCall {
+	c.ownModel = own
+	return c
 }

@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -160,7 +161,8 @@ func (s *ejectedAfterSelection) route(t *testing.T, reg *registrydomain.Registry
 
 func (s *ejectedAfterSelection) sendBody(t *testing.T, body string) {
 	t.Helper()
-	dto := &forwardRequestDTO{request: &infracontext.RequestContext{Body: []byte(body)}, response: &infracontext.ResponseContext{}}
+	model, _ := adapter.ExtractModel([]byte(body))
+	dto := &forwardRequestDTO{request: &infracontext.RequestContext{Body: []byte(body), RequestedModel: model}, response: &infracontext.ResponseContext{}}
 	_, err := s.fwd.invokeWithFailover(context.Background(), s.rc, dto, false,
 		routedBackend{lb: s.lb, route: s.chosen, excluded: map[routingdomain.RouteKey]struct{}{}})
 	require.NoError(t, err)
@@ -427,11 +429,11 @@ func TestReportResult_CallerKeyRateLimitIsNotTheRoutes(t *testing.T) {
 	limited := &ProviderResponse{StatusCode: 429, Headers: map[string][]string{"Retry-After": {"30"}}}
 
 	for range latency.FailureThreshold {
-		reportResult(lb, route, false, true, limited, nil, caller, 0, new(bool))
+		callFor(lb, route, false, caller, 0, new(bool)).report(limited, nil)
 	}
 	assert.False(t, routeEjected(lb, route, false), "a 429 on the caller's own key says nothing about the route")
 
-	reportResult(lb, route, false, true, limited, nil, route.Registry, 0, new(bool))
+	callFor(lb, route, false, route.Registry, 0, new(bool)).report(limited, nil)
 	assert.True(t, routeEjected(lb, route, false), "a 429 with Retry-After on the registry's own key ejects at once")
 }
 
@@ -442,7 +444,7 @@ func TestJudgeStreamFor_CallerKeyRateLimitIsNotTheRoutes(t *testing.T) {
 	judge := func(key *registrydomain.Registry) {
 		for range latency.FailureThreshold {
 			resp := &ProviderResponse{StatusCode: 200, Stream: streamOf("data: {}", rateLimited)}
-			judgeStreamFor(lb, route, false, true, 0, resp, key, new(bool))
+			callFor(lb, route, false, key, 0, new(bool)).withOwnModel(true).judgeStream(resp)
 			for _, err := range resp.Stream {
 				if err != nil {
 					break
@@ -464,9 +466,9 @@ func TestJudgeStreamFor_CountsOncePerRequest(t *testing.T) {
 
 	for range latency.FailureThreshold - 1 {
 		counted := new(bool)
-		reportResult(lb, route, false, true, &ProviderResponse{StatusCode: 503}, nil, route.Registry, 0, counted)
+		callFor(lb, route, false, route.Registry, 0, counted).report(&ProviderResponse{StatusCode: 503}, nil)
 		resp := &ProviderResponse{StatusCode: 200, Stream: streamOf("data: {}", reset)}
-		judgeStreamFor(lb, route, false, true, 0, resp, route.Registry, counted)
+		callFor(lb, route, false, route.Registry, 0, counted).withOwnModel(true).judgeStream(resp)
 		for _, err := range resp.Stream {
 			if err != nil {
 				break
@@ -480,9 +482,9 @@ func TestReportResult_RetryAfterCountsAfterAnEarlierFailure(t *testing.T) {
 	lb, route := newBreakerTestPool(t)
 	counted := new(bool)
 
-	reportResult(lb, route, false, true, &ProviderResponse{StatusCode: 503}, nil, route.Registry, 0, counted)
+	callFor(lb, route, false, route.Registry, 0, counted).report(&ProviderResponse{StatusCode: 503}, nil)
 	require.False(t, routeEjected(lb, route, false))
-	reportResult(lb, route, false, true, &ProviderResponse{StatusCode: 429, Headers: map[string][]string{"Retry-After": {"30"}}}, nil, route.Registry, 0, counted)
+	callFor(lb, route, false, route.Registry, 0, counted).report(&ProviderResponse{StatusCode: 429, Headers: map[string][]string{"Retry-After": {"30"}}}, nil)
 
 	assert.True(t, routeEjected(lb, route, false),
 		"a 429 with Retry-After on a retry ejects at once, although the request already counted a failure")
@@ -570,20 +572,24 @@ func TestRouteOwnsModel(t *testing.T) {
 	fixed := routingdomain.Route{Model: "gpt-4o", Default: "gpt-4o"}
 	picked := routingdomain.Route{Allowed: []string{"gpt-4o", "o3"}, Default: "gpt-4o"}
 	open := routingdomain.Route{}
-	req := func(body, fallback string) *infracontext.RequestContext {
-		return &infracontext.RequestContext{Body: []byte(body), DefaultModel: fallback}
+	routedOn := func(ref string) *infracontext.RequestContext {
+		return &infracontext.RequestContext{RequestedModel: ref, Body: []byte(`{"model":"ignored"}`)}
 	}
-	assert.True(t, routeOwnsModel(fixed, lazyIntentModel(req(`{"model":"o3"}`, ""))), "a route with its own model owns every call")
-	assert.True(t, routeOwnsModel(open, lazyIntentModel(req(`{"model":"o3"}`, ""))), "a route with no model to key by owns every call")
-	assert.True(t, routeOwnsModel(picked, lazyIntentModel(req(`{"model":"gpt-4o"}`, ""))))
-	assert.True(t, routeOwnsModel(picked, lazyIntentModel(req(`{}`, "gpt-4o"))), "a call that names no model gets the default")
-	assert.False(t, routeOwnsModel(picked, lazyIntentModel(req(`{"model":"o3"}`, ""))))
-	assert.False(t, routeOwnsModel(picked, lazyIntentModel(req(`{"model":"openai/o3"}`, ""))), "routing syntax names the model too")
-	native := &infracontext.RequestContext{BedrockNative: &infracontext.BedrockNativeTarget{ModelID: "o3"}, DefaultModel: "gpt-4o"}
-	assert.False(t, routeOwnsModel(picked, lazyIntentModel(native)), "a native Bedrock call names its model in the path")
+	assert.True(t, routeOwnsModel(fixed, routedOn("o3")), "a route with its own model owns every call")
+	assert.True(t, routeOwnsModel(open, routedOn("o3")), "a route with no model to key by owns every call")
+	assert.True(t, routeOwnsModel(picked, routedOn("gpt-4o")))
+	assert.True(t, routeOwnsModel(picked, routedOn("")), "a call that names no model gets the default")
+	assert.True(t, routeOwnsModel(picked, routedOn("auto")), "a call routed on auto gets the default")
+	assert.False(t, routeOwnsModel(picked, routedOn("o3")))
+	assert.False(t, routeOwnsModel(picked, routedOn("openai/o3")), "routing syntax names the model too")
+	native := &infracontext.RequestContext{
+		BedrockNative:  &infracontext.BedrockNativeTarget{ModelID: "arn:aws:bedrock:us-east-1:123456789012:inference-profile/o3"},
+		RequestedModel: "arn:aws:bedrock:us-east-1:123456789012:inference-profile/o3",
+	}
+	assert.False(t, routeOwnsModel(picked, native), "a native Bedrock call names its model ID, never routing syntax")
 	native.BedrockNative.ModelID = "gpt-4o"
-	assert.True(t, routeOwnsModel(picked, lazyIntentModel(native)))
-	assert.True(t, routeOwnsModel(picked, lazyIntentModel(nil)))
+	assert.True(t, routeOwnsModel(picked, native))
+	assert.True(t, routeOwnsModel(picked, nil))
 }
 
 func TestJudgeStreamFor_AnotherModelIsNeutral(t *testing.T) {
@@ -592,7 +598,7 @@ func TestJudgeStreamFor_AnotherModelIsNeutral(t *testing.T) {
 	judge := func(ownModel bool) {
 		for range latency.FailureThreshold {
 			resp := &ProviderResponse{StatusCode: 200, Stream: streamOf("data: {}", reset)}
-			judgeStreamFor(lb, route, false, ownModel, 0, resp, route.Registry, new(bool))
+			callFor(lb, route, false, route.Registry, 0, new(bool)).withOwnModel(ownModel).judgeStream(resp)
 			for _, err := range resp.Stream {
 				if err != nil {
 					break
@@ -611,7 +617,7 @@ func TestJudgeStreamFor_SkipsFallbackCalls(t *testing.T) {
 	reset := &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
 	for range latency.FailureThreshold {
 		resp := &ProviderResponse{StatusCode: 200, Stream: streamOf("data: {}", reset)}
-		judgeStreamFor(lb, route, true, true, 0, resp, route.Registry, new(bool))
+		callFor(lb, route, true, route.Registry, 0, new(bool)).withOwnModel(true).judgeStream(resp)
 		for _, err := range resp.Stream {
 			if err != nil {
 				break
@@ -621,51 +627,61 @@ func TestJudgeStreamFor_SkipsFallbackCalls(t *testing.T) {
 	assert.False(t, routeEjected(lb, route, false), "a consumer fallback call is not a pool route's")
 }
 
-// headerTimeout is what the HTTP client returns when a provider accepts the
-// call and sends no response headers in time.
-func headerTimeout(t *testing.T) error {
+// hangingInvoker sends each call for real, with the call's context, to a
+// provider that accepts it and never answers.
+type hangingInvoker struct {
+	recordingInvoker
+	url string
+}
+
+func newHangingInvoker(t *testing.T) *hangingInvoker {
 	t.Helper()
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })
-	resp, err := (&http.Client{Timeout: 20 * time.Millisecond}).Get(server.URL)
+	return &hangingInvoker{url: server.URL}
+}
+
+func (h *hangingInvoker) Invoke(ctx context.Context, bk *registrydomain.Registry, req *infracontext.RequestContext) (*ProviderResponse, error) {
+	if _, err := h.recordingInvoker.Invoke(ctx, bk, req); err != nil {
+		return nil, err
+	}
+	call, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, strings.NewReader(`{}`))
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Timeout: 50 * time.Millisecond}).Do(call)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
-	require.Error(t, err)
-	return err
+	return nil, err
 }
 
-type failingInvoker struct {
-	recordingInvoker
-	err error
+func (h *hangingInvoker) InvokeStream(ctx context.Context, bk *registrydomain.Registry, req *infracontext.RequestContext) (*ProviderResponse, error) {
+	return h.Invoke(ctx, bk, req)
 }
 
-func (f *failingInvoker) Invoke(ctx context.Context, bk *registrydomain.Registry, req *infracontext.RequestContext) (*ProviderResponse, error) {
-	_, _ = f.recordingInvoker.Invoke(ctx, bk, req)
-	return nil, f.err
-}
-
-func (f *failingInvoker) InvokeStream(ctx context.Context, bk *registrydomain.Registry, req *infracontext.RequestContext) (*ProviderResponse, error) {
-	return f.Invoke(ctx, bk, req)
-}
-
-func TestInvokeWithFailover_NoResponseBeforeTheTimeoutCounts(t *testing.T) {
+func TestInvokeWithFailover_NoResponseBeforeTheTimeout(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		gatewayID := ids.New[ids.GatewayKind]()
 		only := llmRegistry(t, gatewayID, "only")
 		s := newEjectedAfterSelection(t, []*registrydomain.Registry{only}, nil)
 		s.lb.ReportResult(s.chosen, routingdomain.CallResult{Kind: routingdomain.CallSuccess, Probe: mustClaim(t, s)})
-		s.fwd.invoker = &failingInvoker{err: headerTimeout(t)}
+		s.fwd.invoker = newHangingInvoker(t)
 
 		for range latency.FailureThreshold {
 			dto := &forwardRequestDTO{request: &infracontext.RequestContext{Body: []byte(`{}`)}, response: &infracontext.ResponseContext{}}
-			_, _ = s.fwd.invokeWithFailover(context.Background(), s.rc, dto, stream,
+			_, err := s.fwd.invokeWithFailover(context.Background(), s.rc, dto, stream,
 				routedBackend{lb: s.lb, route: s.chosen, excluded: map[routingdomain.RouteKey]struct{}{}})
+			require.Error(t, err, "the provider never answers")
 		}
 
-		assert.True(t, s.lb.RouteEjected(s.chosen), "stream=%v: a route that sends no response in time is down", stream)
+		if stream {
+			assert.True(t, s.lb.RouteEjected(s.chosen), "a stream sends its headers before its answer: no headers in time means the route is down")
+		} else {
+			assert.False(t, s.lb.RouteEjected(s.chosen), "a buffered call that reached the provider may just be a long generation")
+		}
 	}
 }
 
@@ -685,6 +701,18 @@ func newClockedFailoverPool(t *testing.T, clock *testClock, names ...string) (*e
 		members = append(members, domainconsumer.LBPoolMember{RegistryID: reg.ID, Model: "gpt-4o"})
 		policies[reg.ID] = domainconsumer.ModelPolicy{Default: "gpt-4o"}
 	}
+	return newClockedPoolOf(t, clock, pool, members, policies), regs
+}
+
+// newClockedPoolOf is newBreakerPool with a breaker that runs on clock.
+func newClockedPoolOf(
+	t *testing.T,
+	clock *testClock,
+	pool []*registrydomain.Registry,
+	members []domainconsumer.LBPoolMember,
+	policies domainconsumer.ModelPolicies,
+) *ejectedAfterSelection {
+	t.Helper()
 	s := newBreakerPool(t, pool, members, policies, nil)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cacheClient := cachemocks.NewClient(t)
@@ -698,7 +726,8 @@ func newClockedFailoverPool(t *testing.T, clock *testClock, names ...string) (*e
 	require.NoError(t, err)
 	t.Cleanup(lb.Close)
 	s.lb = lb
-	return s, regs
+	s.chosen = s.route(t, pool[0])
+	return s
 }
 
 func TestInvokeWithFailover_FailoverGoesToAServingRouteBeforeAProbe(t *testing.T) {
@@ -733,4 +762,123 @@ func TestInvokeWithFailover_FailoverGoesToAServingRouteBeforeAProbe(t *testing.T
 			assert.True(t, admitted, "%s: its probe slot is left for a first routing decision", name)
 		}
 	}
+}
+
+func TestInvokeWithFailover_AnotherModelNeverTakesTheProbe(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	only := llmRegistry(t, ids.New[ids.GatewayKind](), "only")
+	s := newClockedPoolOf(t, clock, []*registrydomain.Registry{only},
+		[]domainconsumer.LBPoolMember{{RegistryID: only.ID, Models: []string{"gpt-4o", "o3"}}},
+		domainconsumer.ModelPolicies{only.ID: {Allowed: []string{"gpt-4o", "o3"}, Default: "gpt-4o"}})
+	require.Empty(t, s.chosen.Model)
+	for range latency.FailureThreshold {
+		s.lb.ReportResult(s.chosen, routingdomain.CallResult{Kind: routingdomain.CallFailure})
+	}
+	clock.now = clock.now.Add(latency.Cooldown)
+	invoker := &scriptedInvoker{respond: func(*registrydomain.Registry, int) *ProviderResponse {
+		return &ProviderResponse{StatusCode: 200, Body: []byte("ok")}
+	}}
+	s.fwd.invoker = invoker
+
+	for range 3 {
+		s.sendBody(t, `{"model":"o3"}`)
+	}
+	assert.Len(t, invoker.called(), 3, "with nothing else left, the o3 calls go to the route as a last resort")
+	assert.True(t, s.lb.RouteEjected(s.chosen), "an o3 call's answer says nothing about gpt-4o: the route stays out")
+	probe, admitted := s.lb.AdmitCall(s.chosen, false)
+	assert.True(t, admitted)
+	assert.NotZero(t, probe, "the probe slot is still free for a gpt-4o call")
+	s.lb.ReportResult(s.chosen, routingdomain.CallResult{Kind: routingdomain.CallNeutral, Probe: probe})
+
+	s.sendBody(t, `{"model":"gpt-4o"}`)
+	assert.False(t, s.lb.RouteEjected(s.chosen), "a gpt-4o call takes the probe and readmits the route")
+}
+
+func TestBreakerCall_RouteKeyedByNoModelIgnoresRateLimits(t *testing.T) {
+	lb, route := newBreakerTestPool(t)
+	shared := route
+	shared.Default = ""
+	require.Empty(t, shared.KeyModel())
+
+	limited := &ProviderResponse{StatusCode: 429, Headers: map[string][]string{"Retry-After": {"60"}}}
+	for range latency.FailureThreshold {
+		callFor(lb, shared, false, route.Registry, 0, new(bool)).report(limited, nil)
+	}
+	assert.False(t, routeEjected(lb, shared, false), "a per-model rate limit on a route shared by several models is not the route's")
+
+	for range latency.FailureThreshold {
+		callFor(lb, shared, false, route.Registry, 0, new(bool)).report(&ProviderResponse{StatusCode: 503}, nil)
+	}
+	assert.True(t, routeEjected(lb, shared, false), "an outage still counts")
+}
+
+func TestBreakerCall_FailuresSentBeforeReadmissionDoNotEjectAgain(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	lb, routes, _ := newClockedPool(t, clock, "member")
+	member := routes["member"]
+	hungSince := clock.now
+	for range latency.FailureThreshold {
+		lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure})
+	}
+	clock.now = clock.now.Add(latency.Cooldown)
+	probe := callFor(lb, member, false, member.Registry, 0, new(bool))
+	require.True(t, probe.admit(false))
+	probe.sentAt = clock.now
+	probe.report(&ProviderResponse{StatusCode: 200, Body: []byte(`{}`)}, nil)
+	require.False(t, routeEjected(lb, member, false))
+
+	clock.now = clock.now.Add(30 * time.Second)
+	for range latency.FailureThreshold {
+		late := callFor(lb, member, false, member.Registry, 0, new(bool))
+		late.sentAt = hungSince
+		late.report(&ProviderResponse{StatusCode: 503}, nil)
+	}
+	assert.False(t, routeEjected(lb, member, false), "calls sent before the readmission do not eject the route again")
+}
+
+func TestBreakerCall_AnotherModelIsRefusedWithoutTheProbe(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	lb, routes, _ := newClockedPool(t, clock, "member")
+	member := routes["member"]
+	for range latency.FailureThreshold {
+		lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure})
+	}
+	clock.now = clock.now.Add(latency.Cooldown)
+
+	other := callFor(lb, member, false, member.Registry, 0, new(bool)).withOwnModel(false)
+	assert.False(t, other.admit(false), "a call for another model is refused while the route is out")
+	assert.True(t, other.admit(true), "unless it is the last resort")
+	assert.Zero(t, other.probe, "either way it never holds the probe")
+
+	own := callFor(lb, member, false, member.Registry, 0, new(bool))
+	require.True(t, own.admit(false))
+	assert.NotZero(t, own.probe, "the probe slot is left for a call for the route's own model")
+}
+
+func TestInvokeWithFailover_CallSentBeforeAReadmissionDoesNotCount(t *testing.T) {
+	clock := &testClock{now: time.Now().Add(-time.Hour)}
+	s, regs := newClockedFailoverPool(t, clock, "member")
+	member := s.route(t, regs["member"])
+	calls := 0
+	s.fwd.invoker = &scriptedInvoker{respond: func(*registrydomain.Registry, int) *ProviderResponse {
+		calls++
+		if calls == 1 {
+			for range latency.FailureThreshold {
+				s.lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure})
+			}
+			clock.now = time.Now()
+			probe, ok := s.lb.AdmitCall(member, false)
+			require.True(t, ok)
+			s.lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallSuccess, Probe: probe})
+		}
+		return &ProviderResponse{StatusCode: 503, Body: []byte("busy")}
+	}}
+
+	for range latency.FailureThreshold {
+		s.sendBody(t, `{}`)
+	}
+
+	assert.Equal(t, latency.FailureThreshold, calls)
+	assert.False(t, s.lb.RouteEjected(member),
+		"the first call started before the route was ejected and readmitted, so only the two after it count")
 }

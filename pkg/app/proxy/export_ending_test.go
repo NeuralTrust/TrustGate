@@ -30,5 +30,5 @@ func WithInBandUpstreamError(resp *ProviderResponse, cause string) *ProviderResp
 // BreakerResult is how the circuit breaker reads a buffered answer from a
 // registry that uses its own credential, for tests outside the package.
 func BreakerResult(resp *ProviderResponse) routingdomain.CallResult {
-	return callResult(resp, nil, false)
+	return callResult(resp, nil, callTraits{})
 }
