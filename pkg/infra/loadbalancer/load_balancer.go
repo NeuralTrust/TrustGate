@@ -28,7 +28,6 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/domain/embedding"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
-	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/algorithm"
 	latencydomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing/latency"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer/latency"
@@ -65,7 +64,7 @@ type LoadBalancer struct {
 	backendIDs       []string
 	healthRetryAfter []time.Duration
 	smart            *registry.SmartRoutingConfig
-	successCh        chan *registry.Registry
+	successCh        chan successReport
 	factory          Factory
 	done             chan struct{}
 	closeOnce        sync.Once
@@ -103,14 +102,7 @@ func NewLoadBalancer(
 	healthRetryAfter := make([]time.Duration, 0, len(poolRegistries))
 	for _, b := range poolRegistries {
 		backendIDs = append(backendIDs, b.ID.String())
-		retryAfter := time.Duration(0)
-		if readmitsUnhealthy(pool.Algorithm) {
-			retryAfter = defaultSmartHealthRetryInterval
-			if checks := b.HealthChecks(); checks != nil && checks.Interval > 0 {
-				retryAfter = time.Duration(checks.Interval) * time.Second
-			}
-		}
-		healthRetryAfter = append(healthRetryAfter, retryAfter)
+		healthRetryAfter = append(healthRetryAfter, healthRetryInterval(b))
 	}
 
 	healthAware, _ := strategy.(HealthAware)
@@ -127,7 +119,7 @@ func NewLoadBalancer(
 		backendIDs:       backendIDs,
 		healthRetryAfter: healthRetryAfter,
 		smart:            pool.SmartRoutingConfig,
-		successCh:        make(chan *registry.Registry, 1000),
+		successCh:        make(chan successReport, 1000),
 		factory:          factory,
 		done:             make(chan struct{}),
 	}
@@ -135,12 +127,16 @@ func NewLoadBalancer(
 	return lb, nil
 }
 
-// readmitsUnhealthy reports whether an unhealthy registry is offered again
-// once its health-check interval has passed since it was marked down, so a
-// recovered destination comes back without waiting for its health key to
-// expire.
-func readmitsUnhealthy(name string) bool {
-	return name == algorithm.SmartRouting || name == algorithm.LowestLatency
+// healthRetryInterval is how long after a registry is marked down it is
+// offered for selection again, whatever the algorithm: without it, a registry
+// that gets no traffic never records the success that would clear it, and is
+// skipped until its health key expires. The down record itself expires after
+// healthRecordTTL, so a longer interval would never take effect.
+func healthRetryInterval(b *registry.Registry) time.Duration {
+	if checks := b.HealthChecks(); checks != nil && checks.Interval > 0 {
+		return min(time.Duration(checks.Interval)*time.Second, healthRecordTTL)
+	}
+	return defaultHealthRetryInterval
 }
 
 func (lb *LoadBalancer) Routes() []routingdomain.Route {
@@ -157,6 +153,10 @@ func (lb *LoadBalancer) SmartRouting() *registry.SmartRoutingConfig {
 
 func healthKey(backendID string) string {
 	return fmt.Sprintf("lb:health:%s", backendID)
+}
+
+func failuresKey(backendID string) string {
+	return healthKey(backendID) + ":failures"
 }
 
 func seedInitialHealth(
@@ -181,7 +181,7 @@ func seedInitialHealth(
 			logger.Warn("failed to marshal health status for cache", slog.Any("error", err))
 			continue
 		}
-		if err := redisClient.Set(ctx, key, statusJSON, time.Hour).Err(); err != nil {
+		if err := redisClient.Set(ctx, key, statusJSON, healthRecordTTL).Err(); err != nil {
 			logger.Warn("failed to seed backend health in cache",
 				slog.String("registry_id", b.ID.String()), slog.Any("error", err))
 		}
@@ -191,8 +191,8 @@ func seedInitialHealth(
 func (lb *LoadBalancer) processSuccessReports() {
 	for {
 		select {
-		case b := <-lb.successCh:
-			lb.performSuccessUpdate(b)
+		case report := <-lb.successCh:
+			lb.performSuccessUpdate(report)
 		case <-lb.done:
 			return
 		}
@@ -203,38 +203,64 @@ func (lb *LoadBalancer) Close() {
 	lb.closeOnce.Do(func() { close(lb.done) })
 }
 
+type successReport struct {
+	registry *registry.Registry
+	at       time.Time
+}
+
 func (lb *LoadBalancer) ReportSuccess(b *registry.Registry) {
 	select {
-	case lb.successCh <- b:
+	case lb.successCh <- successReport{registry: b, at: time.Now()}:
 	default:
 	}
 }
 
-func (lb *LoadBalancer) performSuccessUpdate(b *registry.Registry) {
-	ctx := context.Background()
-	key := healthKey(b.ID.String())
+func (lb *LoadBalancer) performSuccessUpdate(report successReport) {
 	redisClient := lb.cache.RedisClient()
 	if redisClient == nil {
 		return
 	}
-	pipe := redisClient.Pipeline()
-	status := HealthStatus{
-		Healthy:   true,
-		LastCheck: time.Now(),
-		LastError: nil,
-		Failures:  0,
-	}
-	statusJSON, err := json.Marshal(status)
-	if err != nil {
-		lb.logger.Warn("failed to marshal backend health status",
-			slog.String("registry_id", b.ID.String()), slog.Any("error", err))
-		return
-	}
-	pipe.Set(ctx, key, statusJSON, time.Hour)
-	if _, err := pipe.Exec(ctx); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), healthWriteTimeout)
+	defer cancel()
+	if err := markHealthy(ctx, redisClient, report.registry.ID.String(), report.at); err != nil {
 		lb.logger.Debug("failed to persist backend health",
-			slog.String("registry_id", b.ID.String()), slog.Any("error", err))
+			slog.String("registry_id", report.registry.ID.String()), slog.Any("error", err))
 	}
+}
+
+// markHealthy records a success observed at the given time. Only a recovery
+// writes: a registry that is already healthy keeps its failure count, so
+// failures within one interval still add up to the threshold even with
+// successes (or a client's 4xx) between them. A success observed before the
+// registry was marked down is stale, because the asynchronous success worker
+// can run after a newer failure, and is dropped.
+func markHealthy(ctx context.Context, redisClient redis.UniversalClient, backendID string, at time.Time) error {
+	key := healthKey(backendID)
+	raw, err := redisClient.Get(ctx, key).Result()
+	if errors.Is(err, redis.Nil) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read backend health: %w", err)
+	}
+	var stored struct {
+		Healthy   bool
+		LastCheck time.Time
+	}
+	if json.Unmarshal([]byte(raw), &stored) == nil && (stored.Healthy || stored.LastCheck.After(at)) {
+		return nil
+	}
+	statusJSON, err := json.Marshal(HealthStatus{Healthy: true, LastCheck: at})
+	if err != nil {
+		return fmt.Errorf("marshal backend health: %w", err)
+	}
+	pipe := redisClient.Pipeline()
+	pipe.Set(ctx, key, statusJSON, healthRecordTTL)
+	pipe.Del(ctx, failuresKey(backendID))
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("write backend recovery: %w", err)
+	}
+	return nil
 }
 
 func (lb *LoadBalancer) NextRoute(
@@ -409,7 +435,11 @@ func parseLastCheck(v any) time.Time {
 	return status.LastCheck
 }
 
-const defaultSmartHealthRetryInterval = 30 * time.Second
+const (
+	defaultHealthRetryInterval = 30 * time.Second
+	healthRecordTTL            = time.Hour
+	healthWriteTimeout         = 2 * time.Second
+)
 
 func parseHealthy(v any) bool {
 	return parseHealthForSelection(v, 0, time.Time{})
@@ -447,8 +477,7 @@ func (lb *LoadBalancer) UpdateBackendHealth(ctx context.Context, b *registry.Reg
 	if hc == nil || !hc.Passive {
 		return
 	}
-	key := healthKey(b.ID.String())
-	failuresKey := key + ":failures"
+	backendID := b.ID.String()
 	redisClient := lb.cache.RedisClient()
 	if redisClient == nil {
 		return
@@ -456,53 +485,65 @@ func (lb *LoadBalancer) UpdateBackendHealth(ctx context.Context, b *registry.Reg
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	healthCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	healthCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), healthWriteTimeout)
 	defer cancel()
 
-	if !healthy {
-		failures, incrErr := redisClient.Incr(healthCtx, failuresKey).Result()
-		if incrErr != nil {
-			lb.logger.ErrorContext(healthCtx, "failed to increment backend failures", slog.Any("error", incrErr))
-			return
+	if healthy {
+		if markErr := markHealthy(healthCtx, redisClient, backendID, time.Now()); markErr != nil {
+			lb.logger.ErrorContext(healthCtx, "failed to record backend recovery", slog.Any("error", markErr))
 		}
-		if hc.Interval > 0 {
-			if expireErr := redisClient.Expire(healthCtx, failuresKey, time.Duration(hc.Interval)*time.Second).Err(); expireErr != nil {
-				lb.logger.ErrorContext(healthCtx, "failed to expire backend failures", slog.Any("error", expireErr))
-			}
-		}
-		if failures >= int64(hc.Threshold) {
-			status := HealthStatus{
-				Healthy:   false,
-				LastCheck: time.Now(),
-				LastError: err,
-				Failures:  int(failures),
-			}
-			if cacheErr := cacheHealthStatus(healthCtx, redisClient, key, &status); cacheErr != nil {
-				lb.logger.Error("failed to cache health status", slog.Any("error", cacheErr))
-			}
-		}
-	} else {
-		if delErr := redisClient.Del(healthCtx, failuresKey).Err(); delErr != nil {
-			lb.logger.ErrorContext(healthCtx, "failed to clear backend failures", slog.Any("error", delErr))
-		}
-		status := HealthStatus{
-			Healthy:   true,
-			LastCheck: time.Now(),
-			LastError: nil,
-			Failures:  0,
-		}
-		if cacheErr := cacheHealthStatus(healthCtx, redisClient, key, &status); cacheErr != nil {
-			lb.logger.Error("failed to cache health status", slog.Any("error", cacheErr))
-		}
+		return
 	}
+	lb.recordFailure(healthCtx, redisClient, backendID, hc, err)
 }
 
-func cacheHealthStatus(ctx context.Context, redisClient redis.UniversalClient, key string, status *HealthStatus) error {
-	statusJSON, err := json.Marshal(status)
-	if err != nil {
-		return fmt.Errorf("failed to marshal health status: %w", err)
+func (lb *LoadBalancer) recordFailure(
+	ctx context.Context,
+	redisClient redis.UniversalClient,
+	backendID string,
+	hc *registry.HealthChecks,
+	cause error,
+) {
+	counterKey := failuresKey(backendID)
+	interval := time.Duration(hc.Interval) * time.Second
+	pipe := redisClient.Pipeline()
+	incr := pipe.Incr(ctx, counterKey)
+	if interval > 0 {
+		pipe.Expire(ctx, counterKey, interval)
 	}
-	return redisClient.Set(ctx, key, statusJSON, time.Hour).Err()
+	_, _ = pipe.Exec(ctx)
+	failures, incrErr := incr.Result()
+	if incrErr != nil {
+		lb.logger.ErrorContext(ctx, "failed to increment backend failures", slog.Any("error", incrErr))
+		return
+	}
+	if failures < int64(hc.Threshold) {
+		return
+	}
+	statusJSON, marshalErr := json.Marshal(HealthStatus{
+		Healthy:   false,
+		LastCheck: time.Now(),
+		LastError: cause,
+		Failures:  int(failures),
+	})
+	if marshalErr != nil {
+		lb.logger.ErrorContext(ctx, "failed to marshal health status", slog.Any("error", marshalErr))
+		return
+	}
+	// Once a registry is marked down, its failure count lives as long as the
+	// down record, so the first failure after readmission marks it down again
+	// instead of counting to the threshold from zero. Only a recovery, or the
+	// record expiring, clears it.
+	pipe = redisClient.Pipeline()
+	set := pipe.Set(ctx, healthKey(backendID), statusJSON, healthRecordTTL)
+	pipe.Expire(ctx, counterKey, healthRecordTTL)
+	_, _ = pipe.Exec(ctx)
+	if setErr := set.Err(); setErr != nil {
+		lb.logger.ErrorContext(ctx, "failed to cache health status", slog.Any("error", setErr))
+		if interval > 0 {
+			_ = redisClient.Expire(ctx, counterKey, interval).Err()
+		}
+	}
 }
 
 func backendEmbeddingToDomain(c *registry.EmbeddingConfig) *embedding.Config {
