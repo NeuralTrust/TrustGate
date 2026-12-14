@@ -60,7 +60,8 @@ type LatencyObserver interface {
 }
 
 // Explainer strategies report why they picked a route and the latency
-// estimate they picked it on.
+// estimate they picked it on. The load balancer reads it only from a strategy
+// that is also HealthAware.
 type Explainer interface {
 	Select(exclude map[routingdomain.RouteKey]struct{}) routingdomain.Selection
 }

@@ -39,10 +39,6 @@ type LatencyStore interface {
 	Now() time.Time
 }
 
-// Selection is a route with the reason it was chosen and the latency estimate
-// it was chosen on.
-type Selection = routingdomain.Selection
-
 // LowestLatency sends each request to a route the provider is serving fastest.
 // Routes within TolerancePct of the fastest share the traffic in proportion to
 // the inverse of their latency; ExplorationPct of the requests go to a route
@@ -114,17 +110,17 @@ type scoredRoute struct {
 	stale bool
 }
 
-// Select picks a route among those not excluded. It returns a zero Selection
+// Select picks a route among those not excluded. It returns a zero routingdomain.Selection
 // when every route is excluded.
-func (s *LowestLatency) Select(exclude map[routingdomain.RouteKey]struct{}) Selection {
+func (s *LowestLatency) Select(exclude map[routingdomain.RouteKey]struct{}) routingdomain.Selection {
 	candidates := filterExcluded(s.routes, exclude)
 	if len(candidates) == 0 {
-		return Selection{}
+		return routingdomain.Selection{}
 	}
 	scored, mean, ok := s.score(candidates)
 	if !ok {
 		i := (s.rotation.Add(1) - 1) % uint64(len(candidates))
-		return Selection{Route: pick(candidates[i]), Reason: routingdomain.SelectionWarmup}
+		return routingdomain.Selection{Route: pick(candidates[i]), Reason: routingdomain.SelectionWarmup}
 	}
 
 	fastest := math.Inf(1)
@@ -233,8 +229,8 @@ func (s *LowestLatency) index(n int) int {
 	return i
 }
 
-func (s *LowestLatency) selection(sr scoredRoute, reason routingdomain.SelectionReason) Selection {
-	sel := Selection{Route: pick(sr.route), Reason: reason}
+func (s *LowestLatency) selection(sr scoredRoute, reason routingdomain.SelectionReason) routingdomain.Selection {
+	sel := routingdomain.Selection{Route: pick(sr.route), Reason: reason}
 	if sr.known {
 		sel.Estimate, sel.Metric = sr.value, s.cfg.Metric
 	}

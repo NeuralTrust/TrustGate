@@ -17,6 +17,7 @@ package metrics
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
@@ -94,6 +95,14 @@ func TestRoundedEstimate(t *testing.T) {
 		{name: "a value that rounds to zero drops its metric", value: 0.04, metric: "tpot"},
 		{name: "no estimate drops a stray metric", value: 0, metric: "e2e"},
 		{name: "nothing stays nothing"},
+		{name: "an hour is kept", value: float64(time.Hour / time.Millisecond), metric: "e2e", wantValue: 3_600_000, wantMetric: "e2e"},
+		{name: "stacked timeout penalties beyond an hour are left out", value: 7_200_000, metric: "e2e"},
+		{name: "infinity is left out", value: math.Inf(1), metric: "e2e"},
+		{name: "not a number is left out", value: math.NaN(), metric: "e2e"},
+		{name: "a negative value is left out", value: -5, metric: "e2e"},
+		{name: "a minute per token is kept", value: 60_000, metric: "tpot", wantValue: 60_000, wantMetric: "tpot"},
+		{name: "beyond a minute per token is left out", value: 60_001, metric: "tpot"},
+		{name: "the per-token bound is not applied to e2e", value: 60_001, metric: "e2e", wantValue: 60_001, wantMetric: "e2e"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

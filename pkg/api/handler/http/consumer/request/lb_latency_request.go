@@ -35,8 +35,11 @@ type LBLatencyRequest struct {
 	// PreferCheaper gives cheaper routes more weight inside the band. Defaults
 	// to false.
 	PreferCheaper *bool `json:"prefer_cheaper,omitempty" example:"false"`
-	// ExposeRouteHeader returns the provider, model and selection reason in a
-	// response header. Defaults to true.
+	// ExposeRouteHeader returns the provider, model and selection reason in
+	// response headers (X-Selected-Provider, X-Selected-Model,
+	// X-Selected-Reason). Defaults to true. Anyone holding the Application's
+	// key can read them, and the reasons retry and last_resort tell that the
+	// pool's routes are failing; set it to false to hide all three.
 	ExposeRouteHeader *bool `json:"expose_route_header,omitempty" example:"true"`
 }
 

@@ -82,29 +82,19 @@ func TestStampRouteHeaders(t *testing.T) {
 	}
 }
 
-func TestStampRouteHeadersNeverEditsTheAnswersMap(t *testing.T) {
-	original := map[string][]string{"X-Selected-Provider": {"openai"}}
-	result := &ForwardResult{Headers: original}
+func TestStampRouteHeadersEditsTheAnswersOwnMap(t *testing.T) {
+	answer := map[string][]string{"X-Selected-Provider": {"openai"}}
+	result := &ForwardResult{Headers: answer}
 	stampRouteHeaders(result, lowestLatencyPool(true), servedBy(routingdomain.SelectionFastest))
-	assert.Equal(t, map[string][]string{"X-Selected-Provider": {"openai"}}, original, "the map the answer came with is copied, not edited")
+	answer["X-Probe"] = []string{"same map"}
+	assert.Equal(t, []string{"same map"}, result.Headers["X-Probe"], "the answer's map is stamped where it is, not copied")
+	assert.Equal(t, []string{"fastest"}, answer["X-Selected-Reason"])
 
-	original = map[string][]string{"X-Selected-Provider": {"openai"}}
-	result = &ForwardResult{Headers: original}
+	answer = map[string][]string{"X-Selected-Provider": {"openai"}, "Date": {"now"}}
+	result = &ForwardResult{Headers: answer}
 	stampRouteHeaders(result, lowestLatencyPool(false), servedBy(routingdomain.SelectionFastest))
-	assert.Equal(t, map[string][]string{"X-Selected-Provider": {"openai"}}, original)
-	assert.Empty(t, result.Headers)
-}
-
-func TestWithoutHeadersKeepsAMapWithNothingToRemove(t *testing.T) {
-	headers := map[string][]string{"Content-Type": {"application/json"}}
-	got := withoutHeaders(headers, headerSelectedProvider, headerSelectedModel, headerSelectedReason)
-	headers["X-Probe"] = []string{"same map"}
-	assert.Equal(t, []string{"same map"}, got["X-Probe"], "with nothing to remove the answer's map is returned as is")
-}
-
-func TestWithoutHeadersMatchesNamesInAnyCase(t *testing.T) {
-	got := withoutHeaders(map[string][]string{"X-Selected-Model": {"gpt-4o"}, "Date": {"now"}}, "x-selected-model")
-	assert.Equal(t, map[string][]string{"Date": {"now"}}, got)
+	answer["X-Probe"] = []string{"same map"}
+	assert.Equal(t, map[string][]string{"Date": {"now"}, "X-Probe": {"same map"}}, result.Headers)
 }
 
 func TestMarkServed(t *testing.T) {
@@ -140,6 +130,7 @@ func BenchmarkStampRouteHeaders(b *testing.B) {
 		"X-Ratelimit-Limit-Tokens": {"2000000"}, "X-Ratelimit-Remaining-Tokens": {"1999000"},
 		"X-Selected-Provider": {"openai"}, "X-Selected-Model": {"gpt-4o"},
 	}
+	provider, model := headers["X-Selected-Provider"], headers["X-Selected-Model"]
 	for _, bc := range []struct {
 		name   string
 		expose bool
@@ -150,6 +141,9 @@ func BenchmarkStampRouteHeaders(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				stampRouteHeaders(&ForwardResult{Headers: headers}, pool, dto)
+				delete(headers, "X-Selected-Reason")
+				headers["X-Selected-Provider"] = provider
+				headers["X-Selected-Model"] = model
 			}
 		})
 	}

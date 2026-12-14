@@ -45,7 +45,7 @@ func TestAttemptSelection(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := attemptSelection(tc.explains, picked, tc.fromFallback, tc.lastResort, tc.retry)
+			got := attemptSelection(tc.explains, candidate{fromFallback: tc.fromFallback, lastResort: tc.lastResort, selection: picked}, tc.retry)
 			assert.Equal(t, tc.want, got)
 			assert.Nil(t, got.Route, "an attempt's selection never holds a route")
 		})

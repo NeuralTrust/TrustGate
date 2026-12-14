@@ -249,9 +249,9 @@ func (lb *LoadBalancer) NextRoute(
 	return sel.Route, err
 }
 
-// Select picks the next route as NextRoute does and, for a strategy that
-// explains its choices, says why and on which latency estimate. For any other
-// strategy the Selection carries only the route.
+// Select picks the next route as NextRoute does and, for a health-aware
+// strategy that explains its choices, says why and on which latency estimate.
+// For any other strategy the Selection carries only the route.
 func (lb *LoadBalancer) Select(
 	ctx context.Context,
 	req *infracontext.RequestContext,
@@ -278,27 +278,24 @@ func (lb *LoadBalancer) Select(
 		}
 		return sel, nil
 	}
-	var last routingdomain.Selection
+	var last *routingdomain.Route
 	for i := 0; i < attempts; i++ {
-		sel := lb.choose(ctx, req, exclude)
-		if sel.Route == nil || sel.Route.Registry == nil {
+		route := lb.strategy.Next(ctx, req, exclude)
+		if route == nil || route.Registry == nil {
 			break
 		}
-		last = sel
-		if isHealthy(health, sel.Route.Registry.ID.String()) {
-			return sel, nil
+		last = route
+		if isHealthy(health, route.Registry.ID.String()) {
+			return routingdomain.Selection{Route: route}, nil
 		}
 	}
-	if last.Route != nil {
+	if last != nil {
 		lb.logger.Info("all routes unhealthy; using last candidate as fallback",
-			slog.String("registry_id", last.Route.Registry.ID.String()),
-			slog.String("provider", last.Route.Registry.Provider()),
-			slog.String("model", last.Route.Model),
+			slog.String("registry_id", last.Registry.ID.String()),
+			slog.String("provider", last.Registry.Provider()),
+			slog.String("model", last.Model),
 		)
-		if lb.explainer != nil {
-			return routingdomain.Selection{Route: last.Route, Reason: routingdomain.SelectionLastResort}, nil
-		}
-		return routingdomain.Selection{Route: last.Route}, nil
+		return routingdomain.Selection{Route: last}, nil
 	}
 	return routingdomain.Selection{}, fmt.Errorf("no available routes")
 }
@@ -312,12 +309,6 @@ func (lb *LoadBalancer) choose(
 		return lb.explainer.Select(exclude)
 	}
 	return routingdomain.Selection{Route: lb.strategy.Next(ctx, req, exclude)}
-}
-
-// Explains reports whether the strategy says why it picks each route, so the
-// caller records a selection reason only where one exists.
-func (lb *LoadBalancer) Explains() bool {
-	return lb.explainer != nil
 }
 
 // ObservesLatency reports whether the strategy learns from call latencies, so

@@ -359,3 +359,23 @@ func TestLBConfig_ExposesRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestLBConfig_ReportsRouting(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  *LBConfig
+		want bool
+	}{
+		{name: "no pool", cfg: nil, want: false},
+		{name: "lowest-latency", cfg: &LBConfig{Enabled: true, Algorithm: algorithm.LowestLatency}, want: true},
+		{name: "disabled lowest-latency", cfg: &LBConfig{Enabled: false, Algorithm: algorithm.LowestLatency}, want: false},
+		{name: "another algorithm", cfg: &LBConfig{Enabled: true, Algorithm: algorithm.RoundRobin}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.cfg.ReportsRouting(); got != tc.want {
+				t.Fatalf("ReportsRouting() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
