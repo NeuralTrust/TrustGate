@@ -126,8 +126,14 @@ commitment; recovery may return to the original committed model. This exception
 does not lower the stored policy floor or consume the optional escape budget.
 A passive-unhealthy backend becomes eligible for another attempt after its
 configured health-check interval (30 seconds for historical missing settings),
-so it can recover before the one-hour health record expires. A fresh failure
-restarts cooldown; successful traffic restores healthy status. Explicit
+so it can recover before the one-hour health record expires. Across replicas,
+one request at a time may send that attempt: the probe, which holds the
+backend for up to the provider timeout plus a margin (Bedrock calls are not
+bounded by that timeout, so one more probe may follow per lease). While the
+probe is in flight, other requests treat the backend as unavailable, so a
+conversation whose committed rung only that backend serves gets a policy
+exhaustion error until the probe reports. A fresh failure restarts cooldown;
+the probe's success restores healthy status for all traffic. Explicit
 request exclusions still apply. If Redis is unavailable, a floor already read
 for this request is retained; an unreadable prior floor cannot be recovered.
 

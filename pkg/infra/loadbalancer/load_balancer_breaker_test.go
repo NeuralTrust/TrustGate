@@ -106,9 +106,9 @@ func TestLoadBalancer_BreakerProbesAfterTheCooldown(t *testing.T) {
 	clock.Advance(latency.Cooldown)
 
 	assert.Equal(t, "failing", nextName(t, lb), "the first request after the cooldown is offered the route to probe")
-	probe, ok := lb.AdmitCall(pool.routes[0], false)
+	probe, ok := lb.AdmitRoute(pool.routes[0], false)
 	require.True(t, ok)
-	_, ok = lb.AdmitCall(pool.routes[0], false)
+	_, ok = lb.AdmitRoute(pool.routes[0], false)
 	assert.False(t, ok, "only one probe at a time")
 	assert.Equal(t, "ok", nextName(t, lb), "a route being probed is not offered")
 
@@ -133,7 +133,7 @@ func TestLoadBalancer_BreakerEveryRouteEjected(t *testing.T) {
 	require.NotNil(t, last)
 	assert.Equal(t, "older", last.Registry.Name)
 
-	probe, ok := lb.AdmitCall(*last, true)
+	probe, ok := lb.AdmitRoute(*last, true)
 	require.True(t, ok)
 	lb.ReportResult(*last, routingdomain.CallResult{Kind: routingdomain.CallSuccess, Probe: probe})
 	assert.False(t, lb.RouteEjected(pool.routes[0]), "the last resort call is the route's probe")

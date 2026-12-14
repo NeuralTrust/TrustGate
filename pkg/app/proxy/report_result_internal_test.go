@@ -194,12 +194,12 @@ func TestLoadBalancer_LogsEjectionAndReadmission(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(logs.String(), "circuit breaker ejected a route"), "a failure while out changes nothing")
 
 	clock.now = clock.now.Add(latency.Cooldown)
-	probe, ok := lb.AdmitCall(member, false)
+	probe, ok := lb.AdmitRoute(member, false)
 	require.True(t, ok)
 	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallNeutral, Probe: probe})
 	assert.Equal(t, 1, strings.Count(logs.String(), "circuit breaker ejected a route"), "a neutral probe changes nothing")
 
-	probe, ok = lb.AdmitCall(member, false)
+	probe, ok = lb.AdmitRoute(member, false)
 	require.True(t, ok)
 	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure, Probe: probe})
 	assert.Equal(t, 2, strings.Count(logs.String(), "circuit breaker ejected a route"), "a failed probe takes the route out again")
@@ -207,7 +207,7 @@ func TestLoadBalancer_LogsEjectionAndReadmission(t *testing.T) {
 
 	clock.now = clock.now.Add(latency.Cooldown)
 	stale := probe
-	probe, ok = lb.AdmitCall(member, false)
+	probe, ok = lb.AdmitRoute(member, false)
 	require.True(t, ok)
 	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure, Probe: stale})
 	assert.Equal(t, 2, strings.Count(logs.String(), "circuit breaker ejected a route"), "a stale probe's failure is not an ejection")

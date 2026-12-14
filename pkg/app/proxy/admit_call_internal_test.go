@@ -288,7 +288,7 @@ func TestInvokeWithFailover_LastResortStillRetries(t *testing.T) {
 
 func mustClaim(t *testing.T, s *ejectedAfterSelection) uint64 {
 	t.Helper()
-	probe, ok := s.lb.AdmitCall(s.chosen, true)
+	probe, ok := s.lb.AdmitRoute(s.chosen, true)
 	require.True(t, ok)
 	return probe
 }
@@ -304,7 +304,7 @@ func TestChainAllowed(t *testing.T) {
 		want     bool
 	}{
 		{name: "refused before any call", admitted: false, lastKind: failureNone, triggers: noTriggers, want: true},
-		{name: "refused after a failure the triggers do not allow", admitted: false, lastKind: failureHTTP5xx, triggers: noTriggers, want: false},
+		{name: "refused after a failure the triggers do not allow", admitted: false, lastKind: failureHTTP5xx, triggers: noTriggers, want: true},
 		{name: "refused after a failure the triggers allow", admitted: false, lastKind: failureHTTP5xx, triggers: on5xx, want: true},
 		{name: "called and failed, triggers allow", admitted: true, lastKind: failureHTTP5xx, triggers: on5xx, want: true},
 		{name: "called and failed, triggers do not allow", admitted: true, lastKind: failureHTTP5xx, triggers: noTriggers, want: false},
@@ -519,7 +519,7 @@ func TestInvokeWithFailover_FailedLastResortLeavesTheProbeSlotFree(t *testing.T)
 				t.Logf("request failed as the upstream does: %v", err)
 			}
 
-			probe, ok := s.lb.AdmitCall(s.chosen, true)
+			probe, ok := s.lb.AdmitRoute(s.chosen, true)
 			require.True(t, ok)
 			assert.NotZero(t, probe, "no probe token is left claimed by a call that never went out")
 		})
@@ -758,7 +758,7 @@ func TestInvokeWithFailover_FailoverGoesToAServingRouteBeforeAProbe(t *testing.T
 		assert.Equal(t, []ids.RegistryID{regs["failed"].ID, regs["healthy"].ID}, invoker.called(),
 			"%d waiting: the failover goes to the serving route, not to a route waiting for its probe", len(waiting))
 		for _, name := range waiting {
-			_, admitted := s.lb.AdmitCall(s.route(t, regs[name]), false)
+			_, admitted := s.lb.AdmitRoute(s.route(t, regs[name]), false)
 			assert.True(t, admitted, "%s: its probe slot is left for a first routing decision", name)
 		}
 	}
@@ -785,7 +785,7 @@ func TestInvokeWithFailover_AnotherModelNeverTakesTheProbe(t *testing.T) {
 	}
 	assert.Len(t, invoker.called(), 3, "with nothing else left, the o3 calls go to the route as a last resort")
 	assert.True(t, s.lb.RouteEjected(s.chosen), "an o3 call's answer says nothing about gpt-4o: the route stays out")
-	probe, admitted := s.lb.AdmitCall(s.chosen, false)
+	probe, admitted := s.lb.AdmitRoute(s.chosen, false)
 	assert.True(t, admitted)
 	assert.NotZero(t, probe, "the probe slot is still free for a gpt-4o call")
 	s.lb.ReportResult(s.chosen, routingdomain.CallResult{Kind: routingdomain.CallNeutral, Probe: probe})
@@ -867,7 +867,7 @@ func TestInvokeWithFailover_CallSentBeforeAReadmissionDoesNotCount(t *testing.T)
 				s.lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure})
 			}
 			clock.now = time.Now()
-			probe, ok := s.lb.AdmitCall(member, false)
+			probe, ok := s.lb.AdmitRoute(member, false)
 			require.True(t, ok)
 			s.lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallSuccess, Probe: probe})
 		}

@@ -249,7 +249,7 @@ func NewForwarder(
 		limiter = ratelimitapp.NewNoopChecker()
 	}
 	fwd := &forwarder{
-		balancers:  newLoadBalancerCache(factory, cacheClient, manager.GetTTLMap(cache.LoadBalancerTTLName), logger),
+		balancers:  newLoadBalancerCache(factory, cacheClient, manager.GetTTLMap(cache.LoadBalancerTTLName), logger, probeLeaseFromConfig(cfg)),
 		invoker:    invoker,
 		executor:   executor,
 		sessions:   sessions,
@@ -274,6 +274,26 @@ func maxRetriesFromConfig(cfg *config.Config) int {
 	}
 	return cfg.Provider.MaxRetries
 }
+
+// probeLeaseFromConfig covers the longest a readmission probe can take to
+// report from when it is sent, for providers bounded by the provider timeouts:
+// a buffered call ends by the request timeout, and a stream reports once its
+// headers arrive. The margin covers SageMaker raising a 60 s header timeout to
+// 65 s, writing the result and clock skew between replicas. Bedrock clients
+// are not bounded by these timeouts, so a hung Bedrock probe can be followed
+// by one more per lease. Zero leaves the load balancer's default.
+func probeLeaseFromConfig(cfg *config.Config) time.Duration {
+	if cfg == nil {
+		return 0
+	}
+	longest := max(cfg.Provider.RequestTimeout, cfg.Provider.ResponseHeaderTimeout)
+	if longest <= 0 {
+		return 0
+	}
+	return longest + probeLeaseMargin
+}
+
+const probeLeaseMargin = 10 * time.Second
 
 func nativeToolHoldFromConfig(cfg *config.Config) time.Duration {
 	if cfg == nil || cfg.BedrockNative.ToolHold <= 0 {
@@ -512,10 +532,28 @@ func (f *forwarder) invokeWithFailover(
 	var misses []modelMiss
 	cur := route.first()
 	explains := lb != nil && dto.reportsRouting
-	refused := make(map[routingdomain.RouteKey]struct{})
 	sequential := len(route.chain) > 0
 	modelMissOnly := sequential
 	managedSkipped := false
+	probe := &probeHold{lb: lb}
+	defer probe.settle(ctx)
+	var refused *routingdomain.Route
+	failedOpen := false
+	// A route refused at admission is still out: when nothing else is left,
+	// a pool that fails open sends to it once, as its last resort. Smart
+	// routing refuses.
+	failOpenOnRefused := func() (candidate, bool) {
+		if refused == nil || failedOpen || !failsOpenOnRefusal(lb) {
+			return candidate{}, false
+		}
+		next := *refused
+		refused, failedOpen = nil, true
+		f.logger.Info("no admitted route left; sending to a refused route",
+			slog.String("registry_id", next.RegistryID().String()),
+			slog.String("model", next.Model),
+		)
+		return candidate{route: next, lastResort: true}, true
+	}
 	for cur.route.Registry != nil {
 		bk := cur.route.Registry
 		if f.managedBlocked(ctx, bk) {
@@ -526,7 +564,9 @@ func (f *forwarder) invokeWithFailover(
 			}
 			next, ok := f.nextCandidate(ctx, rc, dto.request, route, excluded, true)
 			if !ok {
-				break
+				if next, ok = failOpenOnRefused(); !ok {
+					break
+				}
 			}
 			cur = next
 			continue
@@ -543,7 +583,13 @@ func (f *forwarder) invokeWithFailover(
 				return f.relayLast(ctx, dto, last)
 			}
 			if r == 0 {
-				if admitted = call.admit(cur.lastResort); !admitted {
+				// The registry's readmission slot is asked first, so a breaker
+				// probe token is only taken for a call that will be sent; a
+				// slot the breaker then refuses is released at once.
+				if admitted = probe.admit(ctx, cur.route, cur.lastResort) && call.admit(cur.lastResort); !admitted {
+					probe.settle(ctx)
+					refusedRoute := cur.route
+					refused = &refusedRoute
 					break
 				}
 				f.retarget(dto, bk)
@@ -591,7 +637,7 @@ func (f *forwarder) invokeWithFailover(
 			}
 			switch outcome {
 			case OutcomeSuccess:
-				reportSuccess(lb, bk)
+				probe.succeeded(ctx, bk)
 				if stream && resp.Stream != nil {
 					if measured {
 						resp.Stream = measureStream(resp.Stream, resp.RawFrames, startedAt, resp.ending, func(total time.Duration) {
@@ -656,12 +702,12 @@ func (f *forwarder) invokeWithFailover(
 					misses = append(misses, newModelMiss(bk, resp))
 					break
 				}
-				reportSuccess(lb, bk)
+				probe.succeeded(ctx, bk)
 				return f.finalizeBody(ctx, dto, resp), nil
 			case OutcomeRetryable:
 				modelMissOnly = false
 				reason := failureReason(resp, err)
-				reportFailure(ctx, lb, bk, reason)
+				probe.failed(ctx, bk, reason)
 				last = keptAttempt(dto, span, resp, err)
 				lastKind = classifyFailure(resp, err)
 				f.logRetry(bk, reason, budget)
@@ -672,23 +718,24 @@ func (f *forwarder) invokeWithFailover(
 			}
 			break
 		}
-		if admitted || hasKey(refused, cur.route.Key()) {
-			excluded[cur.route.Key()] = struct{}{}
-		} else {
-			refused[cur.route.Key()] = struct{}{}
-		}
+		excluded[cur.route.Key()] = struct{}{}
 		if route.pinned {
 			break
 		}
 		next, ok := f.nextCandidate(ctx, rc, dto.request, route, excluded, chainAllowed(admitted, lastKind, triggers))
 		if !ok {
-			break
+			if next, ok = failOpenOnRefused(); !ok {
+				break
+			}
 		}
 		cur = next
 	}
 
 	if managedSkipped && budget.attempts == 0 {
 		return nil, ErrManagedLimitReached
+	}
+	if err := refusedOnlyError(refused, budget.attempts); err != nil {
+		return nil, err
 	}
 	if sequential && modelMissOnly && budget.attempts > 0 {
 		// A native Bedrock caller is talking to AWS, and AWS's own answer to an
@@ -994,24 +1041,26 @@ func attemptSelection(explains bool, c candidate, retry int) routingdomain.Selec
 	return routingdomain.Selection{Reason: c.selection.Reason, Estimate: c.selection.Estimate, Metric: c.selection.Metric}
 }
 
-func reportSuccess(lb *loadbalancer.LoadBalancer, bk *domain.Registry) {
-	if lb != nil {
-		lb.ReportSuccess(bk)
+// refusedOnlyError is the answer of a smart-routing request whose only
+// candidates were refused at admission: the same policy exhaustion it gets
+// when selection already knows the registry's probe is in flight.
+func refusedOnlyError(refused *routingdomain.Route, attempts int) error {
+	if refused == nil || attempts > 0 {
+		return nil
 	}
+	return fmt.Errorf("%w: %w", ErrNoBackendAvailable, routingdomain.ErrSR1PolicyExhausted)
 }
 
-func reportFailure(ctx context.Context, lb *loadbalancer.LoadBalancer, bk *domain.Registry, reason error) {
-	if lb != nil {
-		lb.ReportFailure(ctx, bk, reason)
-	}
+func failsOpenOnRefusal(lb *loadbalancer.LoadBalancer) bool {
+	return lb != nil && lb.Algorithm() != algorithm.SmartRouting
 }
 
 // chainAllowed reports whether the consumer fallback chain may be tried for
-// the next candidate. The triggers decide after a failure. A route the breaker
-// refused before any call was made opens it too, as routing does for a pool
-// with no route left; it never overrides a failure the triggers did not allow.
+// the next candidate. The triggers decide after a failure. A route refused at
+// admission, by its registry's readmission probe or its circuit breaker, opens
+// it whatever came before, as routing does for a pool with no route left.
 func chainAllowed(admitted bool, lastKind failureKind, triggers fallbackTriggers) bool {
-	return (!admitted && lastKind == failureNone) || triggers.allowsFallback(lastKind)
+	return !admitted || triggers.allowsFallback(lastKind)
 }
 
 // breakerCall is the calls of one request to one pool route as the circuit
@@ -1065,7 +1114,7 @@ func (c *breakerCall) admit(lastResort bool) bool {
 		c.probe = 0
 		return lastResort || !c.lb.RouteEjected(c.route)
 	}
-	probe, ok := c.lb.AdmitCall(c.route, lastResort)
+	probe, ok := c.lb.AdmitRoute(c.route, lastResort)
 	c.probe = probe
 	return ok
 }
@@ -1153,11 +1202,6 @@ func requestedModelName(req *infracontext.RequestContext) string {
 		return ""
 	}
 	return intent.Model
-}
-
-func hasKey(set map[routingdomain.RouteKey]struct{}, key routingdomain.RouteKey) bool {
-	_, ok := set[key]
-	return ok
 }
 
 func routeEjected(lb *loadbalancer.LoadBalancer, route routingdomain.Route, fromFallback bool) bool {

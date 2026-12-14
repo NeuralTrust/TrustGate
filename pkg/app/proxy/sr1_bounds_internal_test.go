@@ -58,7 +58,7 @@ func TestSR1ForwarderBounds(t *testing.T) {
 	}))
 	t.Cleanup(scorerServer.Close)
 	scorer := complexity.NewClient(scorerServer.URL, firewall.NewTokenProvider("synthetic-signing-secret"), time.Second, "test-revision")
-	f := &forwarder{balancers: newLoadBalancerCache(loadbalancer.NewBaseFactory(nil, nil, scorer, strategies.NewRedisSR1Store(client), nil), sr1BoundsRedis{client}, ttl, nil)}
+	f := &forwarder{balancers: newLoadBalancerCache(loadbalancer.NewBaseFactory(nil, nil, scorer, strategies.NewRedisSR1Store(client), nil), sr1BoundsRedis{client}, ttl, nil, 0)}
 	lb, err := f.balancers.For(rc)
 	require.NoError(t, err)
 	t.Cleanup(lb.Close)

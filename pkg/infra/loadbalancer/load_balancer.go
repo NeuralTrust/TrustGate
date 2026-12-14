@@ -50,6 +50,9 @@ type Pool struct {
 	SmartRoutingConfig *registry.SmartRoutingConfig
 	// LatencyConfig tunes lowest-latency; nil means the defaults.
 	LatencyConfig *latencydomain.Config
+	// ProbeLease is how long a readmission probe keeps other requests off a
+	// registry that is past its retry window; zero means the default, 70 s.
+	ProbeLease time.Duration
 }
 
 type LoadBalancer struct {
@@ -62,6 +65,8 @@ type LoadBalancer struct {
 	cache            RedisProvider
 	poolID           string
 	poolSize         int
+	probeLease       time.Duration
+	probes           probeState
 	routes           []routingdomain.Route
 	backendIDs       []string
 	healthRetryAfter []time.Duration
@@ -121,6 +126,7 @@ func NewLoadBalancer(
 		cache:            cacheClient,
 		poolID:           pool.ID,
 		poolSize:         len(pool.Routes),
+		probeLease:       probeLeaseOrDefault(pool.ProbeLease),
 		routes:           pool.Routes,
 		backendIDs:       backendIDs,
 		healthRetryAfter: healthRetryAfter,
@@ -143,6 +149,13 @@ func healthRetryInterval(b *registry.Registry) time.Duration {
 		return min(time.Duration(checks.Interval)*time.Second, healthRecordTTL)
 	}
 	return defaultHealthRetryInterval
+}
+
+func probeLeaseOrDefault(lease time.Duration) time.Duration {
+	if lease > 0 {
+		return lease
+	}
+	return defaultProbeLease
 }
 
 func (lb *LoadBalancer) Routes() []routingdomain.Route {
@@ -292,10 +305,7 @@ func (lb *LoadBalancer) Select(
 	}
 	health := lb.healthMap(ctx)
 	if lb.healthAware != nil {
-		filtered := make(map[routingdomain.RouteKey]struct{}, len(exclude)+len(lb.routes))
-		for key := range exclude {
-			filtered[key] = struct{}{}
-		}
+		filtered := cloneExclude(exclude, len(lb.routes))
 		for _, route := range lb.routes {
 			if route.Registry == nil || !isHealthy(health, route.Registry.ID.String()) {
 				filtered[route.Key()] = struct{}{}
@@ -308,8 +318,9 @@ func (lb *LoadBalancer) Select(
 		return sel, nil
 	}
 	var last *routingdomain.Route
+	skip, copied := exclude, false
 	for i := 0; i < attempts; i++ {
-		route := lb.strategy.Next(ctx, req, exclude)
+		route := lb.strategy.Next(ctx, req, skip)
 		if route == nil || route.Registry == nil {
 			break
 		}
@@ -317,6 +328,13 @@ func (lb *LoadBalancer) Select(
 		if isHealthy(health, route.Registry.ID.String()) {
 			return routingdomain.Selection{Route: route}, nil
 		}
+		// Concurrent requests move a rotating strategy on between two calls,
+		// so the same unhealthy route can come back; without excluding it the
+		// loop would run out and fail open on it while healthy routes remain.
+		if !copied {
+			skip, copied = cloneExclude(exclude, len(lb.routes)), true
+		}
+		skip[route.Key()] = struct{}{}
 	}
 	if last != nil {
 		lb.logger.Info("all routes unhealthy; using last candidate as fallback",
@@ -340,6 +358,14 @@ func (lb *LoadBalancer) choose(
 	return routingdomain.Selection{Route: lb.strategy.Next(ctx, req, exclude)}
 }
 
+func cloneExclude(exclude map[routingdomain.RouteKey]struct{}, extra int) map[routingdomain.RouteKey]struct{} {
+	out := make(map[routingdomain.RouteKey]struct{}, len(exclude)+extra)
+	for key := range exclude {
+		out[key] = struct{}{}
+	}
+	return out
+}
+
 // ObservesLatency reports whether the strategy learns from call latencies, so
 // the forwarder measures a call only when someone reads the measurement.
 func (lb *LoadBalancer) ObservesLatency() bool {
@@ -358,11 +384,14 @@ func (lb *LoadBalancer) ReportLatency(route routingdomain.Route, obs latency.Obs
 // route left, the route not in exclude that was taken out longest ago, either
 // marked down in the shared health records or ejected by the strategy: the one
 // most likely to have recovered. The request fails open on it rather than
-// being refused; for an ejected route, AdmitCall makes that call its probe
+// being refused; for an ejected route, AdmitRoute makes that call its probe
 // when no other probe holds the slot. A route both marked down and ejected
 // counts from the earlier of the two: each signal moves its time on every new
-// failure, and the route has been out at least since the earlier one. It
-// returns nil when there is no such route.
+// failure, and the route has been out at least since the earlier one. A
+// registry this load balancer saw held by another request's readmission probe
+// in the last few seconds is chosen only when no other route is left, so a
+// hung probe draws less of the fail-open traffic. It returns nil when there is
+// no such route.
 func (lb *LoadBalancer) LastResort(
 	ctx context.Context,
 	exclude map[routingdomain.RouteKey]struct{},
@@ -370,10 +399,10 @@ func (lb *LoadBalancer) LastResort(
 	if lb.healthAware == nil {
 		return nil
 	}
-	downSince := lb.downSince(ctx)
+	down := lb.downRecords(ctx)
 	var chosen *routingdomain.Route
 	var oldest time.Time
-	var chosenEjected bool
+	var chosenEjected, chosenHeld bool
 	for i := range lb.routes {
 		route := lb.routes[i]
 		if route.Registry == nil {
@@ -382,16 +411,20 @@ func (lb *LoadBalancer) LastResort(
 		if _, skip := exclude[route.Key()]; skip {
 			continue
 		}
-		since, down := downSince[route.Registry.ID.String()]
+		record, isDown := down[route.Registry.ID.String()]
+		since, held := record.since, isDown && record.held
 		ejectedAt, ejected := lb.ejectedSince(route)
-		if ejected && (!down || ejectedAt.Before(since)) {
+		if ejected && (!isDown || ejectedAt.Before(since)) {
 			since = ejectedAt
 		}
-		if !down && !ejected {
+		if !isDown && !ejected {
 			continue
 		}
-		if chosen == nil || since.Before(oldest) {
-			chosen, oldest, chosenEjected = &route, since, ejected
+		better := chosen == nil ||
+			(chosenHeld && !held) ||
+			(chosenHeld == held && since.Before(oldest))
+		if better {
+			chosen, oldest, chosenEjected, chosenHeld = &route, since, ejected, held
 		}
 	}
 	if chosen == nil {
@@ -405,20 +438,30 @@ func (lb *LoadBalancer) LastResort(
 	return chosen
 }
 
-func (lb *LoadBalancer) downSince(ctx context.Context) map[string]time.Time {
+// downRecord is a registry marked down in the shared health records: since
+// when, and whether this load balancer saw another request holding its
+// readmission probe.
+type downRecord struct {
+	since time.Time
+	held  bool
+}
+
+func (lb *LoadBalancer) downRecords(ctx context.Context) map[string]downRecord {
 	raws, ok := lb.healthRecords(ctx)
 	if !ok {
 		return nil
 	}
-	downSince := make(map[string]time.Time, len(raws))
+	down := make(map[string]downRecord, len(raws))
 	now := time.Now()
 	for i, raw := range raws {
-		if parseHealthForSelection(raw, lb.healthRetryAfter[i], now) {
+		healthy, probe, downAt := parseHealthState(raw, lb.healthRetryAfter[i], now)
+		if healthy {
 			continue
 		}
-		downSince[lb.backendIDs[i]] = parseLastCheck(raw)
+		id := lb.backendIDs[i]
+		down[id] = downRecord{since: downAt, held: probe && lb.heldElsewhere(newHeldKey(id, downAt), lb.probeClock())}
 	}
-	return downSince
+	return down
 }
 
 func (lb *LoadBalancer) ejectedSince(route routingdomain.Route) (time.Time, bool) {
@@ -457,12 +500,13 @@ func (lb *LoadBalancer) EjectsRoutes() bool {
 	return lb.ejector != nil
 }
 
-// AdmitCall asks, right before a call to route is sent, whether the route may
-// take it. For a strategy that ejects failing routes, a half-open route takes
+// AdmitRoute asks the strategy's circuit breaker, right before a call to route
+// is sent, whether the route may take it. For a strategy that ejects failing
+// routes, a half-open route takes
 // it as its probe and the returned token must be set on the call's result; an
 // ejected route refuses it unless the call is a last resort. Any other
 // strategy admits every call.
-func (lb *LoadBalancer) AdmitCall(route routingdomain.Route, lastResort bool) (uint64, bool) {
+func (lb *LoadBalancer) AdmitRoute(route routingdomain.Route, lastResort bool) (uint64, bool) {
 	if lb.ejector == nil {
 		return 0, true
 	}
@@ -476,18 +520,39 @@ func (lb *LoadBalancer) RouteEjected(route routingdomain.Route) bool {
 	return ejected
 }
 
-// healthMap fetches the health status of every backend in the pool. It
-// returns nil when Redis is unavailable so callers fail open.
+// healthMap fetches the health status of every backend in the pool. A down
+// backend past its retry window is offered for selection, unless this replica
+// knows another request holds its readmission probe; AdmitCall then decides,
+// at send, which single call may probe it. It returns nil when Redis is
+// unavailable so callers fail open.
 func (lb *LoadBalancer) healthMap(ctx context.Context) map[string]bool {
 	raws, ok := lb.healthRecords(ctx)
 	if !ok {
+		if ctx.Err() == nil {
+			lb.publishDown(nil)
+		}
 		return nil
 	}
 	health := make(map[string]bool, len(lb.backendIDs))
+	var down map[string]downState
 	now := time.Now()
+	clock := lb.probeClock()
 	for i, raw := range raws {
-		health[lb.backendIDs[i]] = parseHealthForSelection(raw, lb.healthRetryAfter[i], now)
+		id := lb.backendIDs[i]
+		healthy, probe, downAt := parseHealthState(raw, lb.healthRetryAfter[i], now)
+		health[id] = healthy
+		if healthy {
+			continue
+		}
+		if down == nil {
+			down = make(map[string]downState, len(raws))
+		}
+		down[id] = downState{downAt: downAt, probe: probe}
+		if probe {
+			health[id] = !lb.heldElsewhere(newHeldKey(id, downAt), clock)
+		}
 	}
+	lb.publishDown(down)
 	return health
 }
 
@@ -524,18 +589,6 @@ func (lb *LoadBalancer) healthRecords(ctx context.Context) ([]any, bool) {
 	return raws, true
 }
 
-func parseLastCheck(v any) time.Time {
-	raw, ok := v.(string)
-	if !ok {
-		return time.Time{}
-	}
-	var status struct{ LastCheck time.Time }
-	if err := json.Unmarshal([]byte(raw), &status); err != nil {
-		return time.Time{}
-	}
-	return status.LastCheck
-}
-
 const (
 	defaultHealthRetryInterval = 30 * time.Second
 	healthRecordTTL            = time.Hour
@@ -543,22 +596,8 @@ const (
 )
 
 func parseHealthy(v any) bool {
-	return parseHealthForSelection(v, 0, time.Time{})
-}
-
-func parseHealthForSelection(v any, retryAfter time.Duration, now time.Time) bool {
-	raw, ok := v.(string)
-	if !ok {
-		return true
-	}
-	var status struct {
-		Healthy   bool
-		LastCheck time.Time
-	}
-	if err := json.Unmarshal([]byte(raw), &status); err != nil {
-		return true
-	}
-	return status.Healthy || (retryAfter > 0 && !now.Before(status.LastCheck.Add(retryAfter)))
+	healthy, _, _ := parseHealthState(v, 0, time.Time{})
+	return healthy
 }
 
 func isHealthy(health map[string]bool, backendID string) bool {
