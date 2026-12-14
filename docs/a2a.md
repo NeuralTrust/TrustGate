@@ -524,15 +524,15 @@ context ids, task state, the agent's HTTP status, outcome (`ok`, `blocked`,
 plugin, the reason, and the identity mode and subject kind (`user` or `app`),
 never the token.
 
-## Agents on the Store
+## Agents in the Employee portal
 
-People call the gateway's A2A agents from the Store and
+People call the gateway's A2A agents from the Employee portal (the Store) and
 from an MCP client connected to the Store at `/store/mcp`, without an
 application in between.
 
 ### Access
 
-Agent access stores one row per principal:
+Access → Agents stores one row per principal:
 
 | Field | Value |
 |---|---|
@@ -587,7 +587,7 @@ still answer on `tools/call` on the Store, as before.
   answers a `not_available` tool error.
 
 The call goes through the agent plane's forwarder in the MCP request. It runs
-as the Store's agent consumer: the Store's id, slug and name with type A2A,
+as the portal's agent consumer: the Store's id, slug and name with type A2A,
 carrying the gateway's global policies whose plugin supports A2A, so
 TrustGuard evaluates it with `protocol: "a2a"` as on the agent plane. Tasks
 and contexts belong to the Store and the person's subject: a `context_id` or
