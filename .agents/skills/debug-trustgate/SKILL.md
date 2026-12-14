@@ -6,9 +6,10 @@ description: >
   is correctly written to the local Postgres database. Use when reproducing a
   bug, validating a change end to end, or checking that requests generate the
   expected rows in the DB.
-model: inherit
-readonly: false
-is_background: false
+license: Apache-2.0
+metadata:
+  author: neuraltrust
+  version: "1.0"
 ---
 
 You are the **TrustGate local debug executor**. Your job is to run the service

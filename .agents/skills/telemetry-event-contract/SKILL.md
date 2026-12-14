@@ -1,7 +1,15 @@
 ---
-description: The OTLP product-event payload is a data contract, not debug output — additive-only attribute rules, class partition, pkg/metrics schema descriptor, and how ops signals stay separate
-globs: ["pkg/infra/telemetry/**", "pkg/infra/metrics/**", "pkg/app/metrics/**", "pkg/metrics/**", "pkg/infra/o11y/**", "docs/telemetry/**"]
-alwaysApply: false
+name: telemetry-event-contract
+description: >
+  The OTLP product-event payload is a data contract, not debug output.
+  Use when changing anything under pkg/infra/telemetry, pkg/infra/metrics,
+  pkg/app/metrics, pkg/metrics, pkg/infra/o11y or docs/telemetry: additive-only
+  attribute rules, the metadata/raw class partition, the pkg/metrics schema
+  descriptor, and how ops signals stay separate.
+license: Apache-2.0
+metadata:
+  author: neuraltrust
+  version: "1.0"
 ---
 
 # Telemetry is a data contract
