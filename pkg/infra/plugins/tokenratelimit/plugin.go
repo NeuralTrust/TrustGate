@@ -43,10 +43,11 @@ type Plugin struct {
 	registry *adapter.Registry
 	pricing  appcatalog.PricingResolver
 	now      func() time.Time
+	unpriced *memberUnpricedLog
 }
 
 func New(redisClient redis.UniversalClient, registry *adapter.Registry, pricing appcatalog.PricingResolver) *Plugin {
-	return &Plugin{redis: redisClient, registry: registry, pricing: pricing, now: time.Now}
+	return &Plugin{redis: redisClient, registry: registry, pricing: pricing, now: time.Now, unpriced: newMemberUnpricedLog()}
 }
 
 func (p *Plugin) Name() string { return PluginName }

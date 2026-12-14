@@ -40,6 +40,20 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `gen_ai.usage.input_tokens` | `usage.prompt_tokens` (when usage present) |
 | `gen_ai.usage.output_tokens` | `usage.completion_tokens` (when usage present) |
 
+### Which attempt the request fields describe
+
+A request can make several provider attempts: retries, failover across a pool,
+the consumer's fallback. The request-level LLM fields describe the served
+attempt, the one whose answer the client got: `gen_ai.provider.name`,
+`gen_ai.request.model`, `gen_ai.response.finish_reasons`, `gen_ai.usage.*`,
+`trustgate.turn_id`, `trustgate.model_label`, `trustgate.model_display_name`,
+`trustgate.status.outcome`,
+`trustgate.usage.*`, `trustgate.cost.*` and the event's `request.registry_id`.
+That is the last attempt, except when a later attempt on another member of the
+same lowest-latency equivalence group missed or refused its model and the
+gateway relayed the earlier attempt's answer; then these fields describe that
+earlier attempt, which is not the last entry of `trustgate.attempts`.
+
 ## `trustgate.*` attributes
 
 | Attribute | Source |

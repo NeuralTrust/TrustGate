@@ -15,12 +15,14 @@
 package tokenratelimit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -384,34 +386,41 @@ func TestGroupBudget_UnpricedModel(t *testing.T) {
 
 func TestGroupBudget_UnpricedGroupMemberIsFlagged(t *testing.T) {
 	tests := []struct {
-		name     string
-		member   string
-		wantCost int64
-		wantFlag bool
+		name         string
+		member       string
+		wantCost     int64
+		wantFlag     bool
+		wantWarnings int
 	}{
-		{name: "unpriced member, charged at the client's price", member: unpricedMemberARN, wantCost: 10_000, wantFlag: true},
+		{name: "unpriced member, charged at the client's price", member: unpricedMemberARN, wantCost: 10_000, wantFlag: true, wantWarnings: 1},
 		{name: "priced member", member: "priced-member", wantCost: 20_000},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
 			g, _ := newClockedGroupBudget(t, &now, nil)
-			span := trace.New("t", trace.Metadata{}).StartSpan(trace.SpanPlugin, GroupBudgetPluginName)
-			_, err := g.Execute(context.Background(), appplugins.ExecInput{
-				Stage:    policy.StagePostResponse,
-				Mode:     policy.ModeEnforce,
-				Config:   policy.PluginConfig{ID: "kgb", Slug: GroupBudgetPluginName, Name: GroupBudgetPluginName},
-				Scope:    groupKey("alice", groupLimits(t, usdLimit(1), nil, nil, keygroupdomain.ActionBlock)),
-				Request:  memberRequest(tc.member),
-				Response: &infracontext.ResponseContext{StatusCode: http.StatusOK, Body: usageResponseBody()},
-				Event:    metrics.NewEventContext(span),
-			})
-			require.NoError(t, err)
-			data, ok := span.PluginAttrsCopy().Extras.(KeyGroupBudgetData)
-			require.True(t, ok)
-			assert.Equal(t, tc.wantCost, data.CostMicroUSD, "10 prompt tokens at the price that applied")
-			assert.Equal(t, tc.wantFlag, data.MemberUnpriced)
-			assert.False(t, data.Unpriced)
+			var logs bytes.Buffer
+			g.logger = slog.New(slog.NewTextHandler(&logs, nil))
+			for range 2 {
+				span := trace.New("t", trace.Metadata{}).StartSpan(trace.SpanPlugin, GroupBudgetPluginName)
+				_, err := g.Execute(context.Background(), appplugins.ExecInput{
+					Stage:    policy.StagePostResponse,
+					Mode:     policy.ModeEnforce,
+					Config:   policy.PluginConfig{ID: "kgb", Slug: GroupBudgetPluginName, Name: GroupBudgetPluginName},
+					Scope:    groupKey("alice", groupLimits(t, usdLimit(1), nil, nil, keygroupdomain.ActionBlock)),
+					Request:  memberRequest(tc.member),
+					Response: &infracontext.ResponseContext{StatusCode: http.StatusOK, Body: usageResponseBody()},
+					Event:    metrics.NewEventContext(span),
+				})
+				require.NoError(t, err)
+				data, ok := span.PluginAttrsCopy().Extras.(KeyGroupBudgetData)
+				require.True(t, ok)
+				assert.Equal(t, tc.wantCost, data.CostMicroUSD, "10 prompt tokens at the price that applied")
+				assert.Equal(t, tc.wantFlag, data.MemberUnpriced, "every charge carries the flag")
+				assert.False(t, data.Unpriced)
+			}
+			assert.Equal(t, tc.wantWarnings, strings.Count(logs.String(), "group member's model unpriced"),
+				"the warning is not repeated for the same member")
 		})
 	}
 }

@@ -226,13 +226,6 @@ func resolveRates(
 	return rates, found, memberUnpriced
 }
 
-func warnMemberUnpriced(ctx context.Context, logger *slog.Logger, msg string, req *infracontext.RequestContext) {
-	logger.LogAttrs(ctx, slog.LevelWarn, msg,
-		slog.String("provider", req.Provider),
-		slog.String("registry_id", req.RegistryID),
-		slog.String("member_model", req.UpstreamModel))
-}
-
 func resolvedModel(req *infracontext.RequestContext) string {
 	if req == nil {
 		return ""
@@ -631,7 +624,7 @@ func (p *Plugin) accrueDollars(
 		return &appplugins.Result{}, nil
 	}
 	if memberUnpriced {
-		warnMemberUnpriced(ctx, slog.Default(), "token_rate_limiter: group member's model unpriced in dollar budget, priced by the request's other model names", req)
+		p.unpriced.note(ctx, slog.Default(), PluginName, req, p.now())
 	}
 	primary := windows[primaryWindowIndex(windows)]
 

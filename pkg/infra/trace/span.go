@@ -444,6 +444,15 @@ func (s *Span) MarkRelayed() {
 	}
 }
 
+func (s *Span) llmRelayed() (present, relayed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.LLM == nil {
+		return false, false
+	}
+	return true, s.LLM.Relayed
+}
+
 func (s *Span) LLMAttrsCopy() (LLMAttrs, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
