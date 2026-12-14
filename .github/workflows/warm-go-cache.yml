@@ -42,7 +42,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
 
       - name: Restore Go build cache
@@ -51,10 +51,10 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: ${{ matrix.prefix }}-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: ${{ matrix.prefix }}-${{ runner.os }}-1.27.5-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            ${{ matrix.prefix }}-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-
-            ${{ matrix.prefix }}-${{ runner.os }}-1.27.4-
+            ${{ matrix.prefix }}-${{ runner.os }}-1.27.5-${{ hashFiles('go.sum') }}-
+            ${{ matrix.prefix }}-${{ runner.os }}-1.27.5-
 
       # The restored cache keeps the modules; its build objects are dropped so the saved cache holds only what this
       # commit compiles. Without this every develop push adds to the previous cache and it outgrows the runner's disk.
@@ -70,4 +70,4 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: ${{ matrix.prefix }}-${{ runner.os }}-1.27.4-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: ${{ matrix.prefix }}-${{ runner.os }}-1.27.5-${{ hashFiles('go.sum') }}-${{ github.sha }}
