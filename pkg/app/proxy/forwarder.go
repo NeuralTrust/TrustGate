@@ -703,14 +703,14 @@ func (s failoverState) settle(dto *forwardRequestDTO) {
 
 // attemptStamp holds the per-attempt routing fields the failover loop sets on
 // the request, so a relayed answer is attributed to the registry that sent it.
+// The registry's own fields are restamped from backend, as retarget stamps
+// them. A new per-attempt field belongs here and in
+// TestAttemptStamp_RestoresEveryPerAttemptField, which checks the fields it
+// sets.
 type attemptStamp struct {
 	backend       *domain.Registry
 	routeSource   string
 	tierRouted    bool
-	registryID    string
-	provider      string
-	pricing       *domain.Pricing
-	modelLabels   map[string]string
 	allowedModels []string
 	defaultModel  string
 	upstreamModel string
@@ -725,10 +725,6 @@ func stampOf(dto *forwardRequestDTO) attemptStamp {
 		backend:       dto.backend,
 		routeSource:   dto.routeSource,
 		tierRouted:    dto.tierRouted,
-		registryID:    req.RegistryID,
-		provider:      req.Provider,
-		pricing:       req.RegistryPricing,
-		modelLabels:   req.RegistryModelLabels,
 		allowedModels: req.AllowedModels,
 		defaultModel:  req.DefaultModel,
 		upstreamModel: req.UpstreamModel,
@@ -746,10 +742,7 @@ func (s attemptStamp) restore(dto *forwardRequestDTO) {
 	dto.backend = s.backend
 	dto.routeSource = s.routeSource
 	dto.tierRouted = s.tierRouted
-	req.RegistryID = s.registryID
-	req.Provider = s.provider
-	req.RegistryPricing = s.pricing
-	req.RegistryModelLabels = s.modelLabels
+	stampTarget(req, s.backend)
 	req.AllowedModels = s.allowedModels
 	req.DefaultModel = s.defaultModel
 	req.UpstreamModel = s.upstreamModel
@@ -757,7 +750,7 @@ func (s attemptStamp) restore(dto *forwardRequestDTO) {
 	req.SentModel = s.sentModel
 	req.FallbackLeg = s.fallbackLeg
 	if dto.response != nil {
-		dto.response.RegistryID = s.registryID
+		dto.response.RegistryID = req.RegistryID
 	}
 }
 

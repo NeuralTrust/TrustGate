@@ -306,22 +306,34 @@ func (t *RequestTrace) Spans() []*Span {
 // plugin-rejected one kept while a later member missed, is billed and reported
 // as that attempt.
 func (t *RequestTrace) ServedLLMAttrs() (LLMAttrs, bool) {
-	var served LLMAttrs
-	found := false
-	for _, span := range t.Spans() {
+	t.mu.Lock()
+	span := t.servedLLMSpanLocked()
+	t.mu.Unlock()
+	if span == nil {
+		return LLMAttrs{}, false
+	}
+	return span.LLMAttrsCopy()
+}
+
+// servedLLMSpanLocked is the span ServedLLMAttrs reads and the ObserveLLM*
+// methods write, so a result observed after the call lands on the attempt
+// the request is reported as.
+func (t *RequestTrace) servedLLMSpanLocked() *Span {
+	var last *Span
+	for _, span := range t.spans {
 		if span.Type != SpanLLM {
 			continue
 		}
-		attrs, ok := span.LLMAttrsCopy()
-		if !ok {
+		present, relayed := span.llmRelayed()
+		if !present {
 			continue
 		}
-		if attrs.Relayed {
-			return attrs, true
+		if relayed {
+			return span
 		}
-		served, found = attrs, true
+		last = span
 	}
-	return served, found
+	return last
 }
 
 func (t *RequestTrace) End() {
@@ -344,11 +356,8 @@ func (t *RequestTrace) ObserveLLMUsage(u *adapter.CanonicalUsage) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.spans) - 1; i >= 0; i-- {
-		if t.spans[i].Type == SpanLLM {
-			t.spans[i].ObserveUsage(u)
-			return
-		}
+	if span := t.servedLLMSpanLocked(); span != nil {
+		span.ObserveUsage(u)
 	}
 }
 
@@ -358,11 +367,8 @@ func (t *RequestTrace) ObserveLLMResult(model, finishReason string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.spans) - 1; i >= 0; i-- {
-		if t.spans[i].Type == SpanLLM {
-			t.spans[i].SetLLMResult(model, finishReason)
-			return
-		}
+	if span := t.servedLLMSpanLocked(); span != nil {
+		span.SetLLMResult(model, finishReason)
 	}
 }
 
@@ -372,24 +378,16 @@ func (t *RequestTrace) ObserveLLMTurnID(turnID string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.spans) - 1; i >= 0; i-- {
-		if t.spans[i].Type == SpanLLM {
-			t.spans[i].SetTurnID(turnID)
-			return
-		}
+	if span := t.servedLLMSpanLocked(); span != nil {
+		span.SetTurnID(turnID)
 	}
 }
 
 func (t *RequestTrace) LLMUsage() *adapter.CanonicalUsage {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.spans) - 1; i >= 0; i-- {
-		if t.spans[i].Type != SpanLLM {
-			continue
-		}
-		if u := t.spans[i].Usage(); u != nil {
-			return u
-		}
+	if span := t.servedLLMSpanLocked(); span != nil {
+		return span.Usage()
 	}
 	return nil
 }

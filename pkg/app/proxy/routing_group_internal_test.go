@@ -35,8 +35,8 @@ func TestClientModelKept(t *testing.T) {
 		want   bool
 	}{
 		{name: "body untouched", before: body, after: body, want: true},
-		{name: "identical copy", before: body, after: append([]byte(nil), body...), want: true},
-		{name: "identical copy without a model", before: noModel, after: append([]byte(nil), noModel...), want: true},
+		{name: "plugin reallocated an identical body", before: body, after: append([]byte(nil), body...), want: true},
+		{name: "plugin reallocated an identical body without a model field", before: noModel, after: append([]byte(nil), noModel...), want: true},
 		{name: "same model, rewritten body", before: body, after: []byte(`{"model":"model-west","messages":[],"x":1}`), want: true},
 		{name: "model rewritten", before: body, after: []byte(`{"model":"model-cheap","messages":[]}`), want: false},
 		{name: "model removed", before: body, after: []byte(`{"messages":[],"x":1}`), want: false},
