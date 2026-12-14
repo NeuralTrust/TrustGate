@@ -331,7 +331,7 @@ func (g *GroupBudget) charge(ctx context.Context, run groupRun, req *infracontex
 	}
 	data.CostMicroUSD = micros
 	if memberUnpriced {
-		warnMemberUnpriced(ctx, g.logger, "key_group_budget: group member's model unpriced, priced by the request's other model names", req)
+		g.base.unpriced.note(ctx, g.logger, GroupBudgetPluginName, req, g.base.now())
 		data.MemberUnpriced = true
 	}
 
