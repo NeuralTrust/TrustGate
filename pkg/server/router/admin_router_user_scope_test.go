@@ -1,0 +1,124 @@
+// Copyright 2026 NeuralTrust
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package router_test
+
+import (
+	"context"
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
+	gatewaymocks "github.com/NeuralTrust/TrustGate/pkg/app/gateway/mocks"
+	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
+	"github.com/NeuralTrust/TrustGate/pkg/server/router"
+	"github.com/NeuralTrust/nerauth/verify"
+	"github.com/gofiber/fiber/v2"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+)
+
+type stubUserVerifier struct{ scopes []string }
+
+func (s stubUserVerifier) Verify(context.Context, string) (*verify.Claims, error) {
+	return &verify.Claims{Subject: "u1", TenantID: "t1", Scopes: s.scopes, AllDeployments: true}, nil
+}
+
+// es256Token only needs a header the router recognises: the stub verifier
+// stands in for the signature check.
+var es256Token = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","kid":"k1"}`)) + ".e30.c2ln"
+
+func userScopeApp(t *testing.T, scopes []string, owned bool) *fiber.App {
+	t.Helper()
+	deps := fullAdminDeps(t)
+	deps.AdminAuth = middleware.NewAdminAuthMiddleware(nil, nil, nil, false).WithUserTokens(stubUserVerifier{scopes: scopes})
+	// A route that gets past its scope guard reaches the ownership lookup,
+	// which fails here with 404 instead of panicking.
+	gateways := gatewaymocks.NewFinder(t)
+	if owned {
+		gateways.EXPECT().FindByID(mock.Anything, mock.Anything).Maybe().Return(
+			&gatewaydomain.Gateway{ID: ids.New[ids.GatewayKind](), Metadata: gatewaydomain.WithTenantID(nil, "t1")}, nil)
+	} else {
+		gateways.EXPECT().FindByID(mock.Anything, mock.Anything).Maybe().Return(nil, gatewaydomain.ErrNotFound)
+	}
+	deps.AdminAuthz = middleware.NewAdminAuthzMiddleware(nil, gateways)
+	app := fiber.New()
+	require.NoError(t, router.NewAdminRouter(deps).BuildRoutes(app))
+	return app
+}
+
+func concretePath(p string) string {
+	id := ids.New[ids.GatewayKind]().String()
+	return fiberParam.ReplaceAllString(p, id)
+}
+
+func status(t *testing.T, app *fiber.App, method, path, token string) int {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+	if token != "" {
+		req.Header.Set(fiber.HeaderAuthorization, "Bearer "+token)
+	}
+	res, err := app.Test(req)
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	return res.StatusCode
+}
+
+// Every route behind the admin auth must refuse a user token with no scopes:
+// a route that maps to no scope family would otherwise be open to it.
+func TestAdminRouterUserTokenWithoutScopesIsDeniedEverywhere(t *testing.T) {
+	app := userScopeApp(t, nil, false)
+	guarded := 0
+	for _, r := range app.GetRoutes(true) {
+		switch r.Method {
+		case fiber.MethodGet, fiber.MethodPost, fiber.MethodPut, fiber.MethodDelete, fiber.MethodPatch:
+		default:
+			continue
+		}
+		path := concretePath(r.Path)
+		if status(t, app, r.Method, path, "") != http.StatusUnauthorized {
+			continue // not behind the admin auth
+		}
+		guarded++
+		t.Run(r.Method+" "+r.Path, func(t *testing.T) {
+			require.Equal(t, http.StatusForbidden, status(t, app, r.Method, path, es256Token))
+		})
+	}
+	require.Greater(t, guarded, 40, "the walk must reach the admin routes")
+}
+
+// Routes that act on another person refuse a user token whatever its scopes.
+func TestAdminRouterUserTokenCannotActOnAnotherPerson(t *testing.T) {
+	app := userScopeApp(t, []string{"gateways:admin", "llm-store:admin", "mcp:admin"}, true)
+	for _, route := range [][2]string{
+		{http.MethodPut, "/v1/tenants/t1/entitlements"},
+		{http.MethodPost, "/v1/gateways/G/store/users/bob/llm-key"},
+		{http.MethodPut, "/v1/gateways/G/subjects/bob/groups"},
+		{http.MethodDelete, "/v1/gateways/G/subjects/bob/sessions"},
+		{http.MethodPut, "/v1/gateways/G/auths/A/groups"},
+		{http.MethodPost, "/v1/gateways/G/oauth-clients"},
+		{http.MethodPost, "/v1/gateways/G/oauth-clients/C/rotate-secret"},
+		{http.MethodDelete, "/v1/gateways/G/oauth-clients/C"},
+	} {
+		t.Run(route[0]+" "+route[1], func(t *testing.T) {
+			path := strings.ReplaceAll(route[1], "/G/", "/"+ids.New[ids.GatewayKind]().String()+"/")
+			require.Equal(t, http.StatusForbidden, status(t, app, route[0], path, es256Token))
+		})
+	}
+}

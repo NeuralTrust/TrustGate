@@ -85,7 +85,7 @@ var userScopeFamilies = map[AdminResource]string{
 // userScope is the scope a scoped user token needs on family for the method.
 func userScope(family, method string) string {
 	switch method {
-	case fiber.MethodGet, fiber.MethodHead, fiber.MethodOptions:
+	case fiber.MethodGet, fiber.MethodHead:
 		return family + scopeReadSuffix
 	default:
 		return family + scopeWriteSuffix

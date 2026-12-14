@@ -16,7 +16,9 @@ package modules
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	apppolicy "github.com/NeuralTrust/TrustGate/pkg/app/policy"
@@ -232,9 +234,11 @@ func API(c *container.Container) error {
 			Issuer:   cfg.UserToken.Issuer,
 			Audience: cfg.UserToken.Audience,
 			JWKSURL:  cfg.UserToken.JWKSURL,
+			// nerauth runs in-cluster; a slow JWKS answer should fail fast.
+			HTTPClient: &http.Client{Timeout: 2 * time.Second},
 		})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("user token verifier: %w", err)
 		}
 		return mw.WithUserTokens(userVerifier), nil
 	}); err != nil {

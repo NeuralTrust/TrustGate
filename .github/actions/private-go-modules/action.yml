@@ -18,7 +18,7 @@ runs:
       with:
         app_id: ${{ inputs.app_id }}
         private_key: ${{ inputs.private_key }}
-        repositories: '*'
+        repositories: nerauth
         permission_contents: read
         purpose: private module access
 

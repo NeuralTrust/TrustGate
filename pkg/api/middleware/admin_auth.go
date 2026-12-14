@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
@@ -47,6 +48,7 @@ type AdminAuthMiddleware struct {
 	serviceVerifier       jwt.ServiceVerifier
 	userVerifier          UserTokenVerifier
 	tokens                metric.Int64Counter
+	tokenAttrs            [algLabelCount][resultLabelCount]metric.AddOption
 	platformClaimRequired bool
 }
 
@@ -58,22 +60,31 @@ func NewAdminAuthMiddleware(
 ) *AdminAuthMiddleware {
 	tokens, err := otel.Meter("trustgate/adminauth").Int64Counter(
 		"auth_tokens_total",
-		metric.WithDescription("Admin API bearer tokens by algorithm and outcome"),
+		metric.WithUnit("{token}"),
+		metric.WithDescription("Admin API bearer tokens by signing algorithm and verification result"),
 	)
 	if err != nil {
+		slog.Warn("auth_tokens_total counter unavailable", "error", err)
 		tokens = nil
 	}
-	return &AdminAuthMiddleware{
+	m := &AdminAuthMiddleware{
 		logger:                logger,
 		jwtManager:            jwtManager,
 		serviceVerifier:       serviceVerifier,
 		tokens:                tokens,
 		platformClaimRequired: platformClaimRequired,
 	}
+	for a, alg := range algLabels {
+		for r, result := range resultLabels {
+			m.tokenAttrs[a][r] = metric.WithAttributeSet(attribute.NewSet(
+				attribute.String("alg", alg), attribute.String("result", result)))
+		}
+	}
+	return m
 }
 
-// WithUserTokens enables the ES256 user-token path. Without it every token
-// routes exactly as before.
+// WithUserTokens enables the ES256 user-token path; without it ES256 tokens go
+// to the service verifier like any other asymmetric token.
 func (m *AdminAuthMiddleware) WithUserTokens(v UserTokenVerifier) *AdminAuthMiddleware {
 	m.userVerifier = v
 	return m
@@ -114,6 +125,9 @@ type authFailure struct {
 	cause   error
 	// unavailable marks a failure that is not the token's fault (answered 503).
 	unavailable bool
+	// verified marks a denial issued after the token's signature and claims
+	// verified, so it counts as an authorization failure, not a rejection.
+	verified bool
 }
 
 // resolveIdentity routes the token to the verifier that matches its signing
@@ -125,9 +139,11 @@ type authFailure struct {
 // When user tokens are enabled, ES256 tokens with a kid go to the JWKS verifier
 // and never reach the RS256-only service verifier.
 func (m *AdminAuthMiddleware) resolveIdentity(ctx context.Context, tokenString string) (AdminIdentity, *authFailure) {
-	if m.userVerifier != nil && verify.IsNewToken(tokenString) {
+	alg, kid, _ := verify.PeekHeader(tokenString)
+	label := algLabel(alg)
+	if m.userVerifier != nil && alg == algES256 && kid != "" {
 		identity, fail := m.resolveUserIdentity(ctx, tokenString)
-		m.countToken(ctx, algES256, userTokenResult(fail))
+		m.countToken(ctx, label, userTokenResult(fail))
 		return identity, fail
 	}
 	var (
@@ -140,10 +156,10 @@ func (m *AdminAuthMiddleware) resolveIdentity(ctx context.Context, tokenString s
 		identity, fail = m.resolveConsoleIdentity(tokenString)
 	}
 	result := resultOK
-	if fail != nil {
+	if fail != nil && !fail.verified {
 		result = resultRejected
 	}
-	m.countToken(ctx, tokenAlg(tokenString), result)
+	m.countToken(ctx, label, result)
 	return identity, fail
 }
 
@@ -198,13 +214,13 @@ func (m *AdminAuthMiddleware) resolveConsoleIdentity(tokenString string) (AdminI
 	// Purpose-tagged tokens (e.g. playground) are scoped to other planes
 	// and must never grant admin access.
 	if claims.Purpose != "" {
-		return AdminIdentity{}, &authFailure{message: "Token not valid for admin API"}
+		return AdminIdentity{}, &authFailure{message: "Token not valid for admin API", verified: true}
 	}
 
 	// A service credential must be asymmetric and key-pinned; one minted with
 	// the shared secret would bypass that guarantee.
 	if claims.TokenUse != "" {
-		return AdminIdentity{}, &authFailure{message: "Token not valid for admin API"}
+		return AdminIdentity{}, &authFailure{message: "Token not valid for admin API", verified: true}
 	}
 
 	identity := AdminIdentity{
@@ -219,7 +235,7 @@ func (m *AdminAuthMiddleware) resolveConsoleIdentity(tokenString string) (AdminI
 	}
 
 	if m.platformClaimRequired && !claims.PlatformAdmin {
-		return AdminIdentity{}, &authFailure{message: "Token not valid for admin API"}
+		return AdminIdentity{}, &authFailure{message: "Token not valid for admin API", verified: true}
 	}
 	identity.Kind = AdminIdentityPlatform
 	return identity, nil
@@ -264,6 +280,28 @@ const (
 	resultUnavailable = "unavailable"
 )
 
+var (
+	algLabels    = [...]string{algES256, algHS256, algOther}
+	resultLabels = [...]string{resultOK, resultRejected, resultUnavailable}
+)
+
+const (
+	algLabelCount    = len(algLabels)
+	resultLabelCount = len(resultLabels)
+)
+
+// algLabel bounds the metric label to three values whatever the header says.
+func algLabel(alg string) string {
+	switch alg {
+	case algES256, algHS256:
+		return alg
+	default:
+		return algOther
+	}
+}
+
+// userTokenResult describes verification only; a verified token that is later
+// denied a route is still ok.
 func userTokenResult(fail *authFailure) string {
 	switch {
 	case fail == nil:
@@ -275,19 +313,19 @@ func userTokenResult(fail *authFailure) string {
 	}
 }
 
-// tokenAlg bounds the metric label to three values whatever the header says.
-func tokenAlg(tokenString string) string {
-	if alg, _, err := verify.PeekHeader(tokenString); err == nil && alg == algHS256 {
-		return algHS256
-	}
-	return algOther
-}
-
 func (m *AdminAuthMiddleware) countToken(ctx context.Context, alg, result string) {
 	if m.tokens == nil {
 		return
 	}
-	m.tokens.Add(ctx, 1, metric.WithAttributes(attribute.String("alg", alg), attribute.String("result", result)))
+	a := slices.Index(algLabels[:], alg)
+	r := slices.Index(resultLabels[:], result)
+	if a < 0 {
+		a = slices.Index(algLabels[:], algOther)
+	}
+	if r < 0 {
+		r = slices.Index(resultLabels[:], resultRejected)
+	}
+	m.tokens.Add(ctx, 1, m.tokenAttrs[a][r])
 }
 
 func (m *AdminAuthMiddleware) unavailable(c *fiber.Ctx, message string, err error) error {

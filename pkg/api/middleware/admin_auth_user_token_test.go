@@ -279,6 +279,24 @@ func TestAdminAuth_UserToken_OffWhenNotConfigured(t *testing.T) {
 	// Without the verifier an ES256 token takes today's route and is refused
 	// by the service path, which is not configured.
 	require.Equal(t, fiber.StatusUnauthorized, a.status(t, f.sign(t, userKID, userClaims())))
-	require.EqualValues(t, 1, a.count(t, "other", "rejected"))
+	require.EqualValues(t, 1, a.count(t, "ES256", "rejected"))
 	require.Zero(t, a.count(t, "ES256", "ok"))
+}
+
+func TestAdminAuth_UserToken_DeniedAfterVerificationCountsOK(t *testing.T) {
+	f := newJWKSFixture(t)
+	a := newUserTokenApp(t, f, true)
+	claims := &jwt.Claims{
+		UserID:  "user-1",
+		Purpose: jwt.PurposePlayground,
+		RegisteredClaims: golangjwt.RegisteredClaims{
+			ExpiresAt: golangjwt.NewNumericDate(time.Now().Add(5 * time.Minute)),
+		},
+	}
+	token, err := golangjwt.NewWithClaims(golangjwt.SigningMethodHS256, claims).SignedString([]byte(userSecret))
+	require.NoError(t, err)
+
+	require.Equal(t, fiber.StatusUnauthorized, a.status(t, token))
+	require.EqualValues(t, 1, a.count(t, "HS256", "ok"))
+	require.Zero(t, a.count(t, "HS256", "rejected"))
 }

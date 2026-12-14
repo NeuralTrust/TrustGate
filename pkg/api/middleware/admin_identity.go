@@ -59,14 +59,10 @@ func (i AdminIdentity) IsService() bool {
 	return i.Kind == AdminIdentityService
 }
 
-// HasScope reports whether the identity carries the given scope. Console users
-// are already authorized by the console, so they are not scope-restricted here.
-// A scoped user token is checked against its grants, where admin implies write
-// and write implies read.
+// HasScope reports whether the identity carries the given scope. Non-service
+// identities are user-driven and already authorized by the console, so they are
+// not scope-restricted here; scoped user tokens are checked with AllowsScope.
 func (i AdminIdentity) HasScope(scope string) bool {
-	if i.UserScoped {
-		return grantsScope(i.Scopes, scope)
-	}
 	if !i.IsService() {
 		return true
 	}
@@ -76,6 +72,12 @@ func (i AdminIdentity) HasScope(scope string) bool {
 		}
 	}
 	return false
+}
+
+// AllowsScope reports whether a scoped user token grants the scope, where admin
+// implies write and write implies read.
+func (i AdminIdentity) AllowsScope(scope string) bool {
+	return i.UserScoped && grantsScope(i.Scopes, scope)
 }
 
 // StoreAdminIdentity publishes the identity for downstream middleware and
@@ -100,8 +102,13 @@ func StoreAdminIdentity(c *fiber.Ctx, identity AdminIdentity) {
 // need secret_stores:read), the allow_unverified_secret_refs opt-in, and who
 // it is for the audit. Every entity write reads it from the request context.
 func SecretRefCaller(c *fiber.Ctx, identity AdminIdentity) appsecretstore.Caller {
+	mayReference := identity.HasScope(ScopeSecretStoresRead)
+	if identity.UserScoped {
+		// Secret stores are configured under the gateways family.
+		mayReference = identity.AllowsScope(ScopeFamilyGateways + scopeReadSuffix)
+	}
 	return appsecretstore.Caller{
-		MayReference:    identity.UserScoped || identity.HasScope(ScopeSecretStoresRead),
+		MayReference:    mayReference,
 		AllowUnverified: c.QueryBool("allow_unverified_secret_refs"),
 		Actor:           cmp.Or(identity.Email, identity.Subject),
 	}

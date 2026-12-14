@@ -86,6 +86,21 @@ touch, secure and govern the traffic, then run it in production.
 - **Yours to run.** Self-hosted and open source: one binary that runs each plane as
   its own process, backed by Postgres and Redis.
 
+#### User tokens
+
+The admin API accepts the console HS256 token and, when enabled, an ES256 user
+token (with a `kid`) signed by the auth service and published through a JWKS.
+The tenant of an ES256 caller is its `tenant_id` claim, and its `scope` claim
+(`gateways`, `llm-store`, `mcp`; `:read`, `:write`, `:admin`) is enforced per
+route. Settings:
+
+- `USER_TOKEN_ISSUER`: exact `iss` of the token. Leave empty with the JWKS URL to turn the path off; setting only one of the two fails startup.
+- `USER_TOKEN_JWKS_URL`: absolute http(s) URL of the key set.
+- `USER_TOKEN_AUDIENCE`: required `aud` (default `trustgate`).
+
+Every bearer token is counted in `auth_tokens_total{alg,result}`, where `alg` is
+`ES256`, `HS256` or `other` and `result` is `ok`, `rejected` or `unavailable`.
+
 More detail, and the defaults TrustGate ships with, are in the
 [overview](docs/overview.md).
 

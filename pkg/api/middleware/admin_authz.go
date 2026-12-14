@@ -46,9 +46,9 @@ func (m *AdminAuthzMiddleware) RequireGatewayAccess(resource AdminResource) fibe
 }
 
 // RequireStoreGatewayAccess is RequireGatewayAccess for the MCP Store group. A
-// service credential is checked on registries as before; a scoped user token
-// needs mcp or llm-store here, and each route then asks for its own family
-// through RequireUserScope.
+// service credential is checked on registries; a scoped user token needs mcp or
+// llm-store here, and each route then asks for its own family through
+// RequireUserScope.
 func (m *AdminAuthzMiddleware) RequireStoreGatewayAccess() fiber.Handler {
 	return m.requireGatewayAccess(ResourceRegistries, ScopeFamilyMCP, ScopeFamilyLLMStore)
 }
@@ -59,7 +59,7 @@ func (m *AdminAuthzMiddleware) RequireStoreGatewayAccess() fiber.Handler {
 func (m *AdminAuthzMiddleware) RequireUserScope(family string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
-		if identity.UserScoped && !identity.HasScope(userScope(family, c.Method())) {
+		if identity.UserScoped && !identity.AllowsScope(userScope(family, c.Method())) {
 			return m.forbidden(c, identity, "missing scope "+userScope(family, c.Method()))
 		}
 		return c.Next()
@@ -85,7 +85,7 @@ func userScopeAllowed(identity AdminIdentity, method string, families ...string)
 		return true
 	}
 	for _, family := range families {
-		if family != "" && identity.HasScope(userScope(family, method)) {
+		if family != "" && identity.AllowsScope(userScope(family, method)) {
 			return true
 		}
 	}
@@ -109,7 +109,7 @@ func (m *AdminAuthzMiddleware) requireGatewayAccess(resource AdminResource, fami
 			}
 		}
 
-		if !userScopeAllowed(identity, userMethod(resource, c.Method()), families...) {
+		if !userScopeAllowed(identity, userMethod(c, resource), families...) {
 			return m.forbidden(c, identity, "missing user scope for "+string(resource))
 		}
 
@@ -123,11 +123,11 @@ func (m *AdminAuthzMiddleware) requireGatewayAccess(resource AdminResource, fami
 
 // userMethod is the method a scoped user token is checked as: testing a secret
 // is a POST that only reads.
-func userMethod(resource AdminResource, method string) string {
-	if resource == ResourceSecretStores {
+func userMethod(c *fiber.Ctx, resource AdminResource) string {
+	if resource == ResourceSecretStores && c.Method() == fiber.MethodPost && strings.HasSuffix(c.Path(), "/test") {
 		return fiber.MethodGet
 	}
-	return method
+	return c.Method()
 }
 
 // RequireGatewayCollectionAccess guards the /v1/gateways collection and the

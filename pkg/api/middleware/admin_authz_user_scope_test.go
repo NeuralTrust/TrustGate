@@ -94,3 +94,55 @@ func TestUserScope_ConsoleUserIsNotScoped(t *testing.T) {
 	require.Equal(t, 200, call(t, app, http.MethodPost, base+"/auths"))
 	require.Equal(t, 200, call(t, app, http.MethodPost, base+"/registries"))
 }
+
+func TestUserScope_OptionsNeedsWrite(t *testing.T) {
+	app, base := scopedApp(t, userIdentity("gateways:read"))
+	require.Equal(t, 403, call(t, app, http.MethodOptions, base+"/auths"))
+	require.Equal(t, 200, call(t, app, http.MethodHead, base+"/auths"))
+}
+
+func TestUserScope_SecretStoreTestIsARead(t *testing.T) {
+	gatewayID := ids.New[ids.GatewayKind]()
+	gateways := gatewaymocks.NewFinder(t)
+	gateways.EXPECT().FindByID(mock.Anything, gatewayID).Maybe().
+		Return(&gatewaydomain.Gateway{ID: gatewayID, Metadata: gatewaydomain.WithTenantID(nil, "t1")}, nil)
+	authz := middleware.NewAdminAuthzMiddleware(nil, gateways)
+	app := fiber.New()
+	login := func(c *fiber.Ctx) error {
+		middleware.StoreAdminIdentity(c, userIdentity("gateways:read"))
+		return c.Next()
+	}
+	stores := app.Group("/gw/:gateway_id/secret-stores", login, authz.RequireGatewayAccess(middleware.ResourceSecretStores))
+	ok := func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
+	stores.Post("/:name/test", ok)
+	stores.Post("/:name/other", ok)
+
+	base := "/gw/" + gatewayID.String() + "/secret-stores/vault"
+	require.Equal(t, 200, call(t, app, http.MethodPost, base+"/test"))
+	require.Equal(t, 403, call(t, app, http.MethodPost, base+"/other"))
+}
+
+func TestAdminIdentity_MayReferenceNeedsGatewaysRead(t *testing.T) {
+	cases := map[string]struct {
+		scopes []string
+		want   bool
+	}{
+		"gateways read":  {[]string{"gateways:read"}, true},
+		"gateways write": {[]string{"gateways:write"}, true},
+		"llm-store only": {[]string{"llm-store:write"}, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			app := fiber.New()
+			var got bool
+			app.Get("/", func(c *fiber.Ctx) error {
+				middleware.StoreAdminIdentity(c, userIdentity(tc.scopes...))
+				got = middleware.SecretRefCaller(c, middleware.AdminIdentityFromContext(c)).MayReference
+				return c.SendStatus(fiber.StatusOK)
+			})
+			_, err := app.Test(httptest.NewRequest(http.MethodGet, "/", nil))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}

@@ -208,6 +208,8 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	// its handler: the handlers below trust :gateway_id, so ownership has to be
 	// settled here rather than per aggregate.
 	collection := r.deps.AdminAuthz.RequireGatewayCollectionAccess()
+	// Writes that act on another person are never granted by a user token's scopes.
+	denyUserScoped := r.deps.AdminAuthz.DenyUserScoped()
 	gw.Post("", collection, r.deps.CreateGateway.Handle)
 	gw.Get("", collection, r.deps.ListGateway.Handle)
 	gw.Get("/:id", collection, r.deps.GetGateway.Handle)
@@ -332,7 +334,7 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 			store.Post("/principal/llm-keys/:auth_id/rotate", llmStore, interactive, r.deps.StoreLLMKey.RotateKey)
 			store.Delete("/principal/llm-keys/:auth_id", llmStore, interactive, r.deps.StoreLLMKey.RevokeKey)
 			// An admin issuing a user's key for them: a person in the console, never a machine.
-			store.Post("/users/:user_id/llm-key", llmStore, interactive, r.deps.StoreLLMKey.CreateForUser)
+			store.Post("/users/:user_id/llm-key", llmStore, denyUserScoped, interactive, r.deps.StoreLLMKey.CreateForUser)
 		}
 	}
 
@@ -353,9 +355,9 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	if r.deps.OAuthClients != nil {
 		clients := gw.Group("/:gateway_id/oauth-clients", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceAuths))
 		clients.Get("", r.deps.OAuthClients.List)
-		clients.Post("", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.Create)
-		clients.Post("/:client_id/rotate-secret", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.RotateSecret)
-		clients.Delete("/:client_id", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.Delete)
+		clients.Post("", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.Create)
+		clients.Post("/:client_id/rotate-secret", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.RotateSecret)
+		clients.Delete("/:client_id", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.Delete)
 	}
 
 	auths := gw.Group("/:gateway_id/auths", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceAuths))
@@ -370,7 +372,7 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	// (a person, or the platform token the functional tests mint).
 	directoryGroups := r.deps.AdminAuthz.RequireInteractiveIdentity()
 	if r.deps.UpdateAuthOwnerGroups != nil {
-		auths.Put("/:id/groups", directoryGroups, r.deps.UpdateAuthOwnerGroups.Handle)
+		auths.Put("/:id/groups", denyUserScoped, directoryGroups, r.deps.UpdateAuthOwnerGroups.Handle)
 	}
 	auths.Delete("/:id", r.deps.DeleteAuth.Handle)
 	// One /subjects group. Gateway access is on the group. Both routes refuse
@@ -378,10 +380,10 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	if r.deps.UpdateSubjectGroups != nil || r.deps.DeleteSubjectSessions != nil {
 		subjects := gw.Group("/:gateway_id/subjects", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceAuths))
 		if r.deps.UpdateSubjectGroups != nil {
-			subjects.Put("/:user_id/groups", directoryGroups, r.deps.UpdateSubjectGroups.Handle)
+			subjects.Put("/:user_id/groups", denyUserScoped, directoryGroups, r.deps.UpdateSubjectGroups.Handle)
 		}
 		if r.deps.DeleteSubjectSessions != nil {
-			subjects.Delete("/:user_id/sessions", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.DeleteSubjectSessions.Handle)
+			subjects.Delete("/:user_id/sessions", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.DeleteSubjectSessions.Handle)
 		}
 	}
 
