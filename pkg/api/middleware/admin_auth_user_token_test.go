@@ -114,6 +114,11 @@ type userTokenApp struct {
 
 func newUserTokenApp(t *testing.T, f *jwksFixture, enabled bool) *userTokenApp {
 	t.Helper()
+	return newUserTokenAppWith(t, f, enabled, 0)
+}
+
+func newUserTokenAppWith(t *testing.T, f *jwksFixture, enabled bool, minRefresh time.Duration) *userTokenApp {
+	t.Helper()
 	reader := sdkmetric.NewManualReader()
 	prev := otel.GetMeterProvider()
 	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
@@ -122,7 +127,7 @@ func newUserTokenApp(t *testing.T, f *jwksFixture, enabled bool) *userTokenApp {
 	mgr := jwt.NewJwtManager(&config.ServerConfig{SecretKey: userSecret})
 	mw := middleware.NewAdminAuthMiddleware(slog.New(slog.NewTextHandler(io.Discard, nil)), mgr, nil, false)
 	if enabled {
-		v, err := usertoken.New(usertoken.Config{Issuer: userIssuer, Audience: userAudience, JWKSURL: f.srv.URL})
+		v, err := usertoken.New(usertoken.Config{Issuer: userIssuer, Audience: userAudience, JWKSURL: f.srv.URL, MinRefreshInterval: minRefresh})
 		require.NoError(t, err)
 		mw.WithUserTokens(v)
 	}
@@ -270,6 +275,22 @@ func TestAdminAuth_UserToken_JWKSUnavailableIs503(t *testing.T) {
 
 	require.Equal(t, fiber.StatusServiceUnavailable, a.status(t, f.sign(t, userKID, userClaims())))
 	require.EqualValues(t, 1, a.count(t, "ES256", "unavailable"))
+}
+
+// A kid the cached set lacks while the JWKS is down may be a rotation not yet
+// seen: 503, not 401. Once a refresh succeeds without it, it is rejected.
+func TestAdminAuth_UserToken_UnknownKidWhileJWKSDownIs503(t *testing.T) {
+	f := newJWKSFixture(t)
+	a := newUserTokenAppWith(t, f, true, time.Nanosecond)
+	require.Equal(t, fiber.StatusOK, a.status(t, f.sign(t, userKID, userClaims())))
+
+	f.status.Store(http.StatusInternalServerError)
+	require.Equal(t, fiber.StatusServiceUnavailable, a.status(t, f.sign(t, "k2", userClaims())))
+	require.EqualValues(t, 1, a.count(t, "ES256", "unavailable"))
+
+	f.status.Store(http.StatusOK)
+	require.Equal(t, fiber.StatusUnauthorized, a.status(t, f.sign(t, "k2", userClaims())))
+	require.EqualValues(t, 1, a.count(t, "ES256", "rejected"))
 }
 
 func TestAdminAuth_UserToken_OffWhenNotConfigured(t *testing.T) {

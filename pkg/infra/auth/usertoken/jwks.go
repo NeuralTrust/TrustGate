@@ -46,6 +46,7 @@ type jwksCache struct {
 	keys        map[string]*ecdsa.PublicKey
 	fetchedAt   time.Time // last successful fetch
 	lastAttempt time.Time // last fetch attempt, successful or not
+	lastFailed  bool      // the last fetch attempt failed
 
 	fetchMu sync.Mutex // serializes fetches so concurrent misses do one request
 }
@@ -54,6 +55,12 @@ func (c *jwksCache) snapshot() (map[string]*ecdsa.PublicKey, time.Time) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.keys, c.fetchedAt
+}
+
+func (c *jwksCache) failed() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.lastFailed
 }
 
 func (c *jwksCache) key(ctx context.Context, kid string) (*ecdsa.PublicKey, error) {
@@ -77,7 +84,9 @@ func (c *jwksCache) key(ctx context.Context, kid string) (*ecdsa.PublicKey, erro
 	if k := keys[kid]; k != nil {
 		return k, nil
 	}
-	if keys == nil {
+	// A kid missing from a set we could not refresh may be a rotation we have
+	// not seen yet: that is the JWKS being down, not an unknown key.
+	if keys == nil || c.failed() {
 		if err == nil || errors.Is(err, errRateLimited) {
 			err = ErrJWKSUnavailable
 		}
@@ -107,11 +116,15 @@ func (c *jwksCache) refreshLocked(ctx context.Context) error {
 
 	keys, err := c.fetch(ctx)
 	if err != nil {
+		c.mu.Lock()
+		c.lastFailed = true
+		c.mu.Unlock()
 		return err // cached keys, if any, keep being served
 	}
 	c.mu.Lock()
 	c.keys = keys
 	c.fetchedAt = c.now()
+	c.lastFailed = false
 	c.mu.Unlock()
 	return nil
 }

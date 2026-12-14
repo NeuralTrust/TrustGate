@@ -459,6 +459,41 @@ func TestJWKSFailures(t *testing.T) {
 	})
 }
 
+func TestUnknownKeyWhileJWKSIsDownIsUnavailable(t *testing.T) {
+	k1, k2 := genKey(t), genKey(t)
+	srv := newJWKSServer(t, map[string]*ecdsa.PublicKey{"k1": &k1.PublicKey})
+	v, clk := newTestVerifier(t, srv.URL)
+	ctx := context.Background()
+	if _, err := v.Verify(ctx, sign(t, k1, "k1", baseClaims())); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rotation to k2 while the JWKS is down: the refresh fails, and so does the
+	// retry inside the rate-limit window. Both are unavailable, not unknown.
+	srv.setKeys(map[string]*ecdsa.PublicKey{"k1": &k1.PublicKey, "k2": &k2.PublicKey})
+	srv.setStatus(http.StatusInternalServerError)
+	clk.Advance(31 * time.Second)
+	tok2 := sign(t, k2, "k2", baseClaims())
+	for i, when := range []string{"failed refresh", "retry inside the window"} {
+		if _, err := v.Verify(ctx, tok2); !errors.Is(err, ErrJWKSUnavailable) {
+			t.Fatalf("%s (%d): err = %v, want ErrJWKSUnavailable", when, i, err)
+		}
+	}
+
+	// Once the JWKS answers again the same token verifies.
+	srv.setStatus(http.StatusOK)
+	clk.Advance(31 * time.Second)
+	if _, err := v.Verify(ctx, tok2); err != nil {
+		t.Fatalf("after recovery: %v", err)
+	}
+
+	// A successful refresh without the kid is still an unknown key.
+	clk.Advance(31 * time.Second)
+	if _, err := v.Verify(ctx, sign(t, k1, "nope", baseClaims())); !errors.Is(err, ErrUnknownKey) {
+		t.Fatalf("err = %v, want ErrUnknownKey", err)
+	}
+}
+
 func TestConcurrentMissesDoOneFetch(t *testing.T) {
 	key := genKey(t)
 	srv := newJWKSServer(t, map[string]*ecdsa.PublicKey{"k1": &key.PublicKey})
