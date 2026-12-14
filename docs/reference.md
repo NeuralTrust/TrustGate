@@ -21,53 +21,34 @@ Every path is relative to the application slug, `/{application}/...`.
 | `/v1/files` | Files |
 | `/v1/models` | The models this application may call |
 
-The [endpoint reference](https://docs.neuraltrust.ai/trustgate/endpoints/chat)
-covers what each dialect keeps across providers.
+Per-dialect detail: [endpoint reference](https://docs.neuraltrust.ai/trustgate/endpoints/chat).
 
 ## Model types
 
-Text models (Chat Completions, Responses, Messages, Cohere Chat and Gemini) work with every provider below.
-The other types are served by the providers that offer them:
+Text models (Chat Completions, Responses, Messages, Cohere Chat, Gemini) work
+with every provider below. Other types (endpoints in the table above):
 
-| Model type | Endpoints | Providers |
-|---|---|---|
-| Text | Chat Completions, Responses, Messages, Cohere Chat, Gemini | All providers |
-| Text (native) | Bedrock Runtime (Converse, InvokeModel) | AWS Bedrock |
-| Embeddings | `/v1/embeddings`, Gemini `:embedContent` / `:batchEmbedContents`, Vertex `:predict` | OpenAI, Azure OpenAI / Foundry, AWS Bedrock, Vertex AI, Mistral, Cohere, IBM watsonx.ai, OpenAI-compatible endpoints |
-| Reranking | `/v1/rerank` | Cohere |
-| Images | `/v1/images/generations`, `/edits`, `/variations` | OpenAI, Azure OpenAI / Foundry, OpenRouter, OpenAI-compatible endpoints |
-| Speech: text-to-speech | `/v1/audio/speech` | OpenAI, Azure OpenAI / Foundry, Groq, Mistral, OpenRouter, OpenAI-compatible endpoints |
-| Speech: speech-to-text | `/v1/audio/transcriptions` | OpenAI, Azure OpenAI / Foundry, Groq, Mistral, OpenRouter, OpenAI-compatible endpoints |
-| Files | `/v1/files` | OpenAI, Azure OpenAI / Foundry, OpenRouter, xAI, Mistral, Anthropic |
+| Model type | Providers |
+|---|---|
+| Text (native Bedrock Runtime) | AWS Bedrock |
+| Embeddings | OpenAI, Azure OpenAI / Foundry, AWS Bedrock, Vertex AI, Mistral, Cohere, IBM watsonx.ai, OpenAI-compatible endpoints |
+| Reranking | Cohere |
+| Images | OpenAI, Azure OpenAI / Foundry, OpenRouter, OpenAI-compatible endpoints |
+| Speech (text-to-speech, speech-to-text) | OpenAI, Azure OpenAI / Foundry, Groq, Mistral, OpenRouter, OpenAI-compatible endpoints |
+| Files | OpenAI, Azure OpenAI / Foundry, OpenRouter, xAI, Mistral, Anthropic |
 
 ## Providers
 
-- OpenAI
-- Anthropic
-- Azure OpenAI / Foundry
-- AWS Bedrock
-- Amazon SageMaker
-- Google AI Studio
-- Vertex AI
-- Mistral
-- Groq
-- DeepSeek
-- xAI
-- Cerebras
-- OpenRouter
-- Cohere
-- Moonshot AI
-- IBM watsonx.ai
-- DigitalOcean
-
-Any OpenAI-compatible endpoint also works (vLLM, Ollama, LM Studio, …).
-
-What each one needs is in [Model providers](https://docs.neuraltrust.ai/trustgate/registry/models).
+OpenAI, Anthropic, Azure OpenAI / Foundry, AWS Bedrock, Amazon SageMaker, Google
+AI Studio, Vertex AI, Mistral, Groq, DeepSeek, xAI, Cerebras, OpenRouter, Cohere,
+Moonshot AI, IBM watsonx.ai, DigitalOcean. Any OpenAI-compatible endpoint (vLLM,
+Ollama, LM Studio, …) also works. Per-provider requirements:
+[Model providers](https://docs.neuraltrust.ai/trustgate/registry/models).
 
 ## Policies
 
-A policy is attached to applications, or to all traffic, and runs in ordered
-stages before and after the request and the response, including on each streamed chunk.
+A policy is attached to applications or to all traffic and runs in ordered
+stages before and after the request and response, including each streamed chunk.
 
 | Group | Policies |
 |---|---|
@@ -78,11 +59,10 @@ stages before and after the request and the response, including on each streamed
 | Tool governance | Tool Injection |
 | Guardrails | TrustGuard, OpenAI Moderation, Azure Content Safety, AWS Bedrock Guardrail, Google Model Armor, Alinia, Regex Replace |
 
-Most policies can enforce or observe (a dry run that still records);
-Per-Tool Rate Limiter and Tool Injection only enforce, and Rate Limiter can also
-throttle. Model Allowlist and Tool Allowlist run like any other policy but are not
-returned by `GET /v1/policies-catalog`. Reference:
-[Policies](https://docs.neuraltrust.ai/trustgate/policies/overview).
+Most policies enforce or observe (a dry run that still records); Per-Tool Rate
+Limiter and Tool Injection only enforce, and Rate Limiter can also throttle.
+Model Allowlist and Tool Allowlist are not returned by `GET /v1/policies-catalog`.
+Reference: [Policies](https://docs.neuraltrust.ai/trustgate/policies/overview).
 
 ## MCP policy scope
 
@@ -99,21 +79,19 @@ consumer. The optional `mcp_scope` field narrows it, so one policy can cover
 
 Destination (`registry_ids`, `tools`) and principal (`groups`) combine with AND
 inside one policy; an empty list means "any". Across policies the result is the
-union. A policy scoped to one tool replaces the registry-wide policy of the
-same slug on that tool only where it applies to the caller; every other slug
-keeps running. There is no `users` dimension, and a request that carries one is
-rejected with 422. On LLM and A2A consumers the destination fields are never
-accepted (422 on attach) and `groups` does not gate. Callers that authenticate
-with an API key are not gated by `groups`. Without `mcp_scope` the policy runs
-consumer-wide.
+union. A policy scoped to one tool replaces the registry-wide policy of the same
+slug on that tool only where it applies to the caller; other slugs keep running.
+There is no `users` dimension (422). On LLM and A2A consumers destination fields
+are rejected (422 on attach) and `groups` does not gate. API-key callers are not
+gated by `groups`. Without `mcp_scope` the policy runs consumer-wide.
 
 ## Sessions
 
-Every proxied LLM request gets one session id, treated as the id of the
-conversation. It is echoed in the `X-Session-Id` response header and is used by
-telemetry (`trustgate.session_id`), the TrustGuard plugin and the session store
-that threads OpenAI Responses turns (`previous_response_id`). Sessions are on by
-default; `session_config.enabled: false` turns them off.
+Every proxied LLM request gets one session id (the conversation id), echoed in
+the `X-Session-Id` response header and used by telemetry (`trustgate.session_id`),
+the TrustGuard plugin and the session store that threads OpenAI Responses turns
+(`previous_response_id`). On by default; `session_config.enabled: false` turns
+it off.
 
 The first valid value wins, in this order: the configured header
 (`session_config.header_name`, default `X-Session-Id`); well-known client
@@ -129,17 +107,16 @@ stateless request: it is echoed but hidden from telemetry and the session store.
 
 ## Pricing and cost
 
-Prices are USD per token. An LLM registry's `pricing` field sets contract
-rates: `overrides` gives absolute per-token rates for exact model slugs or `*`
-globs (the most specific match wins), and `discount` is the fraction off the
-models.dev list price (`0.2` is 20% off, not a multiplier), used only when no
-override matches. Rates resolve as: the `custom_pricing` of the LLM Budget
-policy (that policy only), a registry override, the registry discount applied
-to the models.dev price, the models.dev price, otherwise unpriced (no `cost` on
-the event). The registry that served the request is the one that applies.
+Prices are USD per token. An LLM registry's `pricing` field sets contract rates:
+`overrides` gives absolute per-token rates for exact model slugs or `*` globs
+(most specific match wins); `discount` is the fraction off the models.dev list
+price (`0.2` is 20% off, not a multiplier), used only when no override matches.
+Rates resolve in order: the LLM Budget policy's `custom_pricing` (that policy
+only), a registry override, the registry discount on the models.dev price, the
+models.dev price, otherwise unpriced (no `cost` on the event). The registry that
+served the request applies.
 
-Cached prompt tokens bill at `cache_read` and `cache_write` rates; an unset
-cache rate bills at the plain input rate, and an explicit `0` is honoured.
-TrustGate computes no monthly invoice: summing `cost.total_usd` over telemetry
-events estimates spend, and matches the provider's invoice only if the
-registry `pricing` matches the rates actually billed.
+Cached prompt tokens bill at `cache_read` and `cache_write` rates; an unset rate
+bills at the plain input rate, an explicit `0` is honoured. TrustGate computes no
+invoice: summing `cost.total_usd` over telemetry estimates spend and matches the
+provider's invoice only if registry `pricing` matches the rates actually billed.

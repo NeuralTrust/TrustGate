@@ -83,16 +83,7 @@ Commit subjects follow Conventional Commits and branches are named `<type>/<slug
 
 The planes, how they connect and the full code layout are in [`docs/architecture/README.md`](docs/architecture/README.md).
 
-The codebase follows a **hexagonal architecture**:
-
-```
-pkg/domain/     # entities, value objects, port interfaces
-pkg/app/        # application services (use cases)
-pkg/infra/      # adapters: providers, plugins, database, telemetry
-pkg/api/        # HTTP handlers
-pkg/server/     # Server wiring
-pkg/container/  # dig DI modules
-```
+The codebase follows a **hexagonal architecture** (`domain`, `app`, `infra`, `api`, `server`, `container`; layout in the link above).
 
 Key principles:
 - Dependencies point inward (`domain` does not import `app`, `infra` or `api`)

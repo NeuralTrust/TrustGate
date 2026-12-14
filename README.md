@@ -37,18 +37,11 @@ applications, AI agents, LLM providers and MCP servers.
 ## Overview
 
 Applications, coding agents and autonomous agents call TrustGate instead of
-calling providers, tool servers and other agents directly. TrustGate identifies
-the caller, decides where the call may go and which policies apply, and records
-what happened.
-
-| Traffic | Plane | What clients reach through it |
-|---|---|---|
-| **LLM** | Proxy `:8081` | 17 model providers, through the API dialect the client already speaks. |
-| **MCP** | MCP `:8082` | Upstream MCP servers and OpenAPI services exposed as tools, aggregated behind one endpoint. |
-| **Agents** | Agent `:8084` | Other agents over A2A (0.3 and 1.0), with pinned cards, task ownership and delegated identity. |
-
-All three share one admin API (`:8080`), one identity model, one policy engine
-and one telemetry pipeline.
+calling providers, tool servers and other agents directly; it identifies the
+caller, decides where the call may go and which policies apply, and records what
+happened. Three planes (LLM proxy `:8081`, MCP `:8082`, Agent `:8084`) share one
+admin API (`:8080`), identity model, policy engine and telemetry pipeline. See the
+[overview](docs/overview.md).
 
 ## Key features
 
@@ -86,8 +79,7 @@ touch, secure and govern the traffic, then run it in production.
 - **Yours to run.** Self-hosted and open source: one binary that runs each plane as
   its own process, backed by Postgres and Redis.
 
-More detail, and the defaults TrustGate ships with, are in the
-[overview](docs/overview.md).
+Defaults: [overview](docs/overview.md).
 
 ## Getting started
 
@@ -146,17 +138,8 @@ TypeScript, the Anthropic SDK, a Go client, and Cursor over MCP.
 TrustGate supports 17 model providers, and any OpenAI-compatible endpoint
 (vLLM, Ollama, LM Studio and similar).
 
-<table align="center">
-  <tr><td align="center">OpenAI</td><td align="center">Anthropic</td><td align="center">Azure OpenAI / Foundry</td></tr>
-  <tr><td align="center">AWS Bedrock</td><td align="center">Amazon SageMaker</td><td align="center">Google AI Studio</td></tr>
-  <tr><td align="center">Vertex AI</td><td align="center">Mistral</td><td align="center">Groq</td></tr>
-  <tr><td align="center">DeepSeek</td><td align="center">xAI</td><td align="center">Cerebras</td></tr>
-  <tr><td align="center">OpenRouter</td><td align="center">Cohere</td><td align="center">Moonshot AI</td></tr>
-  <tr><td align="center">IBM watsonx.ai</td><td align="center">DigitalOcean</td><td></td></tr>
-</table>
-
-Provider configuration is in [Model providers](https://docs.neuraltrust.ai/trustgate/registry/models),
-and the full list is in the [provider reference](docs/reference.md#providers).
+The list is in the [provider reference](docs/reference.md#providers); configuration is in
+[Model providers](https://docs.neuraltrust.ai/trustgate/registry/models).
 
 ## Documentation
 

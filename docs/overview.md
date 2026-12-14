@@ -1,7 +1,6 @@
 # TrustGate overview
 
-A summary of what TrustGate does, its main capabilities and its defaults. Back
-to the [project README](../README.md) or the [documentation index](README.md).
+What TrustGate does, its capabilities and defaults. See the [README](../README.md) and the [documentation index](README.md).
 
 ## What TrustGate does
 

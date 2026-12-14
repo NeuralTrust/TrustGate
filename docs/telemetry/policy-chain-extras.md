@@ -4,394 +4,191 @@ The `trustgate.policy_chain` attribute of the metadata record (see the [OTLP met
 
 ## Streamed response inspection
 
-A policy that inspects a streamed response per block emits **one** policy-chain entry for
-the whole stream, not one per block. Its `extras` carry a `streaming` object, written once
-when the stream ends because span extras are replaced rather than merged — a per-block
-write would leave only the last block's account of a response that took several.
-
-Several streaming policies can inspect the same response, and each gets its own entry. The
-**Scope** column says whether a key answers for that policy or for the response as a
-whole. A per-stream key repeats, byte for byte, on every entry of the same stream: sum a
-per-policy key across entries, never a per-stream one.
+A policy that inspects a streamed response per block emits **one** policy-chain entry for the whole stream, with a `streaming` object in `extras` written once when the stream ends (span extras are replaced, not merged). Several streaming policies can inspect the same response, each with its own entry. **Scope** says whether a key answers for that policy or the whole response: a per-stream key repeats on every entry of the stream, so sum per-policy keys across entries, never per-stream ones.
 
 | Key | Scope | Meaning |
 |-----|-------|---------|
 | `streaming.enabled` | stream | The leg ran with per-block inspection. Always `true` when the object is present |
-| `streaming.stream_id` | stream | Correlates the evaluate calls of this response leg. Derived from the trace id; distinct from `session_id`, which spans the conversation |
+| `streaming.stream_id` | stream | Correlates the evaluate calls of this response leg. Derived from the trace id; distinct from `session_id` |
 | `streaming.evals_total` | stream | Blocks handed to the chain |
-| `streaming.chunked_blocks` | policy | Additive, absent when none. Blocks larger than the entry's window that were screened in chunks of it (at most 8 per block, four in flight); a block that would need more is cut in a mode that blocks, as `input_too_large` / `chunk_limit`, and is not counted. `trustguard` is not split: it bounds its own payload and is sent the block whole (a block above 65,536 bytes is `stream_block_too_large`). Only the chunk that reaches the end of the block is final, and the chunks share the block's position in the stream. The chunks are read through the same rules as a buffered evaluation (below) |
-| `streaming.guard_calls` | stream | Blocks that came back with a verdict. `evals_total - guard_calls` is the number that failed |
-| `streaming.guard_latency_ms_total` | policy | Time this policy spent deciding, summed over the stream's blocks. This is the value the entry's own `latency_ms` carries |
-| `streaming.guard_latency_ms_max` | stream | The slowest single block, measured across the chain |
-| `streaming.added_latency_ms` | stream | How long held text waited before reaching the client, summed over blocks. **Not** a policy's own cost and **not** gateway overhead — see below |
-| `streaming.final_pass` | stream | A block covering the end of the response was inspected. `false` means the tail went uninspected on this leg |
-| `streaming.cut_at_eval` | policy | The block at which the stream stopped, on the policy the stop is attributable to. `0` on every policy that did not cut, which is every observe-mode policy |
-| `streaming.cut_offset_chars` | policy | Characters the client had **already received** when the cut landed. Not what the provider had produced — this is the exposure the cut did not prevent, and the number `min_chars_between_evals` sets |
+| `streaming.chunked_blocks` | policy | Additive, absent when none. Blocks larger than the entry's window screened in chunks of it (at most 8 per block, four in flight); a block needing more is cut in a mode that blocks, as `input_too_large` / `chunk_limit`, and is not counted. `trustguard` is not split: it is sent the block whole (above 65,536 bytes: `stream_block_too_large`). Only the chunk reaching the end of the block is final; chunks share the block's stream position. Chunks are read by the buffered-evaluation rules (below) |
+| `streaming.guard_calls` | stream | Blocks that came back with a verdict; `evals_total - guard_calls` is the number that failed |
+| `streaming.guard_latency_ms_total` | policy | Time this policy spent deciding, summed over blocks; the value the entry's `latency_ms` carries |
+| `streaming.guard_latency_ms_max` | stream | Slowest single block, across the chain |
+| `streaming.added_latency_ms` | stream | How long held text waited before reaching the client, summed over blocks. **Not** a policy's own cost nor gateway overhead (below) |
+| `streaming.final_pass` | stream | A block covering the end of the response was inspected; `false` means the tail went uninspected on this leg |
+| `streaming.cut_at_eval` | policy | Block at which the stream stopped, on the policy the stop is attributable to; `0` on every policy that did not cut (every observe-mode policy) |
+| `streaming.cut_offset_chars` | policy | Characters the client had **already received** when the cut landed: the exposure the cut did not prevent, which `min_chars_between_evals` sets |
 | `streaming.degraded_reason` | stream | Why one block was released without the verdict the policy asked for |
 | `streaming.fallback_reason` | stream | Why per-block inspection stopped for the rest of the stream |
 
-Every key is emitted even when zero. Once the object is present a zero is an answer — "no
-cut", "no degradation" — and dropping it would make an absent key ambiguous with a leg
-that never reported.
+Every key is emitted even when zero, so a zero ("no cut", "no degradation") is distinguishable from a leg that never reported.
 
-Rules for these entries:
+Rules:
 
-- **Only policies that take part in per-block inspection get an entry.**
-  Every policy of a streaming-capable plugin that acts on the response takes part: the
-  request decides whether the response streams, and `streaming.enabled` does not opt a
-  policy out: a stored `streaming.enabled` (`false` or `true`) is accepted and has no
-  effect, and a write that newly sets it to `false` is rejected (422 `validation_failed`).
-  A policy that does not act on the
-  response is not walked per block, so it writes no streamed entry with no decision. Its
-  settings failing to parse cannot fail the blocks of a stream other policies inspect.
-- **A cut on a failure is the failing policy's.** When a block's call fails and
-  the stream resolves it as `fail_closed`, `cut_at_eval` lands on the policy whose call
-  failed, not on a policy that masked the same block. Only a rewriter that asks for it
-  (`regex_replace` by default), a guardrail's `input` failure, or an `availability` failure of a
-  guardrail whose `failure_mode` is `closed` can cause that cut. A mask that could not be applied is still the masking policy's cut.
-- **A masked stream says so.** An enforcing policy whose mask reached the client reports
-  the same decision as its buffered leg: `transformed` (`trustguard`) or `anonymized`
-  (`bedrock_guardrail`, `google_model_armor`).
-  `regex_replace` in observe mode reports `observed`, not `rewritten`.
-- **Per-response metrics are recorded once per plugin.** The policy that reports the
-  stream is chosen per plugin (the one that cut, else the first in the chain), so
-  `trustguard_stream_*` is written whenever a TrustGuard policy inspected the stream, even
-  when another plugin cut it or came first.
+- **Only policies that take part in per-block inspection get an entry.** Every policy of a streaming-capable plugin that acts on the response takes part: the request decides whether the response streams. A stored `streaming.enabled` (`true` or `false`) is accepted and has no effect; a write that newly sets it to `false` is rejected (422 `validation_failed`). A policy that does not act on the response writes no streamed entry, and its settings failing to parse cannot fail the blocks other policies inspect.
+- **A cut on a failure is the failing policy's.** When a block's call fails and the stream resolves it as `fail_closed`, `cut_at_eval` lands on the policy whose call failed, not one that masked the same block. Only these cause that cut: a rewriter that asks for it (`regex_replace` by default), a guardrail's `input` failure, or an `availability` failure of a guardrail with `failure_mode: closed`. A mask that could not be applied is still the masking policy's cut.
+- **A masked stream says so.** An enforcing policy whose mask reached the client reports the buffered leg's decision: `transformed` (`trustguard`) or `anonymized` (`bedrock_guardrail`, `google_model_armor`). `regex_replace` in observe mode reports `observed`, not `rewritten`.
+- **Per-response metrics are recorded once per plugin**, by the policy that reports the stream (the one that cut, else the first in the chain), so `trustguard_stream_*` is written whenever a TrustGuard policy inspected the stream, even if another plugin cut it or came first.
 
-### `added_latency_ms` and `guard_latency_ms_total` are different quantities
+### `added_latency_ms` vs `guard_latency_ms_total`
 
-They are not two views of one number and neither bounds the other. Only
-`guard_latency_ms_total` is what the policy chain cost, and it is the one the entry's
-`latency_ms` carries; `added_latency_ms` answers a different question and belongs on no
-latency ledger.
+Different quantities; neither bounds the other. Only `guard_latency_ms_total` is policy-chain cost (the entry's `latency_ms`). `added_latency_ms` is charged from when the oldest unreleased event arrived to when a flush released it, summed over blocks that released something; each term is block fill (the provider generating the rest of the block) plus the verdict round trip, so it is a sum of per-block worst cases, not a delay added to the request.
 
-`added_latency_ms` is charged from the moment the oldest unreleased event arrived to the
-moment a flush released it, summed over the blocks that released something. Between those
-two moments the gateway is still pulling from the provider, so each term is **block fill
-plus the verdict's round trip** — and block fill is the provider generating the rest of
-the block. It is therefore a sum of per-block worst cases, not a delay added to the
-request: within a block only the first event waits the whole term and the last waits
-almost nothing.
+- **Do not add it to `gateway_ms` or treat it as gateway overhead**: most of it is provider time already in `provider_ms` (double-subtraction).
+- **It can be `0` against a real hold**: it is charged only where a flush released something, so a head block that released nothing, a mid-stream cut whose last verdict released nothing, and a client disconnect all report `0`. Zero means "nothing was handed over after waiting", not "nothing waited".
 
-Two consequences:
+### Tokens
 
-- **Do not add it to `gateway_ms`, and do not treat it as gateway overhead.** Most of it
-  is provider time already counted in `provider_ms`; adding it back is the
-  double-subtraction the per-entry `latency_ms` exists to prevent.
-- **`added_latency_ms` can be `0` against a real hold.** It is charged only where a flush
-  released something, so a head-of-stream block that released nothing, a mid-stream cut
-  whose last verdict released nothing, and a client that disconnected all report `0` with
-  a non-zero round trip behind them. A zero here means "nothing was ever handed over after
-  waiting", not "nothing waited".
-
-Tokens. `degraded` is per block and recoverable; `fallback` retires inspection for the
-rest of the stream; `skip_reason` says the leg never inspected anything at all:
+`degraded` is per block and recoverable; `fallback` retires inspection for the rest of the stream; `skip_reason` says the leg never inspected anything.
 
 | Token | Field | Meaning |
 |-------|-------|---------|
-| `accumulation_cap` | `degraded_reason` | The payload crossed its size cap and the block was inspected against a tail window rather than the whole prefix. It fires by design above each plugin's window (`trustguard` 64 KiB, `alinia` 10,000 bytes, `google_model_armor` 56 KiB (57,344 bytes, which leaves room for the 8 KiB correlation prompt under the provider's 65,536-token limit), `openai_moderation` 32 KiB, `bedrock_guardrail` 8 KiB) |
-| `guard_timeout` | `degraded_reason` | A block's verdict did not arrive within the guard timeout and the held text was released uninspected |
-| `guard_error` | `degraded_reason` | A block's call failed for another reason (the provider rejected it, a transport error) and the held text was released uninspected. |
-| `tool_input_uninspected` | `degraded_reason` | A native Amazon Bedrock stream released a tool call without its input having been read by the policies as a text of its own: the call outgrew the hold (the configured hold, `BEDROCK_NATIVE_TOOL_HOLD`, 30 seconds by default, or the bytes the guard keeps), the stream ended before it closed, another frame sat inside it, its start had already been released, or its model family's tool calls are not understood. The call is not cut. It stays the reason of the stream when a later `accumulation_cap`, `guard_timeout` or `guard_error` would have replaced it |
+| `accumulation_cap` | `degraded_reason` | Payload crossed its size cap; the block was inspected against a tail window, not the whole prefix. Fires by design above each plugin's window (`trustguard` 64 KiB, `alinia` 10,000 bytes, `google_model_armor` 56 KiB (57,344 bytes, leaving room for the 8 KiB correlation prompt under the 65,536-token limit), `openai_moderation` 32 KiB, `bedrock_guardrail` 8 KiB) |
+| `guard_timeout` | `degraded_reason` | A block's verdict did not arrive within the guard timeout; held text was released uninspected |
+| `guard_error` | `degraded_reason` | A block's call failed otherwise (provider rejection, transport error); held text was released uninspected |
+| `tool_input_uninspected` | `degraded_reason` | A native Amazon Bedrock stream released a tool call without the policies reading its input as a text: the call outgrew the hold (`BEDROCK_NATIVE_TOOL_HOLD`, 30 seconds by default, or the bytes the guard keeps), the stream ended before it closed, another frame sat inside it, its start was already released, or its model family's tool calls are not understood. The call is not cut. It stays the stream's reason even if a later `accumulation_cap`, `guard_timeout` or `guard_error` would replace it |
 | `segmentation_unavailable` | `fallback_reason` | Consecutive failures retired per-block inspection. The buffered `post_response` pass still audits the whole response |
-| `client_disconnected` | `fallback_reason` | The client stopped reading. Inspection stops; no further calls are issued |
-| `entry_retired` | `fallback_reason` | Published on **one** entry's span: that policy failed on consecutive blocks and stopped being called for the rest of the stream. The other policies keep inspecting every block, so it is the entry's own reason, not the stream's (see [External guardrail failures](#external-guardrail-failures)) |
-| `provider_not_streaming` | `skip_reason` | The leg ran with per-block inspection and no block ever closed. Emitted with `skipped: true`, so it is distinguishable from a stream inspected and found clean. The token names the common cause but not the only one: a response that did stream and was wholly opaque — no assistant text, reasoning or tool call to close a block on — reports it too |
-| `inspected_as_stream` | `skip_reason` | The `pre_response` leg of a streamed LLM response whose policy inspects it block by block. The leg runs with headers only and hands the response to the stream guard, which writes its own entry. Emitted with `skipped: true`, but it is not a coverage gap: the response is inspected block by block. Only `trustguard` audits it again on `post_response`, and only when the final block was not evaluated in full; the other streaming-capable plugins have no `post_response` stage |
-| `streaming_stage_mismatch` | `skip_reason` | The leg does not handle this response mode: a streamed `pre_response` whose policy does not inspect the response per block (and every MCP streamed leg), or a buffered `post_response`. Another leg handles the response |
-| `no_inspectable_output` | `skip_reason` | A buffered `pre_response` leg whose upstream answered with a non-2xx status (an error envelope, an error page from a proxy in front of it, a throttle): it carries no completion. Emitted by `bedrock_guardrail`, `google_model_armor`, `openai_moderation` and `trustguard` with `skipped: true`. Not a coverage gap: there was no model output to inspect. |
-| `undecodable_response` | `skip_reason` | A 2xx buffered response whose body no adapter reads as a completion, such as the audio bytes of a speech route. Emitted by `bedrock_guardrail`, `google_model_armor`, `openai_moderation` and `trustguard` with `skipped: true`. A coverage gap only when the body was a completion in a shape no adapter reads; binary media is not |
-| `no_inspectable_input` | `skip_reason` | A request with no text for the guardrail to judge: an empty body, or a route that carries no chat (image generation, audio and file routes), whose body is not chat JSON. Emitted by `alinia`, `azure_content_safety`, `bedrock_guardrail`, `google_model_armor`, `openai_moderation` and `trustguard` with `skipped: true`. Not a failure and not counted as one; the route is outside what these plugins inspect. A malformed body on a chat route is still `decode_failed` |
-| `empty_response_body` | `skip_reason` | A buffered response leg that arrived with no body, so there was nothing to send to the guard |
-| `stream_cut` | `skip_reason` | The `post_response` leg of a stream the stream guard cut mid-way. What was delivered ends on the cut terminator and nothing after the cut reached the client; the guard's own entry already reports `blocked`, so the truncated body is not inspected again. Emitted with `skipped: true`, but it is not a coverage gap. A stream that degrades or whose client disconnects without a cut keeps its `post_response` audit unless its final block was inspected in full (`stream_final_inspected`) |
-| `stream_final_inspected` | `skip_reason` | The `post_response` leg of a stream whose final block the stream guard already evaluated in full under the same policy entry: every entry answered and the call carried the whole accumulated text. The drained body is that text, so it is not evaluated again (a second pass only duplicated the output row). Emitted with `skipped: true`, but it is not a coverage gap. A stream whose final block was not evaluated in full (degraded, failed call, accumulation cap) keeps its `post_response` audit |
+| `client_disconnected` | `fallback_reason` | Client stopped reading; inspection stops, no further calls |
+| `entry_retired` | `fallback_reason` | On **one** entry's span: that policy failed on consecutive blocks and is no longer called for the stream. Others keep inspecting (see [External guardrail failures](#external-guardrail-failures)) |
+| `provider_not_streaming` | `skip_reason` | The leg ran with per-block inspection and no block ever closed. Emitted with `skipped: true`, distinguishable from a clean inspected stream. Also reported by a streamed response that was wholly opaque (no assistant text, reasoning or tool call to close a block on) |
+| `inspected_as_stream` | `skip_reason` | `pre_response` leg of a streamed LLM response inspected block by block: the leg runs with headers only and hands the response to the stream guard, which writes its own entry. `skipped: true`, not a coverage gap. Only `trustguard` audits again on `post_response`, and only when the final block was not evaluated in full; other streaming-capable plugins have no `post_response` stage |
+| `streaming_stage_mismatch` | `skip_reason` | The leg does not handle this response mode: a streamed `pre_response` whose policy does not inspect per block (and every MCP streamed leg), or a buffered `post_response`. Another leg handles it |
+| `no_inspectable_output` | `skip_reason` | Buffered `pre_response` leg whose upstream answered non-2xx (error envelope, proxy error page, throttle): no completion. Emitted by `bedrock_guardrail`, `google_model_armor`, `openai_moderation`, `trustguard` with `skipped: true`. Not a coverage gap |
+| `undecodable_response` | `skip_reason` | 2xx buffered response whose body no adapter reads as a completion (e.g. speech-route audio). Same four plugins, `skipped: true`. A gap only when the body was a completion in a shape no adapter reads |
+| `no_inspectable_input` | `skip_reason` | Request with no text to judge: an empty body, or a route with no chat (image generation, audio, file routes). Emitted by `alinia`, `azure_content_safety`, `bedrock_guardrail`, `google_model_armor`, `openai_moderation`, `trustguard` with `skipped: true`. Not a failure; outside what these plugins inspect. A malformed body on a chat route is still `decode_failed` |
+| `empty_response_body` | `skip_reason` | A buffered response leg with no body to send to the guard |
+| `stream_cut` | `skip_reason` | `post_response` leg of a stream the guard cut mid-way: the delivered body ends on the cut terminator and the guard's entry already reports `blocked`, so it is not inspected again. `skipped: true`, not a gap. A stream that degrades or whose client disconnects without a cut keeps its `post_response` audit unless its final block was inspected in full (`stream_final_inspected`) |
+| `stream_final_inspected` | `skip_reason` | `post_response` leg of a stream whose final block the guard already evaluated in full under the same entry (every entry answered, the call carried the whole accumulated text), so the drained body is not evaluated again. `skipped: true`, not a gap. A final block not evaluated in full (degraded, failed call, accumulation cap) keeps its `post_response` audit |
 
-**A cut is not always a verdict.** When the stream's `on_error` is `fail_closed`, a call that
-fails outright stops the stream too, and that stop is reported the way a verdict's is:
-`cut_at_eval` names the block and the decision is `blocked`, on every policy that could
-have blocked. Nothing in `degraded_reason` marks it — fail_closed does not degrade, it
-stops — so the tell is `guard_calls` short of `evals_total` on a leg with a cut. Read
-`cut_at_eval` as "the block at which the stream stopped", not "the block whose verdict
-stopped it". A failed call cuts the stream in three cases: a rewriter that asks
-for it (`regex_replace`, whose stream leg fails closed by default), a guardrail whose
-failure depends on the content of the block (see *External guardrail failures*), and an
-`availability` failure of a guardrail whose `failure_mode` is `closed`. Each is
-recorded `failed_closed` on the policy that authored the cut. Otherwise a guardrail whose
-provider is unavailable fails open.
+**A cut is not always a verdict.** When the stream's `on_error` is `fail_closed`, a call that fails outright stops the stream and is reported like a verdict: `cut_at_eval` names the block and the decision is `blocked` on every policy that could have blocked. Nothing in `degraded_reason` marks it (fail_closed stops rather than degrades), so the tell is `guard_calls` short of `evals_total` on a leg with a cut. Read `cut_at_eval` as the block at which the stream stopped. A failed call cuts the stream in three cases: a rewriter that asks for it (`regex_replace`, failing closed by default on its stream leg), a guardrail failure depending on the block's content (see [External guardrail failures](#external-guardrail-failures)), and an `availability` failure of a guardrail with `failure_mode: closed`. Each is recorded `failed_closed` on the policy that authored the cut. Otherwise a guardrail whose provider is unavailable fails open.
 
 ### What can reach the client before a verdict
 
-Per-block inspection holds text; it does not recall it. Each block is held until the
-policies' verdicts on it return, and each call carries the prefix produced so far (bounded
-as below), so text a verdict refuses is not released — except in the cases listed below.
-What a cut cannot do is take back what earlier verdicts already cleared: when it lands, the
-client has read `streaming.cut_offset_chars` characters. That number, not any setting, is
-the exposure a given response had.
+Per-block inspection holds text; it does not recall it. Each block is held until the policies' verdicts return, and each call carries the prefix produced so far (bounded below), so text a verdict refuses is not released, except in the cases listed below. A cut cannot take back what earlier verdicts cleared: the client has read `streaming.cut_offset_chars` characters, which is the exposure a response had.
 
-The settings decide how much is held at a time, which is what a verdict can still stop:
+Settings decide how much is held at a time:
 
-- **Head.** Nothing is written until the head has a verdict. The head closes on
-  `head_chars` of inspectable text (400 by default), on the terminal event, or on the
-  held-bytes ceiling (1 MiB), and an open tool call extends it. A block at the head ends the
-  stream as a block after it does, before any of the text is written: an HTTP 200 that
-  carries only the events that open the message, then the cut, with `cut_at_eval` 1 and
-  `cut_offset_chars` 0. A refusal that is not a verdict on the content (the guard could not
-  be consulted, a guardrail that could not inspect the text and found nothing, a mask the
-  stream cannot apply, a guard's plan limit) is still an HTTP status with no byte sent.
-- **Blocks.** After the head, a block closes on the terminal event; on the first event
-  that arrives once `max_hold_ms` has passed since the block opened (800 ms by default;
-  500 ms for `openai_moderation` and `regex_replace`); once it carries
-  `min_chars_between_evals` (2048 by default; 1024 for `openai_moderation`); or once it
-  holds 1 MiB. There is no timer: the gate is checked as events arrive. An open native
-  tool call keeps the block open past `max_hold_ms`.
-- **Payload.** The prefix a call carries is bounded by each plugin's window, which a
-  `max_accumulated_bytes` setting can lower but never raise: `trustguard` 64 KiB,
-  `google_model_armor` 56 KiB, `openai_moderation` 32 KiB, `alinia` 10,000 bytes,
-  `bedrock_guardrail` 8 KiB, `regex_replace` 256 KiB. The stream runs on the largest window any participant asks for
-  and reports `degraded_reason: accumulation_cap` once it is crossed; a policy with a
-  smaller window is narrowed to its own on every block without that reason being reported,
-  so beside a `trustguard` policy a `bedrock_guardrail` one sees only the most recent 8 KiB.
-  A block whose own new text is larger than a policy's window is screened in chunks of that
-  window (`streaming.chunked_blocks`); a block that would need more than 8 chunks is cut in a
-  mode that blocks. `trustguard` is never split: a block above its 64 KiB window is refused
-  as `stream_block_too_large`.
+- **Head.** Nothing is written until the head has a verdict. It closes on `head_chars` of inspectable text (400 default), the terminal event, or the held-bytes ceiling (1 MiB); an open tool call extends it. A block at the head ends the stream before any text is written: HTTP 200 with only the message-opening events, then the cut, `cut_at_eval` 1, `cut_offset_chars` 0. A refusal that is not a verdict on the content (guard not consultable, a guardrail that could not inspect and found nothing, an unappliable mask, a guard's plan limit) is an HTTP status with no byte sent.
+- **Blocks.** After the head, a block closes on the terminal event; on the first event arriving once `max_hold_ms` has passed since the block opened (800 ms default; 500 ms for `openai_moderation` and `regex_replace`); once it carries `min_chars_between_evals` (2048 default; 1024 for `openai_moderation`); or at 1 MiB. There is no timer: the gate is checked as events arrive. An open native tool call keeps the block open past `max_hold_ms`.
+- **Payload.** The prefix a call carries is bounded by each plugin's window, which `max_accumulated_bytes` can lower but never raise: `trustguard` 64 KiB, `google_model_armor` 56 KiB, `openai_moderation` 32 KiB, `alinia` 10,000 bytes, `bedrock_guardrail` 8 KiB, `regex_replace` 256 KiB. The stream runs on the largest window any participant asks for and reports `degraded_reason: accumulation_cap` once crossed; a policy with a smaller window is narrowed to its own on every block without that reason (beside a `trustguard` policy, a `bedrock_guardrail` one sees only the latest 8 KiB). A block whose new text exceeds a policy's window is screened in chunks (`streaming.chunked_blocks`); one needing more than 8 chunks is cut in a mode that blocks. `trustguard` is never split: a block above 64 KiB is refused as `stream_block_too_large`.
 
-Larger blocks keep more text held while the guard decides, so less of a passage that only
-reads as refusable as a whole — a value split across two blocks, an answer whose first part
-looks benign — is already out when the verdict lands. The cost is latency the client sees
-(`streaming.added_latency_ms`). Smaller blocks (`min_chars_between_evals` down to 256,
-`max_hold_ms` down to 50 ms) release text sooner and make more calls per response
-(`streaming.evals_total`, `streaming.guard_calls`), which is engine cost, and they leave
-more of such a passage delivered before it is refused. A short, fast response gets a head
-block and a final block and no verdict in between: everything after the head is held
-until the final verdict. The bounds are declared in [`pkg/infra/plugins/pluginutil/streaming.go`](../../pkg/infra/plugins/pluginutil/streaming.go)
-and mirrored by [`pkg/infra/plugins/trustguard/config.go`](../../pkg/infra/plugins/trustguard/config.go).
+Larger blocks keep more text held while the guard decides (less of a split-across-blocks value already out when the verdict lands) at the cost of client-visible latency (`added_latency_ms`). Smaller blocks (`min_chars_between_evals` down to 256, `max_hold_ms` down to 50 ms) release sooner and make more calls per response (`evals_total`, `guard_calls`), leaving more of such a passage delivered before refusal. A short, fast response gets a head block and a final block and no verdict in between. Bounds are declared in [`pkg/infra/plugins/pluginutil/streaming.go`](../../pkg/infra/plugins/pluginutil/streaming.go) and mirrored by [`pkg/infra/plugins/trustguard/config.go`](../../pkg/infra/plugins/trustguard/config.go).
 
 Text leaves without the verdict a policy asked for in these cases:
 
-- **A guardrail's call fails on a block for its provider's availability** (timeout,
-  provider error, throttle). The failure is absorbed: the entry records
-  `decision: failed_open` with `failure_reason`, the block is released on the other
-  policies' verdicts, and after three consecutive failures that policy is retired for the
-  rest of the stream (`fallback_reason: entry_retired` on its entry) while the others keep
-  inspecting. A throttle, and an `input` failure, never count toward retiring it. No
-  `degraded_reason` is written for it. A head whose call fails this way is released the same
-  way. An `input` failure is not absorbed: it cuts the stream in a mode that blocks (see
-  above).
-- **The guard itself resolves a failure as `fail_open`** — an error the chain hands back
-  from a policy that asked for `fail_closed` (`regex_replace`) on a stream whose resolved
-  `on_error` is `fail_open` because a guardrail takes part. Then the block is released with
-  `degraded_reason` `guard_timeout` or `guard_error`, and three such failures in a row retire
-  per-block inspection for the rest of the stream (`fallback_reason:
-  segmentation_unavailable`): what follows is released block by block without any call.
-  Only `trustguard` policies audit it afterwards, on their buffered `post_response` pass; the
-  other streaming-capable plugins have no such pass.
-- `accumulation_cap` (`degraded_reason`): from that block on, verdicts cover only the most
-  recent `max_accumulated_bytes` of the response, not the whole prefix.
-- `tool_input_uninspected` (`degraded_reason`): a native Amazon Bedrock tool call was
-  released without its input being read.
-- `degraded_reason` holds one reason for the whole stream — the latest, except that
-  `tool_input_uninspected` is never replaced — not a count of degraded blocks.
-- `client_disconnected` (`fallback_reason`) releases nothing more, because nobody is
-  reading.
-- A policy cannot opt out of per-block inspection: every policy that acts on the
-  response inspects a streamed one block by block.
+- **A guardrail's call fails on a block for provider availability** (timeout, provider error, throttle). Absorbed: the entry records `decision: failed_open` with `failure_reason`, the block is released on the other policies' verdicts, and after three consecutive failures the policy is retired for the rest of the stream (`fallback_reason: entry_retired`) while others keep inspecting. A throttle and an `input` failure never count toward retiring. No `degraded_reason` is written. A head whose call fails this way is released the same way. An `input` failure is not absorbed: it cuts the stream in a mode that blocks.
+- **The guard itself resolves a failure as `fail_open`**: an error handed back from a policy that asked for `fail_closed` (`regex_replace`) on a stream whose resolved `on_error` is `fail_open` because a guardrail takes part. The block is released with `degraded_reason` `guard_timeout` or `guard_error`; three in a row retire per-block inspection (`fallback_reason: segmentation_unavailable`) and what follows is released without any call. Only `trustguard` policies audit afterwards, on their buffered `post_response` pass.
+- `accumulation_cap`: from that block on, verdicts cover only the latest `max_accumulated_bytes` of the response.
+- `tool_input_uninspected`: a native Amazon Bedrock tool call was released without its input being read.
+- `degraded_reason` holds one reason for the whole stream (the latest, except `tool_input_uninspected` is never replaced), not a count.
+- `client_disconnected` releases nothing more.
+- A policy cannot opt out of per-block inspection.
 
-**`status.reason` does not name a stream cut.** It is set on the error path only
-(`writeProxyError`), and a block on a stream is never an error response: at the head as
-after it, the response is an HTTP 200 whose `status.reason` is empty. On the wire the
-response ends with the dialect's content-filter terminator, and on the event the cut is
-visible only through `streaming.cut_at_eval` (1 when the block landed on the head).
-Charting cuts means reading that field, not `status.reason` or the status code. Only a
-refusal at the head that is not a block (above) carries a reason.
+**`status.reason` does not name a stream cut.** It is set on the error path only (`writeProxyError`); a block on a stream is never an error response: at the head as after it, the response is HTTP 200 with empty `status.reason`, ending with the dialect's content-filter terminator. The cut is visible only through `streaming.cut_at_eval` (1 when the block landed on the head). Chart cuts by that field, not `status.reason` or the status code. Only a refusal at the head that is not a block carries a reason.
 
 ## External guardrail failures
 
-`alinia`, `azure_content_safety`, `bedrock_guardrail`, `google_model_armor` and `openai_moderation`
-record a failure to reach a verdict the same way. Every failure has a **class**, and the class
-decides what it costs. The only setting that changes that is `failure_mode: closed` (default `open`) on `trustguard`, `google_model_armor` and `alinia`, which makes an `availability` failure be refused in a mode that blocks like an `input` one while keeping its class. On `google_model_armor`, a timeout (`transport` / `timeout`) is decided by `timeout_failure_mode` instead, which follows `failure_mode` when it is empty.
+`alinia`, `azure_content_safety`, `bedrock_guardrail`, `google_model_armor` and `openai_moderation` record a failure to reach a verdict the same way. Every failure has a **class** that decides its cost. The only setting that changes this is `failure_mode: closed` (default `open`) on `trustguard`, `google_model_armor` and `alinia`: an `availability` failure is then refused in a mode that blocks like an `input` one, keeping its class. On `google_model_armor`, a timeout (`transport` / `timeout`) is decided by `timeout_failure_mode` instead, which follows `failure_mode` when empty.
 
 | `failure_class` | What it depends on | Examples | Enforce or throttle | Observe |
 |-----------------|--------------------|----------|---------------------|---------|
-| `availability` | The provider, the network, the deployment or the policy's own configuration | The provider is down, a timeout, a 5xx, a 429 on a single call, an exhausted account quota (an OpenAI `insufficient_quota` or `billing_hard_limit_reached`, an Azure "out of call volume quota": `config_invalid`, `provider_quota_exhausted`), missing or rejected credentials (401 or 403), a missing base URL, a stored configuration that cannot be used, a 4xx that names the configuration and not the content (a role that cannot be assumed, a guardrail version or identifier AWS refuses, on `bedrock_guardrail` any 4xx but a `ValidationException` naming the content (a guardrail the called region does not hold among them), a Model Armor resource name, a model or `api-version` the provider does not know: `config_invalid`, `provider_config_rejected`), a provider or format the gateway does not support (`config_invalid`, `unsupported_format`), a Model Armor template that does not enable a `block_on` filter, a URL attachment TrustGuard could not fetch, which is evaluated without it and still recorded as a failure (`verdict_incomplete`, `attachment_not_fetched`) | `failed_open`: the request is forwarded and the chain carries on (`failed_closed` with `failure_mode: closed`, above) | `failed_open` |
-| `input` | The content of the request itself | A chat body the gateway cannot decode, a request the provider refuses for what it carries (a 4xx that does not name the configuration, and is not credentials or throttling), an input above what the provider can inspect within its documented limits after splitting (`chunk_limit`, `chunk_budget` and `throttled_oversize`, below), a guardrail that judged only part of the text (`coverage_partial`), a Model Armor filter in `block_on` that was skipped, an intervention the plugin cannot explain, a TrustGuard 413 or text above 8 MiB, an anonymize that cannot be applied | `failed_closed`: the request is refused with HTTP 403 and the error type `guardrail_input_uninspectable` (on a native Amazon Bedrock route, an `AccessDeniedException`) | `failed_open`: observe never blocks, the failure is only recorded |
+| `availability` | Provider, network, deployment or the policy's own configuration | Provider down, timeout, 5xx, a 429 on a single call, an exhausted account quota (OpenAI `insufficient_quota` / `billing_hard_limit_reached`, Azure "out of call volume quota": `config_invalid`, `provider_quota_exhausted`), missing or rejected credentials (401/403), missing base URL, unusable stored configuration, a 4xx naming the configuration not the content (unassumable role, a guardrail version or identifier AWS refuses, on `bedrock_guardrail` any 4xx except a `ValidationException` naming the content (a guardrail the called region lacks included), a Model Armor resource name, a model or `api-version` the provider does not know: `config_invalid`, `provider_config_rejected`), unsupported provider or format (`config_invalid`, `unsupported_format`), a Model Armor template not enabling a `block_on` filter, a URL attachment TrustGuard could not fetch (evaluated without it, still recorded as a failure: `verdict_incomplete`, `attachment_not_fetched`) | `failed_open`: forwarded, chain carries on (`failed_closed` with `failure_mode: closed`) | `failed_open` |
+| `input` | The content of the request itself | A chat body the gateway cannot decode, a request the provider refuses for what it carries (a 4xx not naming the configuration, not credentials or throttling), input above what the provider can inspect after splitting (`chunk_limit`, `chunk_budget`, `throttled_oversize`, below), a guardrail that judged only part of the text (`coverage_partial`), a skipped Model Armor `block_on` filter, an intervention the plugin cannot explain, a TrustGuard 413 or text above 8 MiB, an anonymize that cannot be applied | `failed_closed`: refused with HTTP 403, error type `guardrail_input_uninspectable` (native Amazon Bedrock route: `AccessDeniedException`) | `failed_open`: observe never blocks, only records |
 
-Configuration problems and provider timeouts are classified as `availability`.
-A client cannot cause a timeout by growing the text of a stream, because each streamed
-evaluation sends at most a bounded tail window (the window of each plugin is listed under
-[What can reach the client before a verdict](#what-can-reach-the-client-before-a-verdict)).
-A non-2xx upstream response is recorded as `no_inspectable_output`. A 2xx response on a non-chat
-route, such as a speech route returning audio bytes, can be skipped as `undecodable_response`.
-Alinia records a buffered chat completion it cannot decode as `verdict_incomplete` with
-`failure_detail: undecodable_response`. This is an availability failure governed by `failure_mode`.
-An undecodable request on a route with no chat is skipped as `no_inspectable_input`.
+Configuration problems and provider timeouts are `availability`. A client cannot cause a timeout by growing a stream, since each streamed evaluation sends at most a bounded tail window (see [What can reach the client before a verdict](#what-can-reach-the-client-before-a-verdict)). A non-2xx upstream response is `no_inspectable_output`; a 2xx on a non-chat route (e.g. speech audio) can be `undecodable_response`. Alinia records an undecodable buffered chat completion as `verdict_incomplete` with `failure_detail: undecodable_response` (availability, governed by `failure_mode`). An undecodable request on a route with no chat is `no_inspectable_input`.
 
-The classification is made in one place, from the `failure_reason` and `failure_detail`
-below. A pair it does not name is `availability`, so a reason added later cannot start refusing
-traffic by omission. It is the request that is classified, not the provider: a client can steer an
-`input` failure (pad a prompt until a filter skips), so letting it through would hand any caller
-a way around the guardrail, while no client can cause an `availability` failure.
+The classification is made in one place from `failure_reason` and `failure_detail` (below). A pair it does not name is `availability`, so a reason added later cannot start refusing traffic by omission. The request is classified, not the provider: a client can steer an `input` failure (padding a prompt until a filter skips), so letting it through would give any caller a way around the guardrail, while no client can cause an `availability` failure.
 
-**How a chunked evaluation is read.** Every guardrail that splits a text, on the buffered legs and on a streamed block, reads its chunks through one precedence: a chunk that blocks wins (the lowest); then, lowest chunk first, a failure that is the content's (`input`), a chunk that never ran or that waited behind the request's own chunks and was cut by the evaluation's budget while no call was slow (`chunk_budget`), a throttle that the request's own calls caused (`throttled_oversize`), and last an availability failure; a mask that a chunk asked for is applied whatever the others came to.
+**How a chunked evaluation is read.** Every guardrail that splits a text, buffered or streamed, reads its chunks with one precedence: a blocking chunk wins (the lowest); then, lowest chunk first, a failure that is the content's (`input`), a chunk that never ran or waited behind the request's own chunks and was cut by the budget while no call was slow (`chunk_budget`), a throttle the request's own calls caused (`throttled_oversize`), and last an availability failure. A mask a chunk asked for is applied whatever the others came to.
 
-Two invariants decide the time and the throttle. First, **admission with headroom**: before any call a text is evaluated only when its estimate (one reserve per round of parallel calls, the first chunk being a round of its own because it is sent alone, or on `bedrock_guardrail` the chunks' reserves plus the waits the region's quota adds) is at most half of the evaluation's budget, so a provider that answers up to twice as slowly as the reserve never runs the budget out; above that it is refused before any call as `chunk_limit` (more chunks than the ceiling the budget admits) or, on `bedrock_guardrail` when the quota's waits are what push it over, `chunk_budget`. After admission, a chunk that was not started (less than a reserve of the budget left, the reserve being capped at a quarter of the budget) or that waited and was cut by the budget is `availability` only when some started chunk's call took longer than twice the reserve (the provider was slow), and `chunk_budget`, `input`, otherwise (the request's own size used the time while every call answered at its usual pace). The first chunk of every guardrail that sends chunks in parallel is sent alone and finishes, with its one retry, before the rest start, so a throttle on it can only come from traffic that is not the request's; and once a call has failed after taking longer than twice the reserve, or on its own timeout, no further chunk is started (the calls in flight run on), so a provider that hangs holds the request for about one call, not for the rounds the text would have taken. Second, **a throttle is the request's own doing** only when the first chunk answered without a throttle and a later chunk of the evaluation was throttled (it waited for a slot, or was sent beside its siblings), after the one retry a first-round chunk gets (the provider's `Retry-After` when it is at most half of the time left, otherwise a 250 ms backoff, never longer than the call's reserve and never counted as the provider's time, which is that of the longest single attempt); when the first chunk, which no sibling can have preceded, or the only chunk, is itself throttled after its retry, the provider is being throttled by traffic that is not the request's and every throttle of the evaluation is `availability`, as is every throttle on `bedrock_guardrail` (its calls are spaced under the provider's quota, so only other traffic causes one). A client that left (a cancelled context) is never `input`; a deadline that passed follows the budget rule. The overlap is 4,096 bytes except on Azure (2,000 UTF-16 units), so a secret (a PEM key, a service-account JSON of about 3.5 KB) lies whole in one chunk on every guardrail but Azure, where only a secret of up to 2,000 units does. Two things are not covered: a custom pattern longer than the overlap, and a context that a cut separates by more than the overlap.
+Two invariants decide time and throttle:
 
-Two limits of the chunked evaluation are known. First, **the lead-alone guarantee holds within one evaluation**: a throttle that the same request's earlier provider calls caused (a previous block of the stream, or the `pre_request` evaluation before `pre_response`) is read as other traffic and fails open, like any single-call throttle. Second, **in every mode a call that fails slow or times out stops the evaluation**, so in Observe the chunks not yet started are not screened.
+- **Admission with headroom.** Before any call, a text is evaluated only when its estimate (one reserve per round of parallel calls, the first chunk being a round of its own since it is sent alone; on `bedrock_guardrail`, the chunks' reserves plus the region quota's waits) is at most half the evaluation's budget, so a provider answering up to twice as slowly as the reserve never runs the budget out. Above that it is refused before any call as `chunk_limit` (more chunks than the budget admits) or, on `bedrock_guardrail` when quota waits push it over, `chunk_budget`. After admission, a chunk not started (less than a reserve left, the reserve capped at a quarter of the budget) or that waited and was cut by the budget is `availability` only when some started chunk's call took longer than twice the reserve (provider slow), otherwise `chunk_budget`, `input` (the request's size used the time). The first chunk of every parallel-sending guardrail is sent alone and finishes, with its one retry, before the rest start; once a call has failed after taking longer than twice the reserve, or on its own timeout, no further chunk is started (calls in flight run on), so a hung provider holds the request for about one call.
+- **A throttle is the request's own doing** only when the first chunk answered without a throttle and a later chunk was throttled (waited for a slot, or sent beside siblings), after the one retry a first-round chunk gets (the provider's `Retry-After` when at most half the time left, else 250 ms backoff, never longer than the call's reserve and never counted as provider time). When the first chunk (or the only one) is itself throttled after its retry, the throttle comes from traffic that is not the request's and every throttle of the evaluation is `availability`, as is every throttle on `bedrock_guardrail` (its calls are spaced under the quota). A client that left (cancelled context) is never `input`; a passed deadline follows the budget rule.
 
-On a streamed block the same rules hold with the block's own bounds: its pieces are bounded by a deadline of one piece timeout per round of pieces (the first piece is sent alone and is a round), at most four timeouts, and a piece cut by it follows the time rule above (a call is slow when it took more than half of the piece timeout). A throttled piece of the first round is sent once more after a short backoff, as on the buffered legs. `bedrock_guardrail` sends the pieces one at a time and spaces them with the buffered leg's spacer, one for each block, so the block's own pieces are spaced and a throttle on one is attributed to traffic outside the block: `availability`, and not retried. `trustguard` is not split; a streamed block above 65,536 bytes is refused before any call with the failure reason `stream_block_too_large` (`input_too_large` / `chunk_limit`), and since the gateway does not split what the upstream sends in one server-sent event, a single upstream event of more than 64 KiB cuts a TrustGuard stream in Enforce.
+Chunk overlap is 4,096 bytes (Azure: 2,000 UTF-16 units), so a secret (a PEM key, a service-account JSON of about 3.5 KB) lies whole in one chunk on every guardrail but Azure, where only one up to 2,000 units does. Not covered: a custom pattern longer than the overlap, and a context a cut separates by more than the overlap.
 
-A mask that cannot be applied over a finding the provider confirmed is the one `input` failure
-that is not `failed_closed`: a finding exists, so it is refused as the policy's own block and
-recorded `decision: blocked`, `degraded: true`, with the reason in `degraded_reason` (below).
+Known limits: (1) **the lead-alone guarantee holds within one evaluation**: a throttle caused by the same request's earlier provider calls (a previous stream block, or `pre_request` before `pre_response`) is read as other traffic and fails open like any single-call throttle. (2) **In every mode a call that fails slow or times out stops the evaluation**, so in Observe the chunks not yet started are not screened.
 
-`on_error` (and, on the stream leg, `streaming.on_error` and `streaming.guard_timeout`) are
-not settings of these guardrails: a policy that still stores them keeps loading and the keys
-are ignored. `decision: failed_closed` is recorded for an `input` failure in a mode that blocks
-(and, on `google_model_armor` and `alinia`, for an `availability` failure under
-`failure_mode: closed`), together with the refusal `guardrail_input_uninspectable` (HTTP 403).
-An unavailable provider is never refused with an HTTP 502 `guardrail_unavailable`, and no
-stream is cut on a provider that failed unless `failure_mode: closed` is set. A guardrail's stream leg runs under the default
-guard timeout of its plugin.
+On a streamed block the same rules hold with the block's bounds: pieces are bounded by a deadline of one piece timeout per round (the first piece is sent alone and is a round), at most four timeouts; a piece cut by it follows the time rule (a call is slow when it took more than half the piece timeout). A throttled first-round piece is sent once more after a short backoff. `bedrock_guardrail` sends pieces one at a time with the buffered leg's spacer, one per block, so a throttle is attributed to outside traffic: `availability`, not retried. `trustguard` is not split: a streamed block above 65,536 bytes is refused before any call with `stream_block_too_large` (`input_too_large` / `chunk_limit`), and since the gateway does not split a single upstream server-sent event, one above 64 KiB cuts a TrustGuard stream in Enforce.
+
+A mask that cannot be applied over a finding the provider confirmed is the one `input` failure that is not `failed_closed`: a finding exists, so it is refused as the policy's own block, recorded `decision: blocked`, `degraded: true`, reason in `degraded_reason` (below).
+
+`on_error` (and on the stream leg `streaming.on_error` and `streaming.guard_timeout`) are not settings of these guardrails: a policy still storing them keeps loading and the keys are ignored. `decision: failed_closed` is recorded for an `input` failure in a mode that blocks (and for an `availability` failure under `failure_mode: closed` on `google_model_armor` and `alinia`), with the refusal `guardrail_input_uninspectable` (HTTP 403). An unavailable provider is never refused with HTTP 502 `guardrail_unavailable`, and no stream is cut on a provider that failed unless `failure_mode: closed`. A guardrail's stream leg runs under its plugin's default guard timeout.
 
 Their `extras` carry these keys:
 
 | Key | Meaning |
 |-----|---------|
-| `failure_reason` | `transport` (the call failed or returned non-2xx), `verdict_incomplete` (the provider answered without covering what the policy asked for), `config_invalid` (the stored settings or credentials could not be used, or the provider refused the configuration), `decode_failed` (a chat body the gateway could not read), `input_too_large` (the provider refused the content of the call; the detail says how) |
-| `failure_detail` | Optional. What was incomplete or refused: `filter_not_executed` (a Model Armor filter was skipped, or an Alinia custom guardrail could not be scored), `filter_not_in_template` (the template does not enable it), `invocation_partial` (Model Armor ran only some filters, every `block_on` filter among them: `availability`), `intervention_unparsed` (Bedrock intervened and no policy type the plugin reads explains it), `anonymize_no_output`, `anonymize_unsupported_format` or `anonymize_encode_failed` (a mask that could not be applied), `provider_rejected_input` (a 4xx the provider answers for the content; on `bedrock_guardrail` only a `ValidationException` that names a content member), `throttled` (the provider's rate limit answered: HTTP 429 on every guardrail, and on `bedrock_guardrail` also `ThrottlingException` and `ServiceQuotaExceededException`: `availability` when the first chunk, or the only chunk, is throttled (after one retry on the parallel guardrails), which makes every throttle of that evaluation `availability` too, and `input` as `throttled_oversize` on a later chunk only when the first chunk answered without a throttle, except on `bedrock_guardrail`, whose calls are spaced under the quota and whose throttle is always `availability`. A Bedrock call of at most 8 KiB is retried up to three attempts with exponential backoff inside its deadline and within a per-credential retry budget, and a retry the deadline leaves no time for does not spend that budget; a longer call is sent once. On a stream a throttled block does not count toward retiring the entry, and later blocks of a throttled stream are not retried. The SDK still retries a 5xx or a connection error), `chunk_limit` (the content splits into more chunks than the guardrail evaluates within half of its budget: refused before any call, `input`; for a TrustGuard stream block above one evaluate the reason is `stream_block_too_large`), `chunk_budget` (a chunk that was never sent for lack of time, or that waited behind the request's own earlier chunks and was cut by the evaluation's budget, while no call took longer than twice the reserve: the request's size used the time: `input`; on `bedrock_guardrail` also a request whose spacing and calls exceed half of the budget, refused before any call. When a provider was slow, a call ended on its own timeout or the client left, the failure is `availability` instead), `throttled_oversize` (a rate limit that survived the retry on a chunk other than the first of an evaluation of several chunks whose first chunk answered without a throttle, on every guardrail but `bedrock_guardrail`: the request's own calls are plausibly part of the quota that throttled it, and the provider's quota is not visible to the gateway: `input`), `timeout` (`google_model_armor` and `alinia`: reason `transport`, `availability`. On `google_model_armor` the call, its token minting included, did not answer within the policy's `timeout_seconds` or the gateway default, Model Armor answered 504, a streamed block ran past its 2 s limit, or a chunk was never sent because earlier calls were slow and the budget ran out. On `alinia` a call did not answer within its 10 s, a streamed block ran past its 2 s limit, or Alinia answered 504, or 503 and still did after the one retry. Other guardrails record a timeout as a bare `transport`), `provider_quota_exhausted` (an account out of credit or at its billing limit, which no request changes: reason `config_invalid`, `availability`, never `throttled`), `attachment_not_fetched` (TrustGuard: an attachment sent as a URL that could not be fetched, so the rest of the request was evaluated without it: reason `verdict_incomplete`, `availability`, recorded beside `attachments_not_fetched`), `answer_too_large` (a 2xx answer above the size the gateway reads for that call, on any call and not only a mask: 1 MiB, or for TrustGuard twice the payload sent plus 64 KiB; a provider answering with more than it was sent is read as `input`), `payload_too_large` (TrustGuard only: a 413, or buffered text above 8 MiB, counted unescaped with attachments excluded and refused before the call), `coverage_partial` (Bedrock guarded fewer characters than it was sent: `input`), `provider_config_rejected` (a 4xx that names the configuration, and on `bedrock_guardrail` every 4xx that does not name the content: `availability`), `unsupported_format` (a provider or format the gateway does not support), or the category the provider left unanswered |
-| `chunk_count` | `alinia`, `azure_content_safety`, `openai_moderation`, `bedrock_guardrail` and `google_model_armor`, additive. How many provider calls the content was split into; set only when it was more than one. The whole content is screened, with none of it left out |
-| `failure_class` | `availability` or `input` (above). Present on every failure, so one query separates "the provider is down" from "the client padded the input" across all of these plugins without knowing their reasons |
-| `failure_mode` | `trustguard`, `google_model_armor` and `alinia`, additive. `closed` on a failure recorded by a policy whose `failure_mode` setting is `closed`; absent otherwise (open, the default), so open events are unchanged. On `google_model_armor` a `timeout` failure carries the stamp of `timeout_failure_mode` instead, so a policy that blocks outages and lets slow answers through records a timeout without it. It is not a class: `failure_class` stays the real one (`availability` for a TrustGuard or Model Armor outage), and `failure_mode: closed` with `decision: failed_closed` says an availability failure was refused in Enforce because the policy asked for it. In observe the same failure is `failed_open` and only recorded. A closed policy whose settings do not parse is read leniently for this key and is `config_invalid` / `availability` |
-| `earlier_failure_detail` | `google_model_armor` only, additive. The `failure_detail` the call had already recorded (a filter gap such as `filter_not_in_template`) when a mask that could not be applied took `failure_detail`, which stays the detail the class is read from |
-| `failure_policies` | `bedrock_guardrail` only. With `failure_detail: intervention_unparsed`, the policy assessments AWS returned that the plugin does not read (for example `automated_reasoning_policy`) |
+| `failure_reason` | `transport` (call failed or returned non-2xx), `verdict_incomplete` (provider answered without covering what the policy asked), `config_invalid` (stored settings or credentials unusable, or provider refused the configuration), `decode_failed` (a chat body the gateway could not read), `input_too_large` (provider refused the content; the detail says how) |
+| `failure_detail` | Optional. What was incomplete or refused (list below) |
+| `chunk_count` | `alinia`, `azure_content_safety`, `openai_moderation`, `bedrock_guardrail`, `google_model_armor`; additive. Provider calls the content was split into; set only when more than one. The whole content is screened |
+| `failure_class` | `availability` or `input`. On every failure, so one query separates "provider down" from "client padded the input" across plugins |
+| `failure_mode` | `trustguard`, `google_model_armor`, `alinia`; additive. `closed` on a failure recorded by a policy with `failure_mode: closed`; absent otherwise (open default). On `google_model_armor` a `timeout` failure carries the stamp of `timeout_failure_mode` instead. Not a class: `failure_class` stays the real one, and `failure_mode: closed` with `decision: failed_closed` says an availability failure was refused in Enforce because the policy asked. In observe it is `failed_open`, only recorded. A closed policy whose settings do not parse is read leniently for this key and is `config_invalid` / `availability` |
+| `earlier_failure_detail` | `google_model_armor` only, additive. The `failure_detail` already recorded (e.g. `filter_not_in_template`) when an unappliable mask took `failure_detail`, which stays the detail the class is read from |
+| `failure_policies` | `bedrock_guardrail` only. With `intervention_unparsed`, the policy assessments AWS returned that the plugin does not read (e.g. `automated_reasoning_policy`) |
 
-How each provider's answer is classified. A provider error is read from its status and error
-type plus the structured fields of its envelope (the target, the `param`, the `code` and the
-field violations). Message text is read only where a row below says so: the Bedrock guardrail
-member path and the Model Armor resource prefix.
+`failure_detail` values:
+
+- `filter_not_executed`: a Model Armor filter was skipped, or an Alinia custom guardrail could not be scored.
+- `filter_not_in_template`: the template does not enable it.
+- `invocation_partial`: Model Armor ran only some filters, every `block_on` filter among them (`availability`).
+- `intervention_unparsed`: Bedrock intervened and no policy type the plugin reads explains it.
+- `anonymize_no_output`, `anonymize_unsupported_format`, `anonymize_encode_failed`: a mask that could not be applied.
+- `provider_rejected_input`: a 4xx the provider answers for the content (on `bedrock_guardrail` only a `ValidationException` naming a content member).
+- `throttled`: the provider's rate limit (HTTP 429 on every guardrail; on `bedrock_guardrail` also `ThrottlingException` and `ServiceQuotaExceededException`). `availability` when the first (or only) chunk is throttled after one retry on the parallel guardrails (which makes every throttle of that evaluation `availability`); `input` as `throttled_oversize` on a later chunk only when the first answered without a throttle, except `bedrock_guardrail`, whose throttle is always `availability`. A Bedrock call of at most 8 KiB is retried up to three attempts with exponential backoff inside its deadline and a per-credential retry budget (a retry the deadline leaves no time for spends none); a longer call is sent once. On a stream a throttled block does not count toward retiring the entry, and later blocks of a throttled stream are not retried. The SDK still retries a 5xx or connection error.
+- `chunk_limit`: the content splits into more chunks than the guardrail evaluates within half its budget; refused before any call, `input`. For a TrustGuard stream block above one evaluate the reason is `stream_block_too_large`.
+- `chunk_budget`: a chunk never sent for lack of time, or that waited behind the request's own earlier chunks and was cut by the budget, while no call took longer than twice the reserve: `input`. On `bedrock_guardrail` also a request whose spacing and calls exceed half the budget, refused before any call. If a provider was slow, a call ended on its own timeout or the client left, it is `availability`.
+- `throttled_oversize`: a rate limit surviving the retry on a chunk other than the first of a multi-chunk evaluation whose first chunk answered without a throttle, on every guardrail but `bedrock_guardrail` (the request's own calls plausibly are part of the quota; the provider's quota is not visible to the gateway): `input`.
+- `timeout`: reason `transport`, `availability`, on `google_model_armor` and `alinia`. Model Armor: the call (token minting included) did not answer within `timeout_seconds` or the gateway default, Model Armor answered 504, a streamed block ran past its 2 s limit, or a chunk was never sent because earlier calls were slow and the budget ran out. Alinia: a call did not answer within 10 s, a streamed block ran past 2 s, or Alinia answered 504, or 503 and still did after the one retry. Other guardrails record a timeout as a bare `transport`.
+- `provider_quota_exhausted`: account out of credit or at its billing limit, which no request changes: reason `config_invalid`, `availability`, never `throttled`.
+- `attachment_not_fetched`: TrustGuard, an attachment sent as a URL that could not be fetched, so the rest was evaluated without it: reason `verdict_incomplete`, `availability`, beside `attachments_not_fetched`.
+- `answer_too_large`: a 2xx answer above what the gateway reads for that call (any call, not only a mask): 1 MiB, or for TrustGuard twice the payload sent plus 64 KiB; a provider answering with more than it was sent is `input`.
+- `payload_too_large`: TrustGuard only: a 413, or buffered text above 8 MiB (counted unescaped, attachments excluded), refused before the call.
+- `coverage_partial`: Bedrock guarded fewer characters than sent: `input`.
+- `provider_config_rejected`: a 4xx naming the configuration (on `bedrock_guardrail` every 4xx not naming the content): `availability`.
+- `unsupported_format`: a provider or format the gateway does not support.
+- Or the category the provider left unanswered.
+
+How each provider's answer is classified. A provider error is read from its status and error type plus the structured fields of its envelope (target, `param`, `code`, field violations). Message text is read only where a row says so: the Bedrock guardrail member path and the Model Armor resource prefix.
 
 | Provider | `input` | `availability` |
 |----------|---------|----------------|
-| `bedrock_guardrail` | An `ApplyGuardrail` client error (4xx) that is not one of the others, a `ValidationException` above all; a response whose `guardrailCoverage.textCharacters.guarded` is below `total` or that reports a `total` and no `guarded` count, unless a finding on the guarded part decides. A buffered text is split into chunks of at most 24,000 bytes (24 text units, which fits the smallest documented per-call burst of 25) with 4,096 bytes of overlap, at most 10 chunks (about 203 KB of text, about 50,000 tokens, the same in every region), inside a 30 s evaluation budget that is separate from the 15 s a single call may take, so a provider that hangs fails open after about one call; half of the budget, 15 s, is what is admitted at 1.5 s a chunk; more than 10 is refused before any call as `input_too_large` / `chunk_limit`. The chunks are sent one at a time and spaced per request at the region's documented quota floor (50 text units a second with a burst of 200 in `us-east-1` and `us-west-2`, 25 and 25 elsewhere): the first burst goes at once, then each chunk waits for its units. There is no state shared between requests. Each call is reserved 1.5 s and the quota refills while it runs (25 units a second give 37 in 1.5 s against 24 a chunk), so the estimate is 1.5 s per chunk and the ceiling is 10 chunks in `us-east-1`, `us-west-2` and every other region alike; a request whose estimate exceeds half of the budget is refused before any call as `input_too_large` / `chunk_budget`. Once a request is admitted, a chunk that the budget cuts or that has too little time to start is `availability` only when some call took longer than 3 s, and `chunk_budget` otherwise. A chunk judged only in part, or whose intervention nothing explains, is `input`. Because the request's own calls stay under the floor, any throttle that still comes back, on one chunk or several, is other traffic and is availability; this is why `bedrock_guardrail` differs from the other guardrails, where a throttle on a chunk other than the first is `throttled_oversize`. On a stream the pieces of a block larger than the window are sent one at a time, spaced by one spacer per block, and a block is held for at most 8 s (four 2 s guard timeouts). Only the last user message (or the whole response) is sent | Anything the credential chain raises (an STS `AssumeRole` `ValidationError` for a malformed `role_arn` or `session_name` reaches the caller wrapped by the `ApplyGuardrail` call, and is told apart from it), credentials (`AccessDeniedException`, `UnrecognizedClientException`, `ExpiredTokenException` and the signature errors, which AWS answers with a 400 or a 403), a `ValidationException` whose every violation names `guardrailIdentifier` or `guardrailVersion` and echoes the value the policy configures (configuration; a violation of any other member, the content above all, keeps it `input`), throttling and the account's quota (`ThrottlingException`, `ServiceQuotaExceededException`, always, whatever its message says), `ResourceNotFoundException` (the guardrail the policy names is not there: configuration), a timeout and every 5xx. The exact error AWS returns for an oversize text is not documented, so the class is read from the error type, the status and, for the guardrail reference only, the members a `ValidationException` names and the values it echoes for them. `guardrail_id`, `version`, `role_arn` and `session_name` are validated when the policy is written |
-| `google_model_armor` | A 400 or 413 about the content; a de-identify answer above 1 MiB (`answer_too_large`); a filter selected in `block_on` that ends `EXECUTION_SKIPPED` (above its token limit), which is also what a `PARTIAL` invocation blocks on. A buffered text is split into chunks of at most 57,344 bytes (which with the 8 KiB correlation prompt a response carries stays within the 65,536-token limit of the prompt injection, Responsible AI and CSAM filters) with 4,096 bytes of overlap, at most 16 chunks (about 856,000 bytes, about 210,000 tokens), four in flight, inside the evaluation's budget (the gateway default `MODEL_ARMOR_TIMEOUT`, or a longer `timeout_seconds`), of which half is what the ceiling keeps in hand (16 at the default 15 s; a shorter `timeout_seconds` caps each call and does not lower the ceiling); more than the ceiling is refused before any call as `input_too_large` / `chunk_limit`. An `EXECUTION_SKIPPED` filter on any chunk is `input`, and a throttle on a chunk other than the first, after the one retry, when the first chunk answered without one, is `input` (`throttled_oversize`). The masks of several chunks are mapped back onto the original, and where chunks overlap the union of their spans is masked | A 400 whose `google.rpc.BadRequest` field violation names the resource (`name`, `parent`) or whose message opens by calling the resource name, location or template invalid (configuration); `FAILURE`; a filter the template does not enable (`filter_not_in_template`); `EXECUTION_STATE_UNSPECIFIED` and any other state that is not a skip (`filter_state_unspecified`); a `PARTIAL` invocation in which every `block_on` filter ran; credentials, throttling and 5xx |
-| `azure_content_safety` | A 400 in the `{"error":{"code","message","target"}}` envelope that does not name the call's configuration, a 413. The whole conversation (the system prompt, every message including tool results, and the arguments of tool calls) is split into chunks of at most 10,000 UTF-16 code units (the limit is documented as "10K characters" and what a character is, is not, so the cap holds under any reading) with 2,000 units of overlap, at most 57 chunks (about 458,000 UTF-16 units, about 115,000 tokens), four in flight, inside a 30 s evaluation budget that is separate from the 10 s a single call may take, so a provider that hangs fails open after about one call; half of the budget, 15 s, is what is admitted at 1 s a round; more than 57 is refused before any call as `input_too_large` / `chunk_limit`. A category missing from any chunk is `availability`. Azure's own 400 for an oversize text stays `input`. A 429 is retried once on a first-round chunk; one that persists on a chunk other than the first, when the first chunk answered without a throttle, is `input` (`throttled_oversize`), so the free tier (F0, 5 requests a second) does not support complete coverage of long conversations: they are refused in a mode that blocks; a persistent 429 on the first chunk or on a single-chunk conversation is `availability`, with every other throttle of that conversation; a spent call volume quota is configuration (`provider_quota_exhausted`) | A 400 whose target is `api-version`, `categories` or `outputType`, or whose code names the api-version; 401, 403, 408, 429 and 5xx; the endpoint must carry an `api-version` when it is written or changed |
-| `openai_moderation` | A 400 or 413 that does not name the model or the key; a buffered text is split into requests of at most 32,768 bytes (the API documents no input limit; this is the size the stream leg sends) with 4,096 bytes of overlap, one text per request, at most 25 requests (about 721,000 bytes, about 180,000 tokens), four in flight, inside a 30 s evaluation budget that is separate from the call's own timeout (15 s by default), so a provider that hangs fails open after about one call; half of the budget, 15 s, is what is admitted at 2 s a round; more than the ceiling is refused before any call as `input_too_large` / `chunk_limit`. A rate-limit 429 is retried once on a first-round request; one that persists on a request other than the first, when the first request answered without a throttle, is `input` (`throttled_oversize`), and a persistent 429 on the first request or on a single-request text is `availability`, with every other throttle of that evaluation; a 429 whose `code` is `insufficient_quota` or `billing_hard_limit_reached` is configuration (`config_invalid` / `provider_quota_exhausted`) | A 400 whose `param` is `model`, or whose `code` is `model_not_found`, `invalid_model` or `invalid_api_key`; 401, 403, 408, a 429 on the first request, an exhausted quota and 5xx |
-| `alinia` | A 413 (the text does not fit the model) or a 422 (a message above 10,000 characters, more than 100 messages, an empty list); a 400 on an answer sent without its question, because the request carried no user text (`provider_rejected_input`); an answer that flagged nothing while a custom guardrail could not be scored (`verdict_incomplete` / `filter_not_executed`), never recorded as allowed. One policy evaluates every stage it runs on with `detection_config_id`, or the response with `response_detection_config_id` when that is set (the span's `detection_config_id` names the one used). At `pre_request` only the newest user message is evaluated (the system prompt, earlier turns and tool results are not; a newest user message without text is skipped as `no_inspectable_input`, never replaced by an older one); at `pre_response` the last user message is sent as context (its last 2,000 UTF-16 units, so the context and the answer fit a guard's context window together) and the answer as the evaluated message. An evaluated text above one message is split into chunks of at most 10,000 UTF-16 code units with 2,000 units of overlap, each sent with the same context, at most 25 chunks (about 202,000 units, about 50,000 tokens), four in flight, inside a 30 s evaluation budget separate from the 10 s a single call may take; half of the budget, 15 s, is what is admitted at 2 s a round; more than 25 is refused before any call as `input_too_large` / `chunk_limit`. The evaluation is flagged when any chunk's `result.flagged` is; `recommendation.action` is recorded and never decides. A 429 or a 503 is retried once (honouring `Retry-After` within the budget). `failure_mode: closed` also refuses every `availability` failure in a mode that blocks | A 400 on a call that carried the user question (the conversation cannot satisfy the detection configuration), 401 (key), 403 (moderations not enabled), 404 (configuration unknown to the key's organization) and a redirect (the endpoint is not the API's; it is never followed), recorded as `config_invalid` / `provider_config_rejected`; a 429 that persists (`throttled`), a 504, or a 503 that persists (`timeout`), a 502 and every other 5xx; an answer above 256 KiB (a bare `transport`); a response with an absent or null `result.flagged` (`verdict_incomplete`) |
-| `trustguard` | 413, buffered text above 8 MiB (unescaped, attachments excluded; refused locally before the call as `payload_too_large`; a streamed block above the 65,536-byte evaluate window, refused before any call as `stream_block_too_large`), a 400 `invalid attachment` that persists after the URL attachments are left out (an attachment sent as data that TrustGuard could not decode), an answer above twice the payload sent plus 64 KiB, and at least 1 MiB (`response_too_large`), an unreadable payload, a transform that cannot be applied (below) | Everything else, a 400 with any other body included; a URL attachment TrustGuard could not fetch (the text is evaluated without it, `verdict_incomplete`, `attachment_not_fetched`) |
+| `bedrock_guardrail` | An `ApplyGuardrail` 4xx not among the others, a `ValidationException` above all; a response whose `guardrailCoverage.textCharacters.guarded` is below `total`, or reports a `total` and no `guarded`, unless a finding on the guarded part decides. Buffered text is split into chunks of at most 24,000 bytes (24 text units, fitting the smallest documented per-call burst of 25) with 4,096 bytes overlap, at most 10 chunks (about 203 KB, about 50,000 tokens, every region), inside a 30 s evaluation budget separate from the 15 s a single call may take; half the budget (15 s) is admitted at 1.5 s a chunk; more than 10 is refused before any call as `input_too_large` / `chunk_limit`. Chunks are sent one at a time, spaced per request at the region's documented quota floor (50 text units a second, burst 200, in `us-east-1` and `us-west-2`; 25 and 25 elsewhere): the first burst goes at once, then each chunk waits for its units; no state is shared between requests. Each call is reserved 1.5 s (the quota refills while it runs: 25 units a second give 37 in 1.5 s against 24 per chunk), so the ceiling is 10 chunks in every region; an estimate above half the budget is refused as `input_too_large` / `chunk_budget`. Once admitted, a chunk the budget cuts or with too little time to start is `availability` only when some call took longer than 3 s, else `chunk_budget`. A chunk judged only in part, or whose intervention nothing explains, is `input`. Since the request's calls stay under the floor, any throttle coming back is other traffic: availability (unlike other guardrails, where a throttle on a non-first chunk is `throttled_oversize`). On a stream, pieces of a block larger than the window are sent one at a time, spaced by one spacer per block, and a block is held at most 8 s (four 2 s guard timeouts). Only the last user message (or the whole response) is sent | Anything the credential chain raises (an STS `AssumeRole` `ValidationError` for a malformed `role_arn` or `session_name` reaches the caller wrapped by the `ApplyGuardrail` call and is told apart from it), credentials (`AccessDeniedException`, `UnrecognizedClientException`, `ExpiredTokenException`, the signature errors, answered 400 or 403), a `ValidationException` whose every violation names `guardrailIdentifier` or `guardrailVersion` and echoes the configured value (a violation of any other member, the content above all, stays `input`), throttling and account quota (`ThrottlingException`, `ServiceQuotaExceededException`, always, whatever its message), `ResourceNotFoundException` (the named guardrail is not there), a timeout and every 5xx. AWS's exact oversize-text error is undocumented, so the class is read from error type, status and, for the guardrail reference only, the members a `ValidationException` names and the values it echoes. `guardrail_id`, `version`, `role_arn` and `session_name` are validated when the policy is written |
+| `google_model_armor` | A 400 or 413 about the content; a de-identify answer above 1 MiB (`answer_too_large`); a `block_on` filter ending `EXECUTION_SKIPPED` (above its token limit), which is also what a `PARTIAL` invocation blocks on. Buffered text is split into chunks of at most 57,344 bytes (with the 8 KiB response correlation prompt within the 65,536-token limit of the prompt injection, Responsible AI and CSAM filters), 4,096 bytes overlap, at most 16 chunks (about 856,000 bytes, about 210,000 tokens), four in flight, inside the evaluation budget (gateway default `MODEL_ARMOR_TIMEOUT`, or a longer `timeout_seconds`), half of which the ceiling keeps in hand (16 at the default 15 s; a shorter `timeout_seconds` caps each call and does not lower the ceiling); more is refused before any call as `input_too_large` / `chunk_limit`. An `EXECUTION_SKIPPED` filter on any chunk is `input`, as is a throttle on a non-first chunk after the one retry when the first answered without one (`throttled_oversize`). Masks of several chunks are mapped back onto the original; where chunks overlap, the union of spans is masked | A 400 whose `google.rpc.BadRequest` field violation names the resource (`name`, `parent`) or whose message opens by calling the resource name, location or template invalid (configuration); `FAILURE`; a filter the template does not enable (`filter_not_in_template`); `EXECUTION_STATE_UNSPECIFIED` and any other non-skip state (`filter_state_unspecified`); a `PARTIAL` invocation in which every `block_on` filter ran; credentials, throttling, 5xx |
+| `azure_content_safety` | A 400 in the `{"error":{"code","message","target"}}` envelope not naming the call's configuration; a 413. The whole conversation (system prompt, every message including tool results, tool-call arguments) is split into chunks of at most 10,000 UTF-16 code units ("10K characters" is documented without defining a character, so the cap holds under any reading) with 2,000 units overlap, at most 57 chunks (about 458,000 units, about 115,000 tokens), four in flight, inside a 30 s budget separate from the 10 s a single call may take; half (15 s) is admitted at 1 s a round; more than 57 is refused before any call as `input_too_large` / `chunk_limit`. A category missing from any chunk is `availability`. Azure's own 400 for an oversize text stays `input`. A 429 is retried once on a first-round chunk; one persisting on a non-first chunk when the first answered without a throttle is `input` (`throttled_oversize`), so the free tier (F0, 5 requests a second) does not give complete coverage of long conversations: they are refused in a mode that blocks. A persistent 429 on the first chunk or a single-chunk conversation is `availability`, with every other throttle of that conversation; a spent call volume quota is configuration (`provider_quota_exhausted`) | A 400 whose target is `api-version`, `categories` or `outputType`, or whose code names the api-version; 401, 403, 408, 429, 5xx. The endpoint must carry an `api-version` when written or changed |
+| `openai_moderation` | A 400 or 413 not naming the model or key. Buffered text is split into requests of at most 32,768 bytes (no documented input limit; this is the stream leg's size) with 4,096 bytes overlap, one text per request, at most 25 requests (about 721,000 bytes, about 180,000 tokens), four in flight, inside a 30 s budget separate from the call's own timeout (15 s default); half (15 s) is admitted at 2 s a round; more than the ceiling is refused before any call as `input_too_large` / `chunk_limit`. A rate-limit 429 is retried once on a first-round request; one persisting on a non-first request when the first answered without a throttle is `input` (`throttled_oversize`); a persistent 429 on the first or single request is `availability`, with every other throttle of that evaluation. A 429 with `code` `insufficient_quota` or `billing_hard_limit_reached` is configuration (`config_invalid` / `provider_quota_exhausted`) | A 400 whose `param` is `model`, or whose `code` is `model_not_found`, `invalid_model` or `invalid_api_key`; 401, 403, 408, a 429 on the first request, an exhausted quota, 5xx |
+| `alinia` | A 413 (text does not fit the model) or 422 (a message above 10,000 characters, more than 100 messages, an empty list); a 400 on an answer sent without its question because the request carried no user text (`provider_rejected_input`); an answer that flagged nothing while a custom guardrail could not be scored (`verdict_incomplete` / `filter_not_executed`), never recorded as allowed. One policy evaluates every stage it runs on with `detection_config_id`, or the response with `response_detection_config_id` when set (the span's `detection_config_id` names the one used). At `pre_request` only the newest user message is evaluated (not the system prompt, earlier turns or tool results; a newest user message without text is skipped as `no_inspectable_input`, never replaced by an older one); at `pre_response` the last user message is sent as context (its last 2,000 UTF-16 units) and the answer as the evaluated message. An evaluated text above one message is split into chunks of at most 10,000 UTF-16 units with 2,000 overlap, each sent with the same context, at most 25 chunks (about 202,000 units, about 50,000 tokens), four in flight, inside a 30 s budget separate from the 10 s a single call may take; half (15 s) is admitted at 2 s a round; more than 25 is refused before any call as `input_too_large` / `chunk_limit`. Flagged when any chunk's `result.flagged` is; `recommendation.action` is recorded and never decides. A 429 or 503 is retried once (honouring `Retry-After` within the budget). `failure_mode: closed` also refuses every `availability` failure in a mode that blocks | A 400 on a call that carried the user question (the conversation cannot satisfy the detection configuration), 401 (key), 403 (moderations not enabled), 404 (configuration unknown to the key's organization) and a redirect (never followed), recorded `config_invalid` / `provider_config_rejected`; a persisting 429 (`throttled`), a 504 or persisting 503 (`timeout`), a 502 and every other 5xx; an answer above 256 KiB (bare `transport`); a response with absent or null `result.flagged` (`verdict_incomplete`) |
+| `trustguard` | 413; buffered text above 8 MiB (unescaped, attachments excluded; refused locally as `payload_too_large`); a streamed block above the 65,536-byte evaluate window (`stream_block_too_large`); a 400 `invalid attachment` persisting after URL attachments are left out (an attachment sent as data TrustGuard could not decode); an answer above twice the payload sent plus 64 KiB and at least 1 MiB (`response_too_large`); an unreadable payload; a transform that cannot be applied (below) | Everything else, a 400 with any other body included; a URL attachment TrustGuard could not fetch (text evaluated without it, `verdict_incomplete`, `attachment_not_fetched`) |
 
-A streamed response leg classifies the same way. A failure of the `availability` class
-records `failed_open` and releases the held text (under `failure_mode: closed` it is treated like an `input` failure); an `input` failure in a mode that blocks cuts
-the stream, which is recorded `failed_closed` on the policy that authored the cut (`blocked` and
-`degraded` for a mask over a finding), at the head and after it; at the head, a failure that
-found nothing is refused with HTTP 403 `guardrail_input_uninspectable` instead. In observe it records
-`failed_open`. An `input` failure is not counted toward retiring a policy for the rest of the
-stream (below): a client padding a stream must not be able to switch its inspection off.
+**Streamed legs classify the same way.** An `availability` failure records `failed_open` and releases the held text (under `failure_mode: closed` it is treated like `input`). An `input` failure in a mode that blocks cuts the stream, recorded `failed_closed` on the policy that authored the cut (`blocked` and `degraded` for a mask over a finding), at the head and after it; at the head, a failure that found nothing is refused with HTTP 403 `guardrail_input_uninspectable` instead. In observe it records `failed_open`. An `input` failure never counts toward retiring a policy for the stream: a client padding a stream must not be able to switch its inspection off. For `bedrock_guardrail`, `google_model_armor` and `openai_moderation`, an `availability` failure on the stream leg fails **open**, as the buffered leg does; `failure_mode: closed` (`google_model_armor`, `alinia`) is the exception.
 
-For `bedrock_guardrail`, `google_model_armor` and `openai_moderation`, an `availability`
-failure on the stream leg fails **open**, as the buffered leg does: a provider error or timeout
-on a block releases the held text and does not cut the stream. A policy set to
-`failure_mode: closed` (`google_model_armor`, `alinia`) is the exception.
+Whether a response is inspected as a stream is decided by the request alone (`"stream": true`, or a provider's streaming endpoint); no policy setting turns it off (see the `streaming.enabled` rule above). `bedrock_guardrail` inspects streamed responses like the others: every block calls ApplyGuardrail, whose on-demand quota is per account and region (25 text units per second in most non-US regions) and shared with the policy's buffered calls. Each block sends at most 8 KiB and its pieces are spaced under the quota, so a throttle comes from other traffic (concurrent streams included). A throttled block is retried within its 2 s deadline (not when an earlier block of the stream was already throttled), then released as `availability` (`failed_open`); a throttle never retires the entry. Fewer calls per response come from a slower cadence (`head_chars`, `min_chars_between_evals`, `max_hold_ms`), but the stream runs on one cadence: that of the first participating policy, in chain order, that owns stream options. Chain order is ascending `priority`, then the more specific scope, then slug and id; `regex_replace` never owns them while another participant does. Raising these on a Bedrock policy changes the stream only when it comes first in that order.
 
-Whether a response is inspected as a stream is decided by the request alone (`"stream": true`,
-or a provider's streaming endpoint), and no policy setting turns it off. A stored
-`streaming.enabled` (`false` or `true`) is accepted and has no effect, and a write that newly
-sets it to `false` is rejected (422 `validation_failed`). `bedrock_guardrail` inspects streamed
-responses like the others. Every block of its streamed response calls ApplyGuardrail, whose
-on-demand quota is per account and region (25 text units per second in most non-US regions).
+With several stream participants, the stream runs on one head gate and one cadence (the first owner), but two options are not taken from it: `on_error` is `fail_open` whenever a guardrail takes part, and `max_accumulated_bytes` is the largest any participant asks for, each policy narrowed to its own window per block. `on_error` is also resolved per policy: a failing policy that fails open is recorded `failed_open` and the chain carries on with the next policy on the same block, so a failing policy neither cuts the stream nor stops policies behind it. A cut resolved on a failed call (a rewriter asking for `fail_closed`, such as `regex_replace`, or a guardrail's `input` failure) is labelled `failed_closed` on the failing policy only, at the head (an HTTP 403, unless the failure carries a finding, which is cut) and after it; a cut that is a block verdict, or an unappliable mask, stays `blocked`.
 
-The quota of those calls is shared with the policy's buffered calls. Each block sends at most 8 KiB and its pieces are
-spaced under the region's quota, so a throttle comes from other traffic, concurrent streams
-included. A throttled block is retried within its 2 s deadline (not when an earlier block of
-the same stream was already throttled), then released as `availability` (`failed_open`), and a
-throttle never retires the entry. Fewer calls per response come from a slower cadence
-(`head_chars`, `min_chars_between_evals`, `max_hold_ms`), but the stream runs on one cadence:
-that of the first participating policy, in chain order, that owns stream options. Chain order
-is ascending `priority`, then the more specific scope, then slug and id; `regex_replace` never
-owns them while another participant does. Raising these settings on a Bedrock policy changes
-the stream only when that policy comes first in that order.
+When a policy's own provider call failed on at least one block and the stream was not cut, its `decision` is `failed_open`, in enforce and observe alike. The count is per policy (two policies of one plugin on the same stream, one with a bad key, label only the bad one). Cancellation (client left) is not a failure. The `decision` of a stream leg, in order of precedence: a cut resolving this policy's own failed call as fail_closed (`failed_closed`), any other cut (`blocked`), a mask (`anonymized`), a finding (`reported`), a failed block (`failed_open`), otherwise `allowed`; a positive finding is never hidden behind a missing inspection. `streaming.degraded_reason` is a different, chain-wide signal (one value for the whole stream, overwritten by a later size degrade; the failure of an observe policy, or of an enforcing guardrail, never reaches it) and is not what the decision is read from.
 
-When the stream leg has several participants the stream still runs on one head gate and one
-cadence (the first participant that owns them), but two options are not taken from it:
-`on_error` is `fail_open` whenever a guardrail takes part, and
-`max_accumulated_bytes` is the largest any participant asks for, and each policy is then
-narrowed to its own window on every block. `on_error` is also resolved per policy:
-a failing policy that fails open is recorded `failed_open` and the chain carries on
-with the next policy on the same block, so a failing policy neither cuts the
-stream nor stops the policies behind it from inspecting. A cut resolved on a failed call
-(a rewriter that asks for `fail_closed`, such as `regex_replace`, or a guardrail's `input`
-failure) is labelled `failed_closed` on the failing policy, at the
-head (an HTTP 403, unless the failure carries a finding, which is cut) and after it. Only the policy whose own call failed carries it: the other
-policies on the stream do not, and a cut that is a block verdict, or a mask that could not be
-applied, stays `blocked`.
+**Streamed failures carry their reason.** `bedrock_guardrail`, `google_model_armor`, `openai_moderation` and `alinia` write `failure_reason`, `failure_detail` and `failure_class` (same vocabulary as the buffered leg) on the stream entry's `extras`, once, when the stream closes, whenever the policy's own call failed on at least one block, whatever the final `decision` (a stream whose first block failed and was later cut by a finding says `decision: blocked` with the failure's reason). With several failed blocks the **first failure carrying a reason** is kept (later ones are usually the same outage); the failure that authored a cut replaces an earlier one. A failure of a plugin not using the shared vocabulary carries no reason and is not tracked. If the closing call itself fails, the entry still gets `failed_open` and, when a reason is known, a minimal `extras` of `decision`, `failure_reason`, `failure_class`, `failure_detail`. Keys are additive.
 
-When a policy's own provider call failed on at least one block and the stream was not cut,
-its `decision` is `failed_open`, in enforce and in observe alike. The count is per policy:
-two policies of one plugin on the same stream, one with a bad key, label only the bad one.
-Cancellation (a client that left) is not a failure. The `decision` of a stream leg is, in
-order of precedence: a cut that resolved this policy's own failed call as fail_closed
-(`failed_closed`: a guardrail's `input` failure, or a rewriter's), any other cut (`blocked`), a mask
-(`anonymized`), a finding (`reported`), a failed block (`failed_open`), otherwise `allowed`; a positive finding is never hidden behind
-a missing inspection. `streaming.degraded_reason` is a different, chain-wide signal and is
-not what the decision is read from: it is one value for the whole stream, overwritten by a
-later size degrade, and the failure of an observe policy, or of an enforcing guardrail,
-never reaches it (the chain absorbs it per policy).
+A policy absorbed this way whose provider fails on three blocks in a row is not called again for the stream: its span keeps `failed_open` and carries `streaming.fallback_reason: entry_retired`, others keep inspecting, and every later block lowers `streaming.guard_calls` (it counts only blocks that got every verdict, so an absorbed failure leaves it short of `evals_total`). Only `availability` failures count toward the three.
 
-**Streamed failures carry their reason.** `bedrock_guardrail`, `google_model_armor`
-and `openai_moderation` write `failure_reason`, `failure_detail` and `failure_class` (the same vocabulary and keys
-as the buffered leg, above) on the stream entry's `extras`, once, when the stream closes. They
-are present whenever the policy's own call failed on at least one block, whatever the final
-`decision`: a stream whose first block failed and which was later cut by a finding still says
-`decision: blocked` with the failure's `failure_reason`. With several failed blocks the **first
-failure that carries a reason** is kept; later failures, which are usually the same outage
-repeating, do not overwrite it. The failure that authored a cut is the exception: it replaces an
-earlier one, since the entry's span is about the cut. A failure of a plugin that does not use the shared vocabulary
-carries no reason and is not tracked, so a later one that does carry a reason is the first kept. If the closing call itself fails, the entry still gets a decision (`failed_open`) and, when a
-reason is known, a minimal `extras` of `decision`, `failure_reason`, `failure_class` and `failure_detail`. The
-keys are additive: nothing that shipped is renamed or retyped.
-`alinia` records them the same way.
+An `availability` failure records `failed_open` and forwards the request in every mode (`failure_mode: closed` excepted). When a usable mask is available (Model Armor `sdp_action: anonymize` with a `block_on` filter the template does not enable), it is still applied: the decision is `anonymized` and the event also carries `failure_reason: verdict_incomplete`, `failure_detail: filter_not_in_template`. A filter skipped for the content's size does not keep the mask (the other filters did not judge this content): a mode that blocks refuses it (`failed_closed`).
 
-A policy absorbed this way whose provider fails on three blocks in a row is not called again
-for the rest of that stream: its span keeps `failed_open` and carries
-`streaming.fallback_reason: entry_retired`, and the other policies keep inspecting every
-block. A retired policy is not retried for the rest of that stream, and from then on it
-lowers `streaming.guard_calls` on every later block (each is a block without its verdict).
-`streaming.guard_calls` counts only the blocks that got every verdict, so an absorbed
-failure leaves it short of `evals_total`. Only `availability` failures count toward the three: an
-`input` failure says nothing about the provider.
-
-An `availability` failure records `failed_open` and forwards the request in every mode
-(`failure_mode: closed`, above, is the exception). When a usable
-mask is available (Model Armor `sdp_action: anonymize` with a `block_on` filter the template does
-not enable), it is still applied: the decision is `anonymized` and the event also carries
-`failure_reason: verdict_incomplete` with `failure_detail: filter_not_in_template`. A filter that
-was skipped for the content's size does not keep the mask: the other filters did not judge this
-content, so a mode that blocks refuses it (`failed_closed`).
-
-A mask the gateway cannot apply blocks, in a mode that blocks. When Model Armor or Bedrock flags
-sensitive data in an anonymize configuration but the masked text cannot be written back
-(no masked output, a format that cannot be re-encoded, or an encode failure), forwarding the
-original would send the data the policy ruled out, so the request is refused with the policy's
-own block (HTTP 403 `guardrail_blocked`, or `model_armor_blocked`) and a stream is cut. The entry records `decision: blocked`, `degraded: true` and
-`degraded_reason` set to `anonymize_no_output`, `anonymize_unsupported_format` or
-`anonymize_encode_failed`, with `failure_reason: verdict_incomplete`, the same value in
-`failure_detail`, and `failure_class: input`. Observe applies no mask, so it never reaches this.
+A mask the gateway cannot apply blocks, in a mode that blocks. When Model Armor or Bedrock flags sensitive data in an anonymize configuration but the masked text cannot be written back (no masked output, a format that cannot be re-encoded, or an encode failure), forwarding the original would send the data the policy ruled out, so the request is refused with the policy's own block (HTTP 403 `guardrail_blocked`, or `model_armor_blocked`) and a stream is cut. The entry records `decision: blocked`, `degraded: true`, `degraded_reason` set to `anonymize_no_output`, `anonymize_unsupported_format` or `anonymize_encode_failed`, `failure_reason: verdict_incomplete`, the same value in `failure_detail`, and `failure_class: input`. Observe applies no mask and never reaches this.
 
 ## Native Amazon Bedrock Runtime calls (`native_bedrock_passthrough`)
 
-A call to a native Bedrock Runtime route (`/{slug}/model/{modelId}/converse`, `converse-stream`,
-`invoke`, `invoke-with-response-stream`) is relayed as the client sent it, so policies cannot
-rewrite it the way they rewrite a translated one. Three outcomes are recorded in
-`policy_chain[]`, all under the entry name **`native_bedrock_passthrough`** (one constant,
-`appplugins.BedrockNativePassthrough`):
+A call to a native Bedrock Runtime route (`/{slug}/model/{modelId}/converse`, `converse-stream`, `invoke`, `invoke-with-response-stream`) is relayed as the client sent it, so policies cannot rewrite it as they do a translated one. Three outcomes are recorded in `policy_chain[]`, all under the entry name **`native_bedrock_passthrough`** (constant `appplugins.BedrockNativePassthrough`):
 
 | Entry | When | `decision` | Extras |
 |-------|------|------------|--------|
-| A plugin that did not run | `prompt_template`, `tool_injection`, `prompt_compression` and `semantic_cache`, which transform the request and have nowhere to write on a relayed call | none (`skipped: true`) | `stage`, `skipped: true`, `skip_reason: native_bedrock_passthrough` |
-| A mask that could not be applied | A masking policy (`regex_replace`, `trustguard`, `bedrock_guardrail`, `google_model_armor`) changed the text a call carries and the change could not be carried onto the client's bytes safely. The original would carry what the policy asked to mask, so the call is blocked with HTTP 403 (`AccessDeniedException`) and the error type `native_bedrock_passthrough`, and a stream ends with the stream's `validationException` frame. An AWS error response counts: its body typically echoes the input | `block` | `decision: blocked`, `stage` (`pre_request` or `pre_response`), `mode`, `failure_reason: mask_not_applicable:<cause>`, `failure_class: input`, `failure_detail: anonymize_no_output`, `degraded: true`, `degraded_reason: <cause>`, `streamed: true` on a stream |
-| A refusal | A policy that does not mask rewrote the call (a tool filter, a per-tool limit that strips a tool, a model downgrade). The call is blocked with HTTP 403 (`AccessDeniedException`) and the error type `native_bedrock_passthrough`. On a stream the stream ends like a block verdict | the policy's own (`block`) | the error of the block |
+| A plugin that did not run | `prompt_template`, `tool_injection`, `prompt_compression`, `semantic_cache`: they transform the request and have nowhere to write on a relayed call | none (`skipped: true`) | `stage`, `skipped: true`, `skip_reason: native_bedrock_passthrough` |
+| A mask that could not be applied | A masking policy (`regex_replace`, `trustguard`, `bedrock_guardrail`, `google_model_armor`) changed the text and the change could not be carried onto the client's bytes safely. The original would carry what the policy asked to mask, so the call is blocked with HTTP 403 (`AccessDeniedException`), error type `native_bedrock_passthrough`, and a stream ends with the stream's `validationException` frame. An AWS error response counts (its body typically echoes the input) | `block` | `decision: blocked`, `stage` (`pre_request` or `pre_response`), `mode`, `failure_reason: mask_not_applicable:<cause>`, `failure_class: input`, `failure_detail: anonymize_no_output`, `degraded: true`, `degraded_reason: <cause>`, `streamed: true` on a stream |
+| A refusal | A non-masking policy rewrote the call (a tool filter, a per-tool limit stripping a tool, a model downgrade). Blocked with HTTP 403 (`AccessDeniedException`), error type `native_bedrock_passthrough`; a stream ends like a block verdict | the policy's own (`block`) | the error of the block |
 
-`failure_reason` is `mask_not_applicable:` followed by one of these causes, which are additive
-tokens:
+`failure_reason` is `mask_not_applicable:` plus one of these additive causes:
 
 | Cause | Meaning |
 |-------|---------|
@@ -403,98 +200,55 @@ tokens:
 | `outside_read_strings` | Something outside the text the policies read would have changed |
 | `shape_mismatch` | The masked call does not read as the policy's own result |
 | `leak_remaining` | Text the policy removed would remain somewhere in the result (a key, a number, a signed block) |
-| `error_response` | The response is an AWS error, which is never masked |
+| `error_response` | The response is an AWS error, never masked |
 | `reasoning_not_maskable` | A stream window holds model reasoning |
 | `tool_call_not_held` | A stream window holds a tool call the guard could not hold whole, or of a family whose tool calls are not understood |
 | `already_released_text` | The mask reaches text the client has already read |
-| `already_released_input` | The removed text is in tool input or reasoning that was already released |
-| `glued_plumbing_text` | The removed text runs across stream frames and one of them holds text that no delta of the model wrote, only a field the view adds |
+| `already_released_input` | The removed text is in tool input or reasoning already released |
+| `glued_plumbing_text` | The removed text runs across stream frames and one holds text no delta of the model wrote, only a field the view adds |
 | `no_inspected_window` | The verdict does not name a window of the held text |
 | `tool_input_not_maskable` | The mask is not a replacement inside a string of the tool input, or the input is not valid JSON or does not read back exactly |
 | `tool_frames_not_rewritable` | The held frames of a tool call cannot be rewritten |
 
-A blocked entry is written once per kind of cause on a request, or on a stream. Observe applies
-no transform, so a mask that cannot be applied never arises from an observe policy.
-
-`on_mask_failure` is not a setting: a mask that cannot be applied always blocks, in a mode that
-blocks, and a policy that still stores the key keeps loading and the key is ignored. The
-entry's `decision` for a mask that could not be applied is `blocked`.
+A blocked entry is written once per kind of cause on a request or stream. Observe applies no transform, so an observe policy never produces one. `on_mask_failure` is not a setting: a mask that cannot be applied always blocks in a mode that blocks, and a policy still storing the key keeps loading with the key ignored.
 
 ## Counter-store (rate-limit / budget) failures
 
-`rate_limiter`, `per_tool_rate_limiter` and `token_rate_limiter` all read and write a
-counter in Redis on every call. An outage here is
-**TrustGate's own infrastructure**, not a third party the operator asked to gate traffic:
-the product rule is that our own infrastructure fails open, in every mode, enforce
-included. The external guardrails above follow the same rule, so no mode-dependent branch
-exists for either, apart from the `partition: key` exception below:
+`rate_limiter`, `per_tool_rate_limiter` and `token_rate_limiter` read and write a Redis counter on every call. An outage here is **TrustGate's own infrastructure**, not a third party the operator asked to gate traffic, and the rule is that our own infrastructure fails open in every mode, enforce included (as do the external guardrails above):
 
 | Mode | `decision` | Request |
 |------|------------|---------|
 | enforce, throttle or observe | `failed_open` | Forwarded; the chain carries on |
 
-This applies to both legs of the counter: a failed read (the limit/budget could not be
-checked) and a failed record/accrue (the check passed but the write-back failed) both
-fail open the same way — a successful read that only fails to persist must not turn into
-a refusal.
+This applies to both legs of the counter: a failed read (limit/budget could not be checked) and a failed record/accrue (the check passed but the write-back failed); a successful read that only fails to persist must not become a refusal.
 
-**Exception: `token_rate_limiter` with `partition: key`.** A failed read in enforce records
-`failed_closed` and refuses the request with HTTP 503, error type `budget_unavailable`.
-Observe keeps `failed_open`, a failed accrual after the response still fails open, and every
-other partition and plugin keeps the table above.
+Exceptions:
 
-**Exception: carrying a counter of the previous key layout (until 2027-02-01).**
-`token_rate_limiter` carries a counter written before its keys named the measure into its
-new key once. A Redis error during that carry on the read before a request fails closed like
-a failed read on a `partition: key` policy in enforce. Anywhere else it records no
-`failed_open` decision and no `counter_unavailable` extras: it only logs the warning
-`token_rate_limiter: legacy counter not carried over` with `stage` and `error_class`, and the
-counter goes on without the carried total.
+- **`token_rate_limiter` with `partition: key`.** A failed read in enforce records `failed_closed` and refuses with HTTP 503, error type `budget_unavailable`. Observe keeps `failed_open`, a failed accrual after the response still fails open, and every other partition and plugin keeps the table above.
+- **Carrying a counter of the previous key layout (until 2027-02-01).** `token_rate_limiter` carries a counter written before its keys named the measure into its new key once. A Redis error during that carry on the read before a request fails closed like a failed read on a `partition: key` policy in enforce. Anywhere else it records no `failed_open` decision and no `counter_unavailable` extras, only logs the warning `token_rate_limiter: legacy counter not carried over` with `stage` and `error_class`, and the counter goes on without the carried total.
+- **A canceled or timed-out request is not an outage.** If the request was already canceled or past its deadline (client disconnect, upstream timeout unwinding the chain), the counter-store failure is a symptom of that: no `failed_open` decision, no `counter_unavailable` extras, no warning; the plugin's error propagates as it would otherwise.
 
-**Exception: a canceled or timed-out request is not an outage.** When the request itself
-was already canceled or past its deadline (a client disconnect, an upstream timeout
-unwinding the chain), the counter-store call failing is a symptom of that, not evidence our
-infrastructure is down. That case emits no `failed_open` decision, no `counter_unavailable`
-extras and no warning: the plugin's error simply propagates as it would have without this
-behavior.
-
-Their `extras` carry the same two keys the external guardrails use, a third that says what
-the counter store answered, and whatever the call already knew before it failed:
+Their `extras` carry the two keys the external guardrails use, a third saying what the counter store answered, and whatever the call already knew before it failed:
 
 | Key | Meaning |
 |-----|---------|
 | `failure_reason` | Always `counter_unavailable` |
-| `failure_detail` | Which counter operation failed: `read` / `record` (`rate_limiter`, `per_tool_rate_limiter`), plus `acquire` for `rate_limiter`'s `max_parallel` slot, or `read_counter` / `record_tokens` / `record_cost` (`token_rate_limiter`) |
-| `failure_error_class` | What kind of failure it was, from a closed set. A Redis error reply gives its code in lowercase: `readonly` (a replica), `oom`, `misconf`, `noperm`, `noauth`, `wrongpass`, `loading`, `busy`, `masterdown`, `execabort`, `noscript`, `wrongtype`, `moved`, `ask`, `clusterdown`, `crossslot`, `tryagain`, `noreplicas` or `err`; any other code gives `redis_other`. Otherwise `timeout`, `connection` or `unknown`. Never the error text itself |
+| `failure_detail` | The failed counter operation: `read` / `record` (`rate_limiter`, `per_tool_rate_limiter`), plus `acquire` for `rate_limiter`'s `max_parallel` slot, or `read_counter` / `record_tokens` / `record_cost` (`token_rate_limiter`) |
+| `failure_error_class` | Kind of failure, from a closed set. A Redis error reply gives its lowercase code: `readonly` (a replica), `oom`, `misconf`, `noperm`, `noauth`, `wrongpass`, `loading`, `busy`, `masterdown`, `execabort`, `noscript`, `wrongtype`, `moved`, `ask`, `clusterdown`, `crossslot`, `tryagain`, `noreplicas` or `err`; any other code `redis_other`. Otherwise `timeout`, `connection` or `unknown`. Never the error text |
 
-`failure_error_class` is what tells a counter store that refuses writes apart from one that is
-down, including on a hybrid data plane whose logs are not collected centrally. A Redis that answers reads
-but refuses writes (a replica, `maxmemory` reached under `noeviction`, a failing bgsave)
-refuses `rate_limiter`'s MULTI/EXEC write as each command is queued and answers EXEC with a
-bare `EXECABORT`. The class, and the logged error, carry the refused command's code
-(`readonly`, `oom`, `misconf`), not `execabort`. The `counter store call failed` warning
-carries the same value as `error_class`. On Redis older than 7, a write refused inside a Lua
-script (`token_rate_limiter`, `per_tool_rate_limiter`) comes back as a generic script error,
-so those two report `err` there instead of the refused command's code.
+`failure_error_class` tells a counter store that refuses writes from one that is down, including on a hybrid data plane whose logs are not collected centrally. A Redis that answers reads but refuses writes (a replica, `maxmemory` under `noeviction`, a failing bgsave) refuses `rate_limiter`'s MULTI/EXEC write as each command is queued and answers EXEC with a bare `EXECABORT`; the class and the logged error carry the refused command's code (`readonly`, `oom`, `misconf`), not `execabort`. The `counter store call failed` warning carries the same value as `error_class`. On Redis older than 7, a write refused inside a Lua script (`token_rate_limiter`, `per_tool_rate_limiter`) comes back as a generic script error, so those two report `err`.
 
-For example, `rate_limiter`'s extras keep `rate_limit_exceeded`, `current_count` and
-`limit` from the read that already succeeded, and `token_rate_limiter`'s keep `provider`,
-`model` and any cost-cap fields — a record failure never wipes out what the read (or the
-request itself) already established.
+A record failure never wipes what the read (or request) already established: `rate_limiter`'s extras keep `rate_limit_exceeded`, `current_count` and `limit`; `token_rate_limiter`'s keep `provider`, `model` and any cost-cap fields.
 
-With `max_parallel` set, `rate_limiter`'s extras also carry `max_parallel` (the cap),
-`current_parallel` (requests in progress for the same counter, this one included when it got a
-slot) and `parallel_exceeded` (`true` when the request went over the cap: refused in Enforce
-and Throttle, let through in Observe). All three are omitted when `max_parallel` is not set or
-the check did not run.
+With `max_parallel` set, `rate_limiter`'s extras also carry `max_parallel` (the cap), `current_parallel` (requests in progress for the same counter, this one included when it got a slot) and `parallel_exceeded` (`true` when over the cap: refused in Enforce and Throttle, let through in Observe). All three are omitted when `max_parallel` is unset or the check did not run.
+
+**Decision precedence when a window was already found exceeded.** `rate_limiter` in throttle or observe whose read already finds the window over budget (enforce would have refused outright) and whose following record then fails keeps the `throttle` / `observe` decision from the exceeded read over `failed_open`; `failure_reason: counter_unavailable` still travels in the same extras. A read that was not already exceeded keeps `failed_open`.
+
+As a second layer, any policy in a non-blocking mode (observe) that fails with an error of its own, from any plugin, whenever that plugin did not already fail itself open, is forwarded rather than surfaced as a gateway error, as a streamed response already handles an observe-mode inspection failure.
 
 ## Ran but had nothing to evaluate (`per_tool_rate_limiter`)
 
-A `policy_chain[]` entry normally exists only when the plugin recorded something: the builder
-drops a span with no decision, extras, score or error. `per_tool_rate_limiter` on a
-`pre_request` leg whose request declares no tools, or none matching a rule, records the same
-`skipped` / `skip_reason` keys `trustguard` uses (additive, only on these entries), so the entry
-does not vanish and look the same as a policy that was never attached:
+A `policy_chain[]` entry normally exists only when the plugin recorded something (the builder drops a span with no decision, extras, score or error). `per_tool_rate_limiter` on a `pre_request` leg whose request declares no tools, or none matching a rule, records the same `skipped` / `skip_reason` keys `trustguard` uses (additive, only on these entries), so it does not look like a policy never attached:
 
 | Key | Meaning |
 |-----|---------|
@@ -502,114 +256,44 @@ does not vanish and look the same as a policy that was never attached:
 | `skipped` | Always `true` |
 | `skip_reason` | `no_tools` (no tool declared, no tool result to count, or an MCP call with no tool name) or `no_matching_rule` (tools present, none matches a rule) |
 
-The entry carries **no `decision`**, so it is neither allowed nor blocked and is never `flagged`.
-This is opt-in per plugin: every other plugin that runs and records nothing is still dropped
-from the chain. It does not distinguish "not evaluated" from "not attached to this consumer";
-that needs the consumer's policy set and is not carried by the event.
-
-**Decision precedence when a window was already found exceeded.** `rate_limiter` runs in
-throttle or observe when its read already finds the window over budget (enforce would have
-refused the request outright, before any record is attempted). If the record that follows
-then fails, the `throttle` / `observe` decision from that exceeded read wins over
-`failed_open`: the exceeded signal is what those modes exist to report, and
-`failure_reason: counter_unavailable` still travels in the same extras to say the
-write-back failed on top of it. A read that was not already exceeded keeps `failed_open`.
-
-As a second layer, any policy running in a non-blocking mode (observe) that fails with an
-error of its own — from any plugin, not just this family, whenever that plugin did not
-already fail itself open — is also forwarded rather than surfaced as a gateway error, the
-same way a streamed response already handles an observe-mode inspection failure.
+The entry carries **no `decision`**: neither allowed nor blocked, never `flagged`. This is opt-in per plugin; every other plugin that runs and records nothing is still dropped. It does not distinguish "not evaluated" from "not attached to this consumer" (that needs the consumer's policy set, which the event does not carry).
 
 ## TrustGuard failures
 
-`trustguard` classifies a failure like the providers above (`failure_class`, `availability` or
-`input`), so by default a TrustGuard outage never cuts the client's request but content it cannot inspect
-does. `failure_mode: closed` (default `open`) makes an `availability` failure be refused in a mode
-that blocks like an `input` one, with the class kept. A TrustGuard block (a finding) and a 429 rate
-limit are the guard's answers, not failures, and always block.
+`trustguard` classifies failures like the providers above (`failure_class` `availability` or `input`), so by default a TrustGuard outage never cuts the client's request but content it cannot inspect does. `failure_mode: closed` (default `open`) makes an `availability` failure be refused in a mode that blocks like an `input` one, keeping the class. A TrustGuard block (a finding) and a 429 rate limit are the guard's answers, not failures, and always block.
 
 | `decision` | Request |
 |------------|---------|
-| `failed_open` | An `availability` failure in any mode (with the default `failure_mode: open`), or any failure in observe: forwarded uninspected; the chain carries on |
+| `failed_open` | An `availability` failure in any mode (default `failure_mode: open`), or any failure in observe: forwarded uninspected; the chain carries on |
 | `failed_closed` | An `input` failure in enforce or throttle, or an `availability` failure in enforce or throttle with `failure_mode: closed`: refused with HTTP 403 `guardrail_input_uninspectable`; a stream is cut |
-| `blocked` | A transform TrustGuard confirmed that could not be applied, in enforce or throttle: refused with the finding's own block (`trustguard_blocked`), `degraded: true`, `failure_reason: transform_failed` |
+| `blocked` | A confirmed transform that could not be applied, in enforce or throttle: refused with the finding's own block (`trustguard_blocked`), `degraded: true`, `failure_reason: transform_failed` |
 
-`on_error`, `on_timeout`, `timeout`, `streaming.on_error` and `streaming.guard_timeout` are not
-settings: a stored policy keeps loading and the keys are ignored. Every call
-is bounded by the deployment-wide `TRUSTGUARD_TIMEOUT`; a streamed block waits for the
-shorter of that and the 2 second stream guard timeout. `decision: failed_closed` and
-`extras.failed_closed: true` occur only for an `input` failure in a mode that blocks, or for an
-`availability` failure under `failure_mode: closed`, buffered and streamed, and the refusal is
-the HTTP 403 `guardrail_input_uninspectable`. An `availability` failure is never refused with an
-HTTP 502, 503 or 504. A mask that could not be applied is recorded `blocked` and `degraded`,
-refused with the finding's own block, not `failed_closed`.
+`on_error`, `on_timeout`, `timeout`, `streaming.on_error` and `streaming.guard_timeout` are not settings: a stored policy keeps loading and the keys are ignored. Every call is bounded by the deployment-wide `TRUSTGUARD_TIMEOUT`; a streamed block waits for the shorter of that and the 2 second stream guard timeout, and each streamed evaluation sends at most a 64 KiB tail window, so a timeout is not driven by response length. `decision: failed_closed` and `extras.failed_closed: true` occur only for an `input` failure in a mode that blocks, or an `availability` failure under `failure_mode: closed`, buffered and streamed, with the HTTP 403 `guardrail_input_uninspectable`. An `availability` failure is never refused with HTTP 502, 503 or 504. A mask that could not be applied is `blocked` and `degraded`, not `failed_closed`.
 
-An attachment TrustGuard cannot resolve is never sent, because it would turn the whole evaluate
-into a 400 before any detector ran. The resolver takes exactly one of `data` (standard base64) or
-`url` (`http` or `https`); a `file_id`, a `gs://` or `s3://` URI, a data URL that is not base64
-and a part with no content are left out. The text beside them is still inspected, and
-`extras.attachments_not_inspected` (additive, absent when nothing was left out) counts the
-attachments that were not. A request whose only content is such an attachment is recorded as
-skipped (`skip_reason: no_inspectable_input`) with the same count.
+**Attachments.** An attachment TrustGuard cannot resolve is never sent (it would turn the whole evaluate into a 400 before any detector ran). The resolver takes exactly one of `data` (standard base64) or `url` (`http` or `https`); a `file_id`, a `gs://` or `s3://` URI, a non-base64 data URL and a part with no content are left out. The text beside them is still inspected, and `extras.attachments_not_inspected` (additive, absent when nothing was left out) counts those left out. A request whose only content is such an attachment is recorded as skipped (`skip_reason: no_inspectable_input`) with the same count.
 
-An attachment sent as a URL is fetched by TrustGuard, and TrustGuard answers 400 `invalid attachment`
-for every attachment it cannot resolve, a failed fetch included (a CDN that is down, a URL behind
-authentication, an address it refuses). The gateway then evaluates the text again once with the
-URL attachments left out, keeping the ones sent as data. The ones left out are counted in
-`extras.attachments_not_inspected` and in `extras.attachments_not_fetched` (additive, absent when
-there were none). A Gemini Files API URI (`generativelanguage.googleapis.com/.../files/...`) needs the
-caller's API key, so it is never sent and is counted the same way. The second call has a slice of the
-budget of its own: the first call has the whole budget, and the second is made only when at least a quarter of the budget is left, under the same deadline. In every case the call is recorded with `failure_reason:
-verdict_incomplete`, `failure_detail: attachment_not_fetched` and `failure_class: availability`, beside
-`attachments_not_fetched`, so it alerts; a verdict on the text is applied as any other. A rejection on
-the second call comes from an attachment sent as data and is `input`.
+An attachment sent as a URL is fetched by TrustGuard, which answers 400 `invalid attachment` for every attachment it cannot resolve, a failed fetch included (CDN down, URL behind authentication, a refused address). The gateway then evaluates the text once more with the URL attachments left out, keeping those sent as data. Those left out are counted in `extras.attachments_not_inspected` and `extras.attachments_not_fetched` (additive, absent when none). A Gemini Files API URI (`generativelanguage.googleapis.com/.../files/...`) needs the caller's API key, so it is never sent and is counted the same way. The second call is made only when at least a quarter of the budget is left, under the same deadline. In every case the call is recorded with `failure_reason: verdict_incomplete`, `failure_detail: attachment_not_fetched`, `failure_class: availability`, beside `attachments_not_fetched`, so it alerts; a verdict on the text is applied as any other. A rejection on the second call comes from an attachment sent as data and is `input`.
 
-`extras.failed_open` (or `extras.failed_closed`) is set to match, `extras.failure_class` says
-whose failure it was, and `extras.failure_reason` names the cause. A streamed block waits for the
-shorter of the deployment timeout and the stream guard timeout, and each streamed evaluation sends
-at most a 64 KiB tail window, so a timeout is not driven by the length of the response. The same token labels `trustguard_evaluate_failures_total{reason}`:
+`extras.failed_open` (or `extras.failed_closed`) is set to match, `extras.failure_class` says whose failure it was and `extras.failure_reason` names the cause. The same token labels `trustguard_evaluate_failures_total{reason}`:
 
 | `failure_reason` | Cause |
 |------------------|-------|
-| `transport` | The call failed, or returned a non-2xx status other than the ones below. `failure_class: availability` |
-| `timeout` | The call did not answer within the deployment-wide `TRUSTGUARD_TIMEOUT` |
+| `transport` | The call failed, or returned a non-2xx status other than the ones below. `availability` |
+| `timeout` | No answer within `TRUSTGUARD_TIMEOUT` |
 | `unauthorized` | `/v1/evaluate` answered 401 (after one token refresh) or 403, or `/v1/token` answered 400, 401 or 403 |
 | `entitlements_unavailable` | `/v1/evaluate` answered 503 |
-| `credentials_missing` | The gateway has no `TRUSTGUARD_CLIENT_ID` / `TRUSTGUARD_CLIENT_SECRET` |
-| `base_url_missing` | The gateway has no `TRUSTGUARD_BASE_URL` |
-| `transform_failed` | TrustGuard asked for a mask the gateway could not write back; `degraded_reason` says which step failed (`transform_no_payload`, `transform_unsupported_path`, `transform_encode_failed`). `failure_class: input`: a mode that blocks refuses the call, and a stream is cut (`decision: blocked`). Observe applies no transform and never reaches it |
-| `payload_too_large` | `/v1/evaluate` answered 413, or the gateway refused buffered text above 8 MiB (counted unescaped, attachments excluded) before the call: the body is too large for what it carries. `failure_class: input` |
-| `stream_block_too_large` | A streamed block above the 65,536-byte evaluate window, refused before any call (detail `chunk_limit`). It replaces `payload_too_large` for this case. `failure_class: input` |
-| `response_too_large` | `/v1/evaluate` answered 2xx with a body above what the gateway reads for the call: twice the payload sent plus 64 KiB, and at least 1 MiB. A faithful echo of the payload, attachments included, fits it, so an answer beyond it is not the payload coming back. `failure_class: input` |
-| `attachment_rejected` | `/v1/evaluate` answered 400 with the error `invalid attachment` even after the attachments sent as a URL were left out of a second call: an attachment sent as data could not be decoded. A URL TrustGuard could not fetch is not this: the text is evaluated without it (`verdict_incomplete`). `failure_class: input` |
-| `verdict_incomplete` | With `failure_detail: attachment_not_fetched`: an attachment sent as a URL that TrustGuard could not fetch, so the text was evaluated without it, or, when too little of the budget was left for that second call, not evaluated. A verdict that comes back is applied; the call is recorded as a failure so it alerts. `failure_class: availability` |
-| `config_invalid` | The stored settings could not be parsed. Always `failed_open` |
+| `credentials_missing` | No `TRUSTGUARD_CLIENT_ID` / `TRUSTGUARD_CLIENT_SECRET` on the gateway |
+| `base_url_missing` | No `TRUSTGUARD_BASE_URL` on the gateway |
+| `transform_failed` | TrustGuard asked for a mask the gateway could not write back; `degraded_reason` says which step (`transform_no_payload`, `transform_unsupported_path`, `transform_encode_failed`). `input`: a mode that blocks refuses the call and a stream is cut (`decision: blocked`). Observe never reaches it |
+| `payload_too_large` | `/v1/evaluate` answered 413, or the gateway refused buffered text above 8 MiB (unescaped, attachments excluded) before the call. `input` |
+| `stream_block_too_large` | A streamed block above the 65,536-byte evaluate window, refused before any call (detail `chunk_limit`); replaces `payload_too_large` here. `input` |
+| `response_too_large` | `/v1/evaluate` answered 2xx with a body above twice the payload sent plus 64 KiB (at least 1 MiB); a faithful echo, attachments included, fits it. `input` |
+| `attachment_rejected` | 400 `invalid attachment` even after URL attachments were left out of a second call: an attachment sent as data could not be decoded. A URL TrustGuard could not fetch is not this (`verdict_incomplete`). `input` |
+| `verdict_incomplete` | With `failure_detail: attachment_not_fetched`: a URL attachment TrustGuard could not fetch, so the text was evaluated without it, or, when too little budget was left for the second call, not evaluated. A returned verdict is applied; recorded as a failure so it alerts. `availability` |
+| `config_invalid` | Stored settings could not be parsed. Always `failed_open` |
 | `gateway_id_missing` | The request carried no gateway id. Always `failed_open` |
-| `payload_unreadable` | The gateway could not read the body. `failure_class: input` |
+| `payload_unreadable` | The gateway could not read the body. `input` |
 
-The `trustguard` plugin calls TrustGuard's `/v1/token` (with its
-`collector_id`) and `/v1/evaluate`. TrustGuard answers each collector with the engine its
-organisation is on and names it in the
-`X-TrustGuard-Engine` response header. `trustguard_evaluations_total{plugin, engine, status_class}`
-counts every answer: `plugin` is `trustguard` or `trustguard_v2`, `engine` is `v1` (also an answer
-without the header), `v2` or `unknown` (any other value), and `status_class` is the HTTP class (`2xx`, `4xx`,
-`5xx`). A failure before any answer (timeout, transport) is only in
-`trustguard_evaluate_failures_total`.
+The `trustguard` plugin calls TrustGuard's `/v1/token` (with its `collector_id`) and `/v1/evaluate`. TrustGuard answers each collector with the engine its organisation is on, named in the `X-TrustGuard-Engine` response header. `trustguard_evaluations_total{plugin, engine, status_class}` counts every answer: `plugin` is `trustguard` or `trustguard_v2`; `engine` is `v1` (also an answer without the header), `v2` or `unknown` (any other value); `status_class` is `2xx`, `4xx` or `5xx`. A failure before any answer (timeout, transport) is only in `trustguard_evaluate_failures_total`.
 
-On a streamed response leg the plugin resolves a failure itself: it allows the block, so
-later policies in the chain still inspect it (with `failure_mode: closed`, an `availability`
-failure cuts the stream in a mode that blocks, as an `input` one does), and the
-closing event carries `decision: failed_open` with the last `failure_reason`. An `input`
-failure in a mode that blocks (a 413, a transform that cannot be applied) cuts the stream instead
-and the closing event carries `failed_closed` (`blocked` and `degraded` for the transform), with
-the failure's `failure_reason` and `failure_class`. After three
-failed blocks in a row the policy stops calling TrustGuard for the rest of that stream, and
-the closing event also carries `streaming.fallback_reason: segmentation_unavailable`; a failure of
-the `input` class does not count toward the three. A block
-the guard does answer resets the count. A stream that was cut reports `blocked` even if earlier
-blocks failed open; those still count in `trustguard_evaluate_failures_total`. The
-`trustguard_stream_evals_total` / `trustguard_stream_responses_total` metrics label such a
-stream `outcome="failed_open"`, ranked just below `blocked`; the label reflects the policy
-that reports the stream, so on a route with two TrustGuard policies read the other one's span.
-Without a stream identity (telemetry disabled, so no trace) nothing is recorded per stream:
-each failed block fails open on its own and inspection never retires.
+On a streamed response leg the plugin resolves a failure itself: it allows the block, so later policies still inspect it (with `failure_mode: closed`, an `availability` failure cuts the stream in a mode that blocks, as `input` does), and the closing event carries `decision: failed_open` with the last `failure_reason`. An `input` failure in a mode that blocks (a 413, a transform that cannot be applied) cuts the stream instead; the closing event carries `failed_closed` (`blocked` and `degraded` for the transform) with the failure's `failure_reason` and `failure_class`. After three failed blocks in a row the policy stops calling TrustGuard for the stream and the closing event also carries `streaming.fallback_reason: segmentation_unavailable`; an `input` failure does not count toward the three, and a block the guard answers resets the count. A stream that was cut reports `blocked` even if earlier blocks failed open (those still count in `trustguard_evaluate_failures_total`). The `trustguard_stream_evals_total` / `trustguard_stream_responses_total` metrics label such a stream `outcome="failed_open"`, ranked just below `blocked`; the label reflects the policy that reports the stream, so on a route with two TrustGuard policies read the other one's span. Without a stream identity (telemetry disabled, so no trace) nothing is recorded per stream: each failed block fails open on its own and inspection never retires.

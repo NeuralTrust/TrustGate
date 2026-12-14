@@ -1,48 +1,31 @@
 # Gateway error codes
 
-When TrustGate answers an LLM proxy request with an error of its own, such as a
-policy block, a rate limit or a routing failure, the response carries a stable,
-machine-readable code. A client can tell from the code alone why the request was
-refused, without parsing a message. It can also tell a gateway error from a
-provider error that the gateway relayed: only the gateway's own errors carry the
-`X-NeuralTrust-Error-Code` header.
-
-HTTP status codes are unchanged: a policy block is still a 403, a rate limit a
-429, a failed dependency a 5xx. Every field the error body had before is still
-there; the code is added beside them.
+When TrustGate answers an LLM proxy request with an error of its own (policy
+block, rate limit, routing failure), the response carries a stable,
+machine-readable code. Only the gateway's own errors carry the
+`X-NeuralTrust-Error-Code` header, so it also tells a gateway error from a
+relayed provider error. HTTP statuses are unchanged (policy block 403, rate
+limit 429, failed dependency 5xx) and the existing body fields are kept.
 
 ## Where the code is
 
-The code is in two places:
-
 | Place | Who reads it |
 |---|---|
-| The `X-NeuralTrust-Error-Code` response header | Every client and every SDK, whatever the body looks like. **Read this one first.** |
-| The top-level `code` member of the JSON body | A client reading raw HTTP, the Anthropic SDKs (`e.body["code"]`), and the OpenAI SDKs when the body has no `error` member (`e.code`). Nothing inside an `error` object is changed. |
+| `X-NeuralTrust-Error-Code` response header | Every client and SDK. **Read this one first.** |
+| Top-level `code` member of the JSON body | Raw HTTP clients, the Anthropic SDKs (`e.body["code"]`), and the OpenAI SDKs when the body has no `error` member (`e.code`). Nothing inside an `error` object is changed. |
 
-The body carries the same value as the header, except when the error body
-already has a top-level `code` of its own (for example a field a guardrail
-service returned): that member is kept as it is, and the header is the code to
-read.
-
-A response the provider answered never carries the header, and an
-`X-NeuralTrust-Error-Code` header sent by an upstream is removed. The header is
-therefore the only proof that this gateway refused the request. A relayed error
-body is passed on as the upstream sent it, so its top-level `code` can be any
-value, a `trustgate_*` one included (for example when the upstream is itself a
-TrustGate). Read the body only when you cannot read headers, and treat its
-`code` as a hint.
-
-When the body has an `error` member, an OpenAI SDK reads only that member, so
-the top-level `code` is out of its reach and you read the header instead:
-
-- **`error` is an object** (`{"error": {"type": ..., "message": ...}}`). The
-  object is left exactly as before, including an `error.code` it already had
-  (for example `model_not_allowed` or `rate_limit_exceeded`), so `e.code`
-  returns what it always did. Clients that read `error.code` and fall back to
-  `error.type` keep working unchanged.
-- **`error` is a string** (`{"error": "rate limit exceeded", ...}`). The SDK
-  keeps only the string.
+- The body value equals the header, except when the body already has its own
+  top-level `code` (for example from a guardrail service): that is kept and the
+  header is the code to read.
+- A response the provider answered never carries the header, and an upstream
+  `X-NeuralTrust-Error-Code` is removed, so the header is the only proof this
+  gateway refused the request. A relayed body is passed on as sent, so its `code`
+  can be any value, `trustgate_*` included (for example an upstream TrustGate):
+  treat the body `code` as a hint.
+- When the body has an `error` member the OpenAI SDK reads only that, so use the
+  header. If `error` is an object, it is left as before, including an existing
+  `error.code` (such as `model_not_allowed` or `rate_limit_exceeded`). If `error`
+  is a string, the SDK keeps only the string.
 
 Every code starts with `trustgate_`, which no provider uses.
 
@@ -163,114 +146,35 @@ different case: `trustgate_guard_failed`, 502.) What happens depends on why:
 
 ## Reading the code
 
-The examples read the header first and fall back to the body.
-
-### Python, OpenAI SDK
+Read the header first, fall back to the body only if headers are unreadable.
 
 ```python
 import openai
 
 client = openai.OpenAI(base_url="https://<gateway>/<application>/v1", api_key="<key>")
-
 try:
     client.chat.completions.create(model="gpt-4o-mini", messages=[{"role": "user", "content": "..."}])
 except openai.APIStatusError as e:
     code = e.response.headers.get("x-neuraltrust-error-code")
     if code is None:
-        # A provider error relayed by the gateway: e.code is the provider's.
-        raise
+        raise  # a provider error relayed by the gateway
     if code == "trustgate_prompt_injection":
         ...
 ```
 
-### Python, Anthropic SDK
-
-```python
-import anthropic
-
-client = anthropic.Anthropic(base_url="https://<gateway>/<application>", api_key="<key>")
-
-try:
-    client.messages.create(model="claude-sonnet-4-5", max_tokens=256, messages=[{"role": "user", "content": "..."}])
-except anthropic.APIStatusError as e:
-    code = e.response.headers.get("x-neuraltrust-error-code")
-    # The Anthropic SDK keeps the whole body. The body code is the same value,
-    # but a relayed upstream body can carry one too, so use it only when the
-    # header cannot be read:
-    # code = (e.body or {}).get("code")
-```
-
-### Python, LangChain
-
-`ChatOpenAI` and `ChatAnthropic` raise subclasses of the provider SDK's
-exceptions (`OpenAIPermissionDeniedError` is an `openai.PermissionDeniedError`),
-so the code is read the same way:
-
-```python
-import openai
-from langchain_openai import ChatOpenAI
-
-llm = ChatOpenAI(base_url="https://<gateway>/<application>/v1", api_key="<key>", model="gpt-4o-mini")
-
-try:
-    llm.invoke("...")
-except openai.APIStatusError as e:
-    code = e.response.headers.get("x-neuraltrust-error-code")
-```
-
-### TypeScript, OpenAI SDK
-
-```ts
-import OpenAI from "openai";
-
-const client = new OpenAI({ baseURL: "https://<gateway>/<application>/v1", apiKey: "<key>" });
-
-try {
-  await client.chat.completions.create({ model: "gpt-4o-mini", messages: [{ role: "user", content: "..." }] });
-} catch (err) {
-  if (err instanceof OpenAI.APIError) {
-    const code = err.headers?.get("x-neuraltrust-error-code");
-  }
-}
-```
-
-### TypeScript, Anthropic SDK
-
-```ts
-import Anthropic from "@anthropic-ai/sdk";
-
-const client = new Anthropic({ baseURL: "https://<gateway>/<application>", apiKey: "<key>" });
-
-try {
-  await client.messages.create({ model: "claude-sonnet-4-5", max_tokens: 256, messages: [{ role: "user", content: "..." }] });
-} catch (err) {
-  if (err instanceof Anthropic.APIError) {
-    const code = err.headers?.get("x-neuraltrust-error-code");
-  }
-}
-```
-
-### TypeScript, LangChain
-
-```ts
-import { ChatOpenAI } from "@langchain/openai";
-
-const llm = new ChatOpenAI({ model: "gpt-4o-mini", apiKey: "<key>", configuration: { baseURL: "https://<gateway>/<application>/v1" } });
-
-try {
-  await llm.invoke("...");
-} catch (err: any) {
-  // LangChain passes the provider SDK error on, with its status and headers.
-  const code = err?.headers?.get?.("x-neuraltrust-error-code");
-}
-```
+- Anthropic SDK (base URL `https://<gateway>/<application>`): same, with
+  `anthropic.APIStatusError` and `e.response.headers`; `(e.body or {}).get("code")`
+  is the body fallback.
+- LangChain `ChatOpenAI` and `ChatAnthropic` raise subclasses of the provider
+  SDK's exceptions, so the code is read the same way.
+- TypeScript: `err.headers?.get("x-neuraltrust-error-code")` on `OpenAI.APIError`
+  or `Anthropic.APIError`; LangChain passes the SDK error on with its headers.
 
 ## Retries
 
-The OpenAI and Anthropic SDKs retry 429 and 5xx responses on their own, two
-times by default, and wait for `Retry-After` when it is set. A 403 policy block
-is never retried. A gateway rate limit sends `Retry-After` when the time to the
-reset is known.
+The OpenAI and Anthropic SDKs retry 429 and 5xx twice by default and honor
+`Retry-After`; a 403 policy block is never retried. A gateway rate limit sends
+`Retry-After` when the time to reset is known.
 
 ## Scope
 

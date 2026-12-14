@@ -4,8 +4,7 @@ Back to the [README](../README.md).
 
 ## Configuration
 
-Everything is configured through environment variables; [`.env.example`](../.env.example)
-documents most of them. The ones you are most likely to set:
+All configuration is environment variables ([`.env.example`](../.env.example) documents most). Common ones:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -24,28 +23,27 @@ documents most of them. The ones you are most likely to set:
 
 ## Client IP resolution
 
-TrustGate records the caller's IP address and a few request headers as an
-`original_request` snapshot. The `trustguard` policy sends it with every
-evaluation call of a request, response inspection included, on LLM proxy and
-MCP traffic alike. The snapshot is taken once, when the request arrives, and does
-not depend on telemetry being enabled.
+TrustGate snapshots the caller's IP and a few request headers as
+`original_request` once, when the request arrives (independent of telemetry). The
+`trustguard` policy sends it with every evaluation call, response inspection
+included, on LLM proxy and MCP traffic.
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `ORIGINAL_REQUEST_IP_MODE` | `peer` | `peer` uses the address of the connection and ignores forwarding headers. `gcp` takes the client address from `X-Forwarded-For`, but only when the connection comes from a trusted proxy range. |
 | `ORIGINAL_REQUEST_TRUSTED_PROXY_CIDRS` | unset | Comma-separated CIDR ranges of the proxies allowed to set `X-Forwarded-For`. Required when the mode is `gcp`: startup fails without it. |
 
-In `gcp` mode, behind a Google Cloud Application Load Balancer, Google appends the client
-address and the forwarding-rule address as the last two entries of `X-Forwarded-For`.
-Both must parse as IP addresses. TrustGate takes the second to last entry and ignores
-every entry to its left, because the caller can set those. A missing, malformed or oversized
-chain (more than 4096 bytes or 32 entries) falls back to the address of the connection. For
-a load balancer that reaches the backends through Google's front ends, the trusted ranges
-include `130.211.0.0/22` and `35.191.0.0/16`, plus the proxy-only subnet of your own VPC.
+In `gcp` mode behind a Google Cloud Application Load Balancer, Google appends the
+client address and the forwarding-rule address as the last two `X-Forwarded-For`
+entries (both must parse as IPs). TrustGate takes the second to last and ignores
+entries to its left, which the caller can set. A missing, malformed or oversized
+chain (over 4096 bytes or 32 entries) falls back to the connection address.
+Behind Google's front ends the trusted ranges include `130.211.0.0/22` and
+`35.191.0.0/16`, plus your VPC's proxy-only subnet.
 
-The snapshot carries only these headers: `Accept`, `Content-Type`, `User-Agent` and
-`X-Request-Id`, each with at most four values of at most 512 bytes and no line breaks.
-Credentials and every other header are left out.
+Only `Accept`, `Content-Type`, `User-Agent` and `X-Request-Id` are snapshotted,
+each with at most four values of at most 512 bytes and no line breaks; credentials
+and other headers are left out.
 
 ## Observability
 
@@ -63,10 +61,8 @@ Each gateway exports a record per request to the OTLP collectors you configure:
 }
 ```
 
-A record carries the application, the caller, the model, tokens, cost and
-latency. Raw-class exporters also get the payloads and the client's trace id as
-the record's own trace context, so it shows inside the caller's trace. See
-[Pricing in the reference](reference.md#pricing-and-cost) for how cost is computed,
-[`config/telemetry.example.yaml`](../config/telemetry.example.yaml) for an
-example configuration, and the example records in
+A record carries the application, caller, model, tokens, cost and latency.
+Raw-class exporters also get the payloads and the client's trace id as the
+record's trace context. See [pricing](reference.md#pricing-and-cost),
+[`config/telemetry.example.yaml`](../config/telemetry.example.yaml) and
 [`telemetry/examples`](telemetry/examples/README.md).
