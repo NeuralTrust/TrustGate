@@ -2,7 +2,7 @@
 
 ## Metrics
 
-Set `OPS_METRICS_ENABLED=true` (default `false`) to record operational metrics through the process-wide OpenTelemetry `MeterProvider`. Some instrument names keep the `agentgateway.` prefix. Independent from `TELEMETRY_ENABLED` and the product-event pipeline; it never reads or emits bodies, identifiers, hosts, addresses or error text. Per-request records: [OTLP metadata contract](otlp-metadata-contract.md). Collector/exporter setup is deployment-owned; enabling this flag does not change product telemetry exporters.
+Set `OPS_METRICS_ENABLED=true` (default `false`) to record operational metrics through the process-wide OpenTelemetry `MeterProvider`. Some instrument names keep the `agentgateway.` prefix. Independent from `TELEMETRY_ENABLED` and the product-event pipeline (per-request records: [OTLP metadata contract](otlp-metadata-contract.md)); never reads or emits bodies, identifiers, hosts, addresses or error text. Collector/exporter setup is deployment-owned.
 
 - `http.server.request.duration` (seconds): bounded method, route and status class.
 - `agentgateway.request.outcome_total` (`{request}`): `plane`, `route`, `outcome`.
@@ -35,7 +35,7 @@ Labels are bounded (never a query, tool name, gateway, consumer or person). `sur
 
 ### MCP Code Mode
 
-See [Code Mode](../mcp/code-mode.md). Same bounded labels plus `tool` (`trustgate_execute`; `trustgate_query` for a call to the retired tool). A program's calls also count in `trustgate.mcp.search.follow_ups`, with `via` naming the program's tool.
+See [Code Mode](../mcp/code-mode.md). Same bounded labels plus `tool` (`trustgate_execute`; `trustgate_query` for the retired tool). A program's calls also count in `trustgate.mcp.search.follow_ups`.
 
 - `trustgate.mcp.code.programs` (`{program}`): `result` is `ok`, `thrown`, `timeout`, `compute` (compute budget ran out), `memory`, `call_limit`, `output_limit`, `code_limit`, `stalled`, `crashed`, `busy` (no slot on the replica, or none of its gateway's, within the wait), `aborted` (a consent or rate limit stopped it), `invalid` (no code), `not_offered` (the gateway's Code Mode does not offer the tool).
 - `trustgate.mcp.code.program_duration` (seconds): program runtime, tool calls included.
@@ -51,8 +51,8 @@ See [Code Mode](../mcp/code-mode.md). Same bounded labels plus `tool` (`trustgat
 
 Reported by the TrustGuard plugin client.
 
-- `trustguard_evaluations_total`: `/v1/evaluate` answers by `plugin`, `engine` (`v1`, `v2`, `unknown`), `status_class`.
-- `trustguard_evaluate_failures_total`: call failures by `reason`.
+- `trustguard_evaluations_total`: every `/v1/evaluate` answer, by `plugin` (`trustguard` or `trustguard_v2`), `engine` (from the `X-TrustGuard-Engine` response header: `v1`, also when absent; `v2`; `unknown` for any other value) and `status_class` (`2xx`, `4xx`, `5xx`). A failure before any answer (timeout, transport) appears only in the failures counter.
+- `trustguard_evaluate_failures_total`: call failures by `reason` ([values](policy-chain-extras.md#trustguard-failures)).
 - `trustguard_stream_evals_total`: per-block evaluations of streamed responses, by `outcome`.
 - `trustguard_stream_responses_total`: streamed responses inspected block by block, by `outcome`.
 - `trustguard_stream_guard_calls_per_response` (histogram): evaluate calls per streamed response.
@@ -140,20 +140,18 @@ Set `OPS_TRACES_ENABLED=true` (default `false`) to emit one server span per requ
 | `OPS_TRACES_SAMPLING_RATIO` | every route except the probes | `1.0` |
 | `OPS_TRACES_PROBE_SAMPLING_RATIO` | the `health` route only | `0.01` |
 
-Probes (`/health`, `/healthz`, `/readyz`, on all four planes, polled by every replica) get their own budget so their spans do not outnumber real request traces.
+Probes (`/health`, `/healthz`, `/readyz`, all four planes) get their own budget so their spans do not outnumber real traces.
 
-- `0` on the main ratio is treated as a typo and falls back to `1.0` (disable traces with `OPS_TRACES_ENABLED=false`). `0` on the probe ratio is honoured.
-- An out-of-range value on either knob falls back to that knob's own default (`OPS_TRACES_PROBE_SAMPLING_RATIO=10` lands on `0.01`). Effective values are logged at startup.
-- Sampling applies to root spans only; child spans inherit the parent's decision.
+- `0` on the main ratio falls back to `1.0` (disable with `OPS_TRACES_ENABLED=false`); `0` on the probe ratio is honoured.
+- An out-of-range value falls back to that knob's default (probe ratio `10` becomes `0.01`). Effective values are logged at startup.
+- Sampling applies to root spans only; children inherit.
 
 ### Propagation boundary
 
 The gateway is always the **root** of its trace.
 
-- **It never adopts inbound trace context.** A caller's `traceparent` is ignored (as is `X-AG-Trace-Id`): this is an internet-facing edge, and honouring client-supplied trace identity would let a consumer merge unrelated traffic into one trace or graft onto another tenant's.
+- **It never adopts inbound trace context.** A caller's `traceparent` (and `X-AG-Trace-Id`) is ignored: honouring client-supplied trace identity on an internet-facing edge would let a consumer merge traffic or graft onto another tenant's trace.
 - **It injects W3C trace context into internal service calls only**: the TrustGuard evaluate call and the firewall complexity call. Each gets a client span with a bounded name (`trustguard.evaluate`, `firewall.complexity`) and a `peer.service` attribute.
-- **It injects nothing into LLM provider calls** (the provider client pool is uninstrumented: third parties must not receive our trace identity).
+- **It injects nothing into LLM provider calls** (third parties must not receive our trace identity).
 
-`X-Trace-ID` is the product-level trace id, unaffected: it is still sent on the TrustGuard call, which prefers it over the trace it adopted when resolving its own correlation id.
-
-Injection is inert unless `OPS_TRACES_ENABLED=true` (it depends on the propagator that flag installs); with traces off, outbound requests are unchanged.
+`X-Trace-ID` (the product trace id) is unaffected and still sent on the TrustGuard call, which prefers it over the trace it adopted. Injection is inert unless `OPS_TRACES_ENABLED=true`.

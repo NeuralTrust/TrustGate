@@ -14,17 +14,14 @@ metadata:
 
 # Telemetry is a data contract
 
-TrustGate emits one OTLP **log record** per completed request (`pkg/infra/telemetry/otlp`).
-Operators do not just read those records — they **load** them into typed tables and build
-billing, usage and reporting on top. The attribute keys are effectively column names.
-
-Treat every change under the paths listed in the description as a **schema migration on someone else's
-database**, not as a refactor of log output.
+TrustGate emits one OTLP **log record** per completed request (`pkg/infra/telemetry/otlp`; contract:
+`docs/telemetry/otlp-metadata-contract.md`). Operators **load** these into typed tables and build billing and
+reporting on top, so attribute keys are effectively column names. Treat every change under the paths in the
+description as a **schema migration on someone else's database**.
 
 ## Why this needs a rule: the failure is silent
 
-Consumers read attributes by literal key. Nothing in the pipeline validates the payload,
-so a producer-side mistake does not raise an error anywhere:
+Consumers read attributes by literal key and nothing validates the payload:
 
 | Producer change | What the consumer sees |
 |---|---|
@@ -34,7 +31,7 @@ so a producer-side mistake does not raise an error anywhere:
 | Emit a body attribute on a metadata record | The record is reclassified and leaves the metadata stream |
 | Reorder or retype `pkg/metrics` columns | Out-of-tree storage adapters generate different DDL |
 
-There is no schema registry and no cross-repo contract test. **This rule and the tests in
+No schema registry or cross-repo contract test exists: **this rule and the tests in
 `pkg/infra/telemetry/otlp` are the only guardrails.**
 
 ## Rules
@@ -46,11 +43,10 @@ There is no schema registry and no cross-repo contract test. **This rule and the
    unqueryable and blow up storage cardinality. Dynamic *values* are fine.
 3. **The log body stays empty.** All payload travels in attributes. Do not start using the
    body as an escape hatch for structured data.
-4. **The class partition is load-bearing.** `metadata` records carry no body attributes;
-   `raw` records carry bodies plus join keys only (including `trustgate.client_trace_id` and
-   `trustgate.mcp_session_id`). Consumers separate the two streams by the
-   presence of `trustgate.request.body` / `trustgate.response.body`, so adding a body
-   attribute to a metadata record does not "add a field" — it moves the record.
+4. **The class partition is load-bearing.** `metadata` records carry no body attributes; `raw`
+   records carry bodies plus join keys only. Consumers split the streams on the presence of
+   `trustgate.request.body` / `trustgate.response.body`, so a body attribute on a metadata
+   record moves the record.
 5. **Join keys are not optional.** Emit `trustgate.trace_id`, `trustgate.gateway_id` and
    `trustgate.tenant_id` whenever they are known, on both classes. A consumer that keys on
    tenant may drop a record that lacks it.
@@ -60,10 +56,8 @@ There is no schema registry and no cross-repo contract test. **This rule and the
 7. **`event.name` is the routing key.** It is `trustgate.<schema>.<class>`, derived from
    `events.SchemaVersion`. Bumping that constant changes the event name for every record, so
    it is a deliberate, announced break — not the way to ship a new field.
-8. **Update the contract doc in the same change.** `docs/telemetry/otlp-metadata-contract.md`
-   (and `docs/telemetry/policy-chain-extras.md` for `extras` keys)
-   is the published description of this payload; a code change that leaves it stale ships a
-   lie to operators. Extend the mapping tests in the same commit.
+8. **Update the docs and mapping tests in the same change:** `docs/telemetry/otlp-metadata-contract.md`
+   (`extras` keys: `docs/telemetry/policy-chain-extras.md`).
 
 ## `pkg/metrics` is a published schema descriptor
 
@@ -77,29 +71,26 @@ a column definition in place. Note that `metrics.SchemaVersion` (storage) and
 
 ## Operational signals are a different pipeline
 
-`pkg/infra/o11y` (traces + metrics, `OPS_*` env vars) exists to operate the process. It is
+`pkg/infra/o11y` (traces + metrics, `OPS_*` env vars; see `docs/telemetry/operational-metrics.md`) is
 **not** the product-event path and must never become one:
 
 - Never move a business field into an ops span or metric, and never make a product event
   depend on an ops provider being enabled.
-- Ops attributes stay bounded — plane, route, outcome, status class. No tenant or consumer
-  identifiers, no full URLs or query strings, no bodies. Unbounded labels are a cost and
-  cardinality incident on the metrics backend.
+- Ops attributes stay bounded (plane, route, outcome, status class): no tenant or consumer
+  identifiers, full URLs, query strings or bodies.
 - Product events must keep working when ops telemetry is off, and vice versa.
 
 ## Sensitive data
 
 - Request/response bodies exist **only** on the `raw` class, and only after
   `events.SanitizeBody` / `RedactHeaders` / `SanitizeExtras`.
-- Never add an attribute to the metadata class that can carry prompt or response content,
-  credentials, or raw headers.
-- Never bypass the sanitizers to "keep the payload faithful" — an operator's analytics
-  store is not an appropriate place for unredacted credentials.
+- Never add a metadata-class attribute that can carry prompt or response content, credentials or raw headers.
+- Never bypass the sanitizers.
 
 ## Before you merge a telemetry change
 
 - [ ] No existing attribute key renamed, removed or retyped
-- [ ] New keys are constants, documented in `docs/telemetry/otlp-metadata-contract.md` (`extras` keys: `docs/telemetry/policy-chain-extras.md`)
+- [ ] New keys are constants and documented (rule 8)
 - [ ] Metadata records still carry no body attributes; raw records still carry no metadata
 - [ ] `pkg/metrics` column list unchanged, or accompanied by a version bump + migration
 - [ ] `go test ./pkg/infra/telemetry/... ./pkg/infra/metrics/... ./pkg/metrics/...` passes

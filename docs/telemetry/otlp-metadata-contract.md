@@ -2,17 +2,17 @@
 
 **Schema:** `events.Event` (`trustgate.schema_version`)
 
-TrustGate emits one OTLP **log record** per completed gateway request. This contract describes the **metadata** data class (input `evt.MetadataView()`): bodies are **not** exported. Raw bodies go to PostgreSQL `trustgate_data` via the `postgres` exporter and, when an `otlp` exporter is declared under `exporters.raw[]`, to OTLP as `trustgate.request.body` / `trustgate.response.body` (see [Raw stream](#raw-stream)).
+TrustGate emits one OTLP **log record** per completed gateway request. This contract describes the **metadata** data class (`evt.MetadataView()`): no bodies. Bodies travel on the [raw stream](#raw-stream).
 
 ## Invariants
 
 | Rule | Detail |
 |------|--------|
-| Event name | `trustgate.<version>.<verb>`: version = event schema version, verb = data class. One trace emits `.metadata` and `.raw`. Downstream routing keys on it |
+| Event name | `trustgate.<version>.<verb>`: `<version>` is the **event** schema version (`events.SchemaVersion`, currently 3), `<verb>` the data class. One trace emits `.metadata` and `.raw`. Downstream routing keys on it |
 | Log body | Always empty |
-| Bodies | Metadata class: never. Raw class: `trustgate.request.body` / `trustgate.response.body` when an `otlp` exporter is under `exporters.raw[]` |
+| Bodies | Metadata class: never. Raw class: see [Raw stream](#raw-stream) |
 | Policy chain | `policy_chain[]` on the Event is JSON-encoded in `trustgate.policy_chain` (evidence never included) |
-| Policy scope | `mcp.policy_scope` on the Event (MCP `tools/call` resolved against an upstream only; not flattened to an OTLP attribute): `evaluated` counts the consumer's scoped policies, `matched[]` the ids that entered the plan, `skipped[]` those left out with a `reason` (`destination`, `principal`, `except`). Unscoped policies never appear. Absent on discovery, prompts, resources, meta-tools and consumers without scoped plans |
+| Policy scope | `mcp.policy_scope` on the Event (MCP `tools/call` resolved against an upstream only; not flattened to an OTLP attribute): `evaluated` counts the consumer's scoped policies, `matched[]` the ids that entered the plan, `skipped[]` those left out with a `reason` (`destination`, `principal`, `except`). Unscoped policies never appear; absent on discovery, prompts, resources, meta-tools and consumers without scoped plans |
 | `is_flagged` | Emitted as `trustgate.is_flagged` (bool). True when a plugin blocked, reported, throttled or failed, or the response was 4xx/5xx. A `rate_limited` decision (plan quota refusal) is not a flag; count those via `policy_chain[]` |
 | Retention | `trustgate.retention.expires_at` on **both** classes, or neither. Absent means no stamped plan retention; the sink applies its own fallback |
 
@@ -43,7 +43,7 @@ TrustGate emits one OTLP **log record** per completed gateway request. This cont
 | `trustgate.kind` | `kind` (`llm`, `mcp` or `a2a`) |
 | `trustgate.trace_id` | `trace_id` |
 | `trustgate.gateway_id` | `gateway_id` |
-| `trustgate.gateway.mcp_host` | `gateway_mcp_host`: the host the gateway's MCP plane is published on, `<gateway slug>.<MCP_BASE_DOMAIN>`, lowercase, no scheme or port. Names the gateway that served the request (the `X-AG-Gateway-Slug` header wins over Host), never the client-sent host. On LLM and MCP requests; omitted when the gateway is unresolved or `MCP_BASE_DOMAIN` is unset. Not `trustgate.mcp.host` (the upstream server's host) |
+| `trustgate.gateway.mcp_host` | `gateway_mcp_host`: host the gateway's MCP plane is published on, `<gateway slug>.<MCP_BASE_DOMAIN>`, lowercase, no scheme or port; the gateway that served the request (`X-AG-Gateway-Slug` wins over Host), never the client-sent host. LLM and MCP requests; omitted when the gateway is unresolved or `MCP_BASE_DOMAIN` is unset. Not `trustgate.mcp.host` |
 | `trustgate.tenant_id` | `tenant_id` |
 | `trustgate.consumer.id` | `consumer.id` |
 | `trustgate.consumer.name` | `consumer.name` |
@@ -59,7 +59,7 @@ TrustGate emits one OTLP **log record** per completed gateway request. This cont
 | `trustgate.end_user.name` | `end_user.name` (same conditions) |
 | `trustgate.end_user.role` | `end_user.role` (same conditions) |
 | `trustgate.end_user.source` | `end_user.source`: the convention the values came from, `trustgate`, `open_webui`, `openai_user` or `neuraltrust` (the `X-NeuralTrust-End-User` header). Same conditions |
-| `trustgate.session_id` | `session_id`: conversation id from the session middleware (see [Sessions](../reference.md#sessions)). Omitted when the request belongs to no conversation (a non-Responses request whose id the gateway generated); count sessions on distinct non-empty values |
+| `trustgate.session_id` | `session_id`: conversation id (see [Sessions](../reference.md#sessions)). Omitted when the request belongs to no conversation (a non-Responses request whose id the gateway generated); count sessions on distinct non-empty values |
 | `trustgate.turn_id` | `turn_id` |
 | `trustgate.ip` | `ip` |
 | `trustgate.requested_model` | `request.requested_model` |
@@ -143,7 +143,7 @@ The latency attributes split the request wall clock into separately actionable p
 | `routing_ms` | Route selection, summed over every selection, including re-selections to fail over between attempts. |
 | `gateway_ms` | Gateway overhead: adapter translation, serialization and whatever remains of the wall clock. |
 
-`post_response` policies run after the client already has its response, so `gateway_ms` discounts that asynchronous share (counting it would flatten `gateway_ms` to zero on most requests):
+`post_response` policies run after the client has its response, so `gateway_ms` discounts that asynchronous share:
 
 ```
 gateway_ms  = max(0, total_ms - provider_ms - routing_ms - blocking_policies_ms)
@@ -154,24 +154,21 @@ total_ms    = provider_ms + routing_ms + blocking_policies_ms + gateway_ms   # u
 
 #### The streamed response leg is blocking
 
-A policy that inspects a streamed response block by block runs **during stream drain** and holds bytes the client waits for, so it is client-visible latency. It is folded into `blocking_policies_ms`: its policy-chain entry carries `stage: pre_response`, and the entry's `latency_ms` is set explicitly to the time **that policy** spent deciding while bytes were held, not the span's wall clock (a stream span runs from the first block to the end of the drain).
-
-The overlap is resolved out of `provider_ms`, since the hold elapses inside the provider span and would otherwise be counted twice (making `gateway_ms` clamp to zero on every inspected stream):
+A policy that inspects a streamed response block by block runs **during stream drain** and holds bytes the client waits for, so it is client-visible latency. It is folded into `blocking_policies_ms`: its policy-chain entry carries `stage: pre_response` and a `latency_ms` set explicitly to the time **that policy** spent deciding while bytes were held (not the span's wall clock; see [Policy chain extras](policy-chain-extras.md#added_latency_ms-vs-guard_latency_ms_total)). The hold elapses inside the provider span, so it is deducted from `provider_ms` to avoid double counting:
 
 ```
 provider_ms = max(0, sum(attempt latencies) - streamed_policies_ms)
 ```
 
-`streamed_policies_ms` is the part of `policies_ms` from policies that inspected the response block by block. This is **a convention, not a measurement**: the provider keeps generating while the guard decides. Attributing the overlap to the policy is the useful choice because the policy is what made the bytes late and is the one an operator can switch off. Consequences:
+`streamed_policies_ms` is the part of `policies_ms` from per-block policies. This is **a convention, not a measurement** (the provider keeps generating while the guard decides); it is attributed to the policy because that is what made the bytes late and what an operator can switch off. Consequences:
 
-- On a streamed request `provider_ms` is **lower** than the upstream call's wall clock by exactly the guard's hold (add back the `pre_response` entries of `trustgate.policy_chain` for raw upstream time); it will show as a gap against a provider-side latency metric.
+- On a streamed request `provider_ms` is **lower** than the upstream wall clock by exactly the guard's hold (add back the `pre_response` entries of `trustgate.policy_chain` for raw upstream time), so it shows as a gap against a provider-side latency metric.
 - `policies_ms` grows when per-block inspection is enabled: a real change in what the client waited for.
-- The per-entry `latency_ms` of a streamed leg is **not** `ended_at - started_at`; each streaming policy sets its own figure when the stream closes.
-- Each streaming policy is charged its own share, so N streaming policies sum to one hold, and the `provider_ms` deduction is one hold too.
+- N streaming policies each carry their own share; they sum to one hold, and so does the `provider_ms` deduction.
 
 The deduction applies to the LLM proxy path only; an MCP `tools/call` has no stream drain, so its `provider_ms` is the upstream sum.
 
-The per-stage split has no attribute of its own; derive it from `trustgate.policy_chain` (`stage`, `latency_ms`). To chart what the client waited for, subtract the sum of `latency_ms` over `post_response` entries from `policies_ms`.
+The per-stage split has no attribute; derive it from `trustgate.policy_chain` (`stage`, `latency_ms`). To chart what the client waited for, subtract the `post_response` entries' `latency_ms` from `policies_ms`.
 
 ### Policy chain extras
 
@@ -185,39 +182,38 @@ The values a policy records in `extras`, `failure_reason`, `failure_class`, `deg
 savings_usd = (prompt_tokens * top_tier_input_rate + completion_tokens * top_tier_output_rate) - cost.total_usd
 ```
 
-- `prompt_tokens` is the whole prompt, cache reads and writes included. The legs are asymmetric: the served leg prices its cached share at cache rates, the baseline leg prices the whole prompt at the plain input rate (a route never taken has no warm cache). The figure is therefore biased **upward**, by the cached share repriced from the plain input rate to the baseline's cache read rate: roughly an order of magnitude on a mostly-cache-hit, prompt-dominated request, marginal on an output-dominated one. Reasoning-output tokens are priced at the plain output rate on both legs.
+- `prompt_tokens` is the whole prompt, cache reads and writes included. The served leg prices its cached share at cache rates; the baseline leg prices the whole prompt at the plain input rate (a route never taken has no warm cache), so the figure is biased **upward** (roughly an order of magnitude on a mostly-cache-hit, prompt-dominated request, marginal on an output-dominated one). Reasoning-output tokens use the plain output rate on both legs.
 - "Highest tier" is the tier with the greatest `min_score`, ordered by threshold, not price. A ladder with an expensive model at a low threshold yields a **negative** `savings_usd`, left unclamped so the misconfiguration stays visible.
-- Emitted only when the tier table itself chose the route. Smart routing falls back silently to round-robin when the scorer is unconfigured, the score is unavailable or the mapped tier has no available candidate; those requests emit nothing. A baseline model with no resolvable price also emits nothing. A request served by the top tier emits exactly `0`. Absent and zero differ, hence nullable. A request naming a model explicitly bypasses the load balancer, so smart routing never runs (the sink-1 example has no savings for that reason).
-- Both legs use the same price resolution (registry overrides, then catalog rates x `1 - discount`), the baseline using its own registry's overlay. Plugin-level custom pricing is not consulted, so cost and savings always describe registry and catalog rates.
-- It is a **modelled counterfactual**: a premium model tokenizes differently and stops at a different length. Label it as an estimate wherever shown. Cost-cap model downgrades are a separate mechanism and not covered.
+- Emitted only when the tier table itself chose the route. Smart routing falls back silently to round-robin when the scorer is unconfigured, the score is unavailable or the mapped tier has no available candidate; those requests emit nothing. A baseline model with no resolvable price also emits nothing. A request served by the top tier emits exactly `0`; absent and zero differ. A request naming a model explicitly bypasses the load balancer, so smart routing never runs.
+- Both legs use the same price resolution (registry overrides, then catalog rates x `1 - discount`, the baseline using its own registry's overlay); plugin-level custom pricing is not consulted.
+- It is a **modelled counterfactual** (a premium model tokenizes and stops differently): label it an estimate. Cost-cap model downgrades are not covered.
 
 ## Raw stream
 
 The raw data class carries the bodies plus join keys, routed to any exporter under `exporters.raw[]`:
 
-| Sink | Content |
-|------|---------|
-| PostgreSQL `trustgate_data` | One row of 17 columns: bodies, join keys and a few metadata columns |
-| OTLP (`otlp` under `raw`) | `trustgate.request.body` / `trustgate.response.body` / `trustgate.request.preview` + join keys |
-| Join keys | `trace_id`, `gateway_id`, `tenant_id`, `occurred_on`, plus `client_trace_id` and `mcp_session_id` |
+The raw data class carries the bodies plus join keys (`trace_id`, `gateway_id`, `tenant_id`, `occurred_on`, `client_trace_id`, `mcp_session_id`), routed to any exporter under `exporters.raw[]`:
 
-The raw OTLP record emits only `trustgate.schema_version`, `trustgate.trace_id`, `trustgate.gateway_id`, `trustgate.tenant_id`, `trustgate.request.body`, `trustgate.request.preview`, `trustgate.response.body`, `trustgate.client_trace_id`, `trustgate.mcp_session_id` and the retention pair (no policy chain). Empty attributes are omitted; `occurred_on` is the record's timestamp. Two exist only on the raw class:
+- **PostgreSQL** `trustgate_data`: one row of 17 columns (below).
+- **OTLP** (an `otlp` exporter under `raw`): `trustgate.request.body` / `trustgate.response.body` / `trustgate.request.preview` + join keys.
+
+The raw OTLP record emits only `trustgate.schema_version`, `trustgate.trace_id`, `trustgate.gateway_id`, `trustgate.tenant_id`, `trustgate.request.body`, `trustgate.request.preview`, `trustgate.response.body`, `trustgate.client_trace_id`, `trustgate.mcp_session_id` and the retention pair (no policy chain). Empty attributes are omitted; `occurred_on` is the record's timestamp. Two exist only on raw:
 
 | Attribute | Content |
 |-----------|---------|
 | `trustgate.client_trace_id` | The trace-id field of the client's W3C `traceparent`, when sent |
 | `trustgate.mcp_session_id` | The `Mcp-Session-Id` of an MCP request |
 
-The PostgreSQL exporter inserts these 17 columns, in order: `trace_id`, `gateway_id`, `tenant_id`, `occurred_on`, `schema_version`, `request_body`, `response_body`, `client_trace_id`, `mcp_session_id`, `gateway_mcp_host`, `url_path`, `consumer_id`, `consumer_name`, `principal_method`, `key_kind`, `http_status`, `mcp_meta_tool`. The `schema_version` column is the storage schema version (`metrics.SchemaVersion`, currently 5), not the event schema version (`events.SchemaVersion`, currently 3) that names the OTLP event and fills `trustgate.schema_version`. The last eight columns are request metadata kept beside the bodies so raw rows can be filtered without a join.
+The PostgreSQL exporter inserts these 17 columns, in order: `trace_id`, `gateway_id`, `tenant_id`, `occurred_on`, `schema_version`, `request_body`, `response_body`, `client_trace_id`, `mcp_session_id`, `gateway_mcp_host`, `url_path`, `consumer_id`, `consumer_name`, `principal_method`, `key_kind`, `http_status`, `mcp_meta_tool`. The `schema_version` column is the storage schema version (`metrics.SchemaVersion`, currently 5), not the event schema version (`events.SchemaVersion`, currently 3) that names the OTLP event and fills `trustgate.schema_version`. The last eight columns are request metadata kept so raw rows filter without a join.
 
-`trustgate.request.preview` is what the Activity list shows in its Request column: the last user turn for LLM traffic; for an MCP `tools/call`, the tool and its first string argument (`search_issues(login bug)`, credential-named arguments skipped). JSON in a prompt or argument gets the same credential redaction as the body (`{"api_key":"[REDACTED]"}`) before the cut. Whitespace is collapsed and it is cut at 200 characters with a trailing `…`. It is body content, so it travels on the raw record only and is absent whenever the body is. Raw bodies land in their own table, which needs its own expiry for a TTL, so retention is not treated as metadata-only.
+`trustgate.request.preview` is what the Activity list shows in its Request column: the last user turn for LLM traffic; for an MCP `tools/call`, the tool and its first string argument (`search_issues(login bug)`, credential-named arguments skipped). JSON in a prompt or argument gets the body's credential redaction (`{"api_key":"[REDACTED]"}`) before the cut; whitespace is collapsed and it is cut at 200 characters with a trailing `…`. It is body content, so it travels on the raw record only and is absent whenever the body is.
 
 ### Retention
 
-`retention.expires_at` is `occurred_on + retention_days` of the plan stamped on the gateway (`entitlements.retention_days`, set by the control plane); derived from `occurred_on` so expiry never disagrees with the record's timestamp.
+`retention.expires_at` is `occurred_on + retention_days` of the plan stamped on the gateway (`entitlements.retention_days`, set by the control plane); derived from `occurred_on`.
 
 - **Absent, never zero.** A gateway with no stamp emits no retention attribute (a `0` would read as expired at the epoch); the sink's fallback decides.
-- **`0` means unlimited**, as for `quota_per_month` and `max_instances`. The gateway resolves it to a concrete window (`UnlimitedRetentionWindow`, 10 years) before computing the expiry, so every exporter agrees; it is bounded because a TTL column of unsigned 32-bit seconds tops out in 2106.
+- **`0` means unlimited**, as for `quota_per_month` and `max_instances`. The gateway resolves it to a concrete window (`UnlimitedRetentionWindow`, 10 years, since a 32-bit-seconds TTL column tops out in 2106) before computing the expiry, so every exporter agrees.
 
 ## Severity
 
@@ -229,24 +225,18 @@ The PostgreSQL exporter inserts these 17 columns, in order: `trace_id`, `gateway
 
 ## Examples
 
-Schema-accurate representative records (not a live capture) in [`examples/`](./examples/):
-
-- [`sink-1-metadata-otlp.json`](./examples/sink-1-metadata-otlp.json): OpenAI chat completion flagged by a TrustGuard policy
-- [`sink-2-raw-otlp.json`](./examples/sink-2-raw-otlp.json): raw body class
-- [`sink-3-mcp-metadata-otlp.json`](./examples/sink-3-mcp-metadata-otlp.json): MCP `tools/call` with request identity, server and tool
-
-Out of scope: ingestion of the OTLP records into a downstream store (collector / data plane).
+Representative records per sink: [`examples/`](./examples/README.md). Out of scope: ingestion into a downstream store (collector / data plane).
 
 ## Traffic labels event
 
-Gateways with `traffic_labeling.enabled` emit one extra record per labeled chat request of a consumer that holds label sets, after the request itself, through the gateway's `otlp` exporters (default and per gateway, metadata class only). It is correlated with the request's `metadata` and `raw` records by trace id. It has one result per label set the request was evaluated against; a set with no applicable label still has its result, with `label` `""`, so unlabeled traffic can be counted per set.
+Gateways with `traffic_labeling.enabled` emit one extra record per labeled chat request of a consumer holding label sets, after the request, through the gateway's `otlp` exporters (default and per gateway, metadata class only), correlated with the request's records by trace id. One result per evaluated label set; a set with no applicable label still has its result with `label` `""`, so unlabeled traffic can be counted per set.
 
 | Rule | Detail |
 |---|---|
 | Event name | `trustgate.<version>.traffic_labels`. Downstream routing keys on it |
-| Prompt | **Never emitted**, nor anything derived from it (text, hash, length, system prompt, classifier's answer) |
+| Prompt | **Never emitted**, nor anything derived from it (text, hash, length, system prompt, classifier answer) |
 | Namespace | Every attribute is under `trustgate.label.*`, except the retention pair |
-| Tenant | Sent as `trustgate.label.tenant_id`, **not** `trustgate.tenant_id`, so a consumer treating any record with `trustgate.tenant_id` as a request does not count the labeling as another request |
+| Tenant | `trustgate.label.tenant_id`, **not** `trustgate.tenant_id`, so the labeling is not counted as another request |
 | Exporters | Only `otlp`. Postgres exporters never receive it |
 | Timestamp | When the request was labeled; `trustgate.label.requested_on` is when it arrived |
 
