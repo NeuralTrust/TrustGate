@@ -17,6 +17,11 @@ package proxy_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	approuting "github.com/NeuralTrust/TrustGate/pkg/app/routing"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/cache"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,17 +88,246 @@ func TestForward_RoundRobinReadmitsARegistryAfterItsRetryInterval(t *testing.T) 
 	rc := roundRobinConsumer(gatewayID, recovered, up)
 	setup.markDown(t, recovered, time.Now().Add(-time.Minute))
 
-	served := forwardServed(t, setup.forwarder(servingInvoker(t)), gatewayID, rc, 4)
-	assert.Contains(t, served, "openai", "a registry down longer than its retry interval gets traffic again")
+	fwd := setup.forwarder(servingInvoker(t))
+	served := forwardServed(t, fwd, gatewayID, rc, 2)
+	assert.Contains(t, served, "openai", "a registry down longer than its retry interval gets a probe")
 
-	require.Eventually(t, func() bool {
-		raw, err := setup.mr.Get("lb:health:" + recovered.ID.String())
-		if err != nil {
-			return false
+	raw, err := setup.mr.Get("lb:health:" + recovered.ID.String())
+	require.NoError(t, err)
+	var status struct{ Healthy bool }
+	require.NoError(t, json.Unmarshal([]byte(raw), &status))
+	assert.True(t, status.Healthy, "the probe's success is written before its response returns")
+
+	served = forwardServed(t, fwd, gatewayID, rc, 4)
+	assert.Equal(t, 2, countOf(served, "openai"), "after the probe succeeds the registry takes its full share")
+}
+
+func TestForward_RoundRobinSendsOneProbeWhileItIsInFlight(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	hung, up := backendFor(gatewayID, "openai"), backendFor(gatewayID, "anthropic")
+	rc := roundRobinConsumer(gatewayID, hung, up)
+	setup.markDown(t, hung, time.Now().Add(-time.Minute))
+
+	release := make(chan struct{})
+	var hungCalls atomic.Int32
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, reg *registrydomain.Registry, _ *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+			if reg.ID == hung.ID {
+				hungCalls.Add(1)
+				select {
+				case <-release:
+				case <-time.After(5 * time.Second):
+				}
+			}
+			return &appproxy.ProviderResponse{StatusCode: 200, Body: []byte(reg.Provider())}, nil
+		})
+	fwd := setup.forwarder(invoker)
+
+	probe := make(chan struct{})
+	go func() {
+		defer close(probe)
+		for hungCalls.Load() == 0 {
+			if _, err := fwd.Forward(context.Background(), appproxy.ForwardInput{
+				GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{},
+			}); err != nil {
+				return
+			}
 		}
-		var status struct{ Healthy bool }
-		return json.Unmarshal([]byte(raw), &status) == nil && status.Healthy
-	}, 2*time.Second, 10*time.Millisecond, "the success clears the down record")
+	}()
+	require.Eventually(t, func() bool { return hungCalls.Load() == 1 }, 2*time.Second, 5*time.Millisecond)
+
+	served := forwardServed(t, fwd, gatewayID, rc, 6)
+	assert.Equal(t, 6, countOf(served, "anthropic"), "while the probe hangs every other request skips the registry")
+	assert.Equal(t, int32(1), hungCalls.Load())
+	close(release)
+	<-probe
+}
+
+func TestForward_AProbeThatEndsWithoutAReportFreesItsSlot(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	down, up := backendFor(gatewayID, "openai"), backendFor(gatewayID, "anthropic")
+	rc := roundRobinConsumer(gatewayID, down, up)
+	setup.markDown(t, down, time.Now().Add(-time.Minute))
+
+	var downCalls atomic.Int32
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, reg *registrydomain.Registry, _ *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+			if reg.ID == down.ID {
+				downCalls.Add(1)
+				return nil, fmt.Errorf("vault unreachable: %w", registrydomain.ErrCredentialAcquisition)
+			}
+			return &appproxy.ProviderResponse{StatusCode: 200, Body: []byte(reg.Provider())}, nil
+		})
+	fwd := setup.forwarder(invoker)
+
+	for i := 0; i < 6; i++ {
+		_, _ = fwd.Forward(context.Background(), appproxy.ForwardInput{
+			GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{},
+		})
+	}
+	assert.Equal(t, int32(3), downCalls.Load(),
+		"a probe that ends with a gateway error and no health report releases its slot, so the next turn probes again")
+	assert.Empty(t, probeKeysIn(setup), "no slot is left held")
+}
+
+func TestForward_ARefusedProbeFailsOpenWhenNothingElseIsLeft(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	only := backendFor(gatewayID, "openai")
+	rc := roundRobinConsumer(gatewayID, only)
+	downAt := time.Now().Add(-time.Minute).Truncate(time.Millisecond)
+	setup.markDown(t, only, downAt)
+	require.NoError(t, setup.mr.Set(fmt.Sprintf("lb:health:%s:probe:%d", only.ID.String(), downAt.UnixMilli()), "1"))
+
+	served := forwardServed(t, setup.forwarder(servingInvoker(t)), gatewayID, rc, 2)
+	assert.Equal(t, []string{"openai", "openai"}, served,
+		"with its probe held elsewhere and no other registry, the pool still fails open on it")
+}
+
+func TestForward_ARefusedProbeFailsOpenPastABlockedManagedRegistry(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	byok, managed := backendFor(gatewayID, "anthropic"), managedBackendFor(gatewayID)
+	rc := roundRobinConsumer(gatewayID, byok, managed)
+	downAt := time.Now().Add(-time.Minute).Truncate(time.Millisecond)
+	setup.markDown(t, byok, downAt)
+	key := fmt.Sprintf("lb:health:%s:probe:%d", byok.ID.String(), downAt.UnixMilli())
+	require.NoError(t, setup.mr.Set(key, "another-replica"))
+	setup.mr.SetTTL(key, time.Minute)
+
+	fwd := appproxy.NewForwarder(
+		loadbalancer.NewBaseFactory(nil, nil, nil, nil, newTestLogger()),
+		setup.cache, cache.NewTTLMapManager(time.Minute), servingInvoker(t), nil, nil, approuting.NewResolver(), nil, nil, nil, newTestLogger(),
+		appproxy.WithManagedLimit(managedLimitStub{"tenant-over-limit": true}),
+	)
+	for i := 0; i < 2; i++ {
+		res, err := fwd.Forward(tenantContext("tenant-over-limit"), appproxy.ForwardInput{
+			GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{},
+		})
+		require.NoError(t, err, "whichever registry the rotation offers first")
+		assert.Equal(t, "anthropic", string(res.Body), "the refused registry is the one left to fail open on")
+	}
+}
+
+func holdProbeElsewhere(t *testing.T, setup *latencySetup, reg *registrydomain.Registry) {
+	t.Helper()
+	downAt := time.Now().Add(-time.Minute).Truncate(time.Millisecond)
+	setup.markDown(t, reg, downAt)
+	key := fmt.Sprintf("lb:health:%s:probe:%d", reg.ID.String(), downAt.UnixMilli())
+	require.NoError(t, setup.mr.Set(key, "another-replica"))
+	setup.mr.SetTTL(key, time.Minute)
+}
+
+func TestForward_ARefusedProbeIsNotCountedAsAnAttempt(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	held, up := backendFor(gatewayID, "openai"), backendFor(gatewayID, "anthropic")
+	rc := roundRobinConsumer(gatewayID, held, up)
+	rc.Consumer.Fallback = &domainconsumer.Fallback{Enabled: true, Budget: domainconsumer.FallbackBudget{MaxAttempts: 1}}
+	holdProbeElsewhere(t, setup, held)
+
+	served := forwardServed(t, setup.forwarder(servingInvoker(t)), gatewayID, rc, 2)
+	assert.Equal(t, []string{"anthropic", "anthropic"}, served,
+		"a one-attempt budget is still spent on the healthy registry when the first pick is refused")
+}
+
+func TestForward_ARefusedProbeLetsTheConsumerFallbackServe(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	failing, held, outside := backendFor(gatewayID, "openai"), backendFor(gatewayID, "anthropic"), backendFor(gatewayID, "mistral")
+	rc := roundRobinConsumer(gatewayID, failing, held)
+	rc.Consumer.Fallback = &domainconsumer.Fallback{Enabled: true, Chain: registrydomain.Registries{outside.ID}}
+	rc.FallbackBackends = []*registrydomain.Registry{outside}
+	holdProbeElsewhere(t, setup, held)
+
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, reg *registrydomain.Registry, _ *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+			if reg.ID == failing.ID {
+				return &appproxy.ProviderResponse{StatusCode: 503, Body: []byte(`{"error":"unavailable"}`)}, nil
+			}
+			return &appproxy.ProviderResponse{StatusCode: 200, Body: []byte(reg.Provider())}, nil
+		})
+	fwd := setup.forwarder(invoker)
+	var served []string
+	for i := 0; i < 2; i++ {
+		res, err := fwd.Forward(context.Background(), appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+		require.NoError(t, err)
+		served = append(served, string(res.Body))
+	}
+	assert.Contains(t, served, "mistral",
+		"after a 503 its triggers do not fall back on, the refused registry still lets the consumer fallback serve")
+}
+
+func TestForward_AnAllDownRotatingPoolStillFailsOverAcrossItsRegistries(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	broken, recovered := backendFor(gatewayID, "openai"), backendFor(gatewayID, "anthropic")
+	rc := roundRobinConsumer(gatewayID, broken, recovered)
+	setup.markDown(t, broken, time.Now())
+	setup.markDown(t, recovered, time.Now())
+
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, reg *registrydomain.Registry, _ *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+			if reg.ID == broken.ID {
+				return &appproxy.ProviderResponse{StatusCode: 503, Body: []byte(`{"error":"unavailable"}`)}, nil
+			}
+			return &appproxy.ProviderResponse{StatusCode: 200, Body: []byte(reg.Provider())}, nil
+		})
+	served := forwardServed(t, setup.forwarder(invoker), gatewayID, rc, 6)
+	assert.Equal(t, 6, countOf(served, "anthropic"), "with every registry down the pool fails open across all of them, as before")
+}
+
+func TestForward_AProbeAnsweredWithAClientErrorReadmitsTheRegistry(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	down, up := backendFor(gatewayID, "openai"), backendFor(gatewayID, "anthropic")
+	rc := roundRobinConsumer(gatewayID, down, up)
+	setup.markDown(t, down, time.Now().Add(-time.Minute))
+
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, reg *registrydomain.Registry, _ *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+			if reg.ID == down.ID {
+				return &appproxy.ProviderResponse{StatusCode: 400, Body: []byte(`{"error":"bad request"}`)}, nil
+			}
+			return &appproxy.ProviderResponse{StatusCode: 200, Body: []byte(reg.Provider())}, nil
+		})
+	fwd := setup.forwarder(invoker)
+	for i := 0; i < 2; i++ {
+		_, _ = fwd.Forward(context.Background(), appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+	}
+
+	raw, err := setup.mr.Get("lb:health:" + down.ID.String())
+	require.NoError(t, err)
+	var status struct{ Healthy bool }
+	require.NoError(t, json.Unmarshal([]byte(raw), &status))
+	assert.True(t, status.Healthy, "a provider that answers, even with a client error, is up")
+}
+
+func probeKeysIn(setup *latencySetup) []string {
+	var keys []string
+	for _, key := range setup.mr.Keys() {
+		if strings.Contains(key, ":probe:") {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+func countOf(served []string, provider string) int {
+	n := 0
+	for _, s := range served {
+		if s == provider {
+			n++
+		}
+	}
+	return n
 }
 
 func TestForward_AClientErrorBetweenFailuresDoesNotResetTheThreshold(t *testing.T) {

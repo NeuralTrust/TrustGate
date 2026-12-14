@@ -215,3 +215,52 @@ func BenchmarkLoadBalancer_NextRoute(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkLoadBalancer_NextRouteWithADownRegistry(b *testing.B) {
+	for _, alg := range []string{loadbalancer.AlgorithmRoundRobin, loadbalancer.AlgorithmLowestLatency} {
+		for _, tc := range []struct {
+			name    string
+			since   time.Duration
+			holding bool
+		}{
+			{"in-window", time.Second, false},
+			{"probe-in-flight", time.Minute, true},
+		} {
+			b.Run(alg+"/"+tc.name, func(b *testing.B) {
+				pool := newLatencyPool(b, "a", "b", "c")
+				lb, err := loadbalancer.NewLoadBalancer(pool.factory, loadbalancer.Pool{
+					ID: uuid.New().String(), Routes: pool.routes, Algorithm: alg,
+				}, newTestLogger(), pool.cache)
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer lb.Close()
+				for i, route := range pool.routes {
+					lb.ReportLatency(route, latency.Observation{Elapsed: time.Duration(100+i*5) * time.Millisecond})
+				}
+				down := pool.routes[0].Registry
+				since := time.Now().Add(-tc.since).Truncate(time.Millisecond)
+				status := fmt.Sprintf(`{"Healthy":false,"LastCheck":%q}`, since.UTC().Format(time.RFC3339Nano))
+				if err := pool.mr.Set(fmt.Sprintf("lb:health:%s", down.ID.String()), status); err != nil {
+					b.Fatal(err)
+				}
+				if tc.holding {
+					if err := pool.mr.Set(fmt.Sprintf("lb:health:%s:probe:%d", down.ID.String(), since.UnixMilli()), "1"); err != nil {
+						b.Fatal(err)
+					}
+				}
+				ctx := context.Background()
+				req := &infracontext.RequestContext{}
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					route, err := lb.NextRoute(ctx, req, nil)
+					if err != nil {
+						b.Fatal(err)
+					}
+					lb.AdmitCall(ctx, *route, false)
+				}
+			})
+		}
+	}
+}

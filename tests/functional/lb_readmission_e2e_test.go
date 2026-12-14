@@ -5,7 +5,11 @@ package functional_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,4 +125,68 @@ func TestLBReadmission_RoundRobinFailingMemberStaysOutAfterItsProbe(t *testing.T
 	probedHits := flaky.Hits()
 	sendPoolRequests(t, apiKey, path, 4)
 	assert.Equal(t, probedHits, flaky.Hits(), "one failed request after readmission puts the member out again, whatever its threshold")
+}
+
+func newHangingUpstream(t *testing.T) (*switchableUpstream, *atomic.Bool, chan struct{}) {
+	t.Helper()
+	hang := &atomic.Bool{}
+	release := make(chan struct{})
+	u := &switchableUpstream{fakeUpstream: &fakeUpstream{}}
+	u.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.record(r)
+		if hang.Load() {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"error":{"message":"upstream failure","type":"server_error"}}`)
+	}))
+	t.Cleanup(u.server.Close)
+	return u, hang, release
+}
+
+func TestLBReadmission_RoundRobinHungMemberGetsOneProbe(t *testing.T) {
+	defer Track(t, "LBStrategies")()
+
+	const concurrent = 20
+	hung, hang, release := newHangingUpstream(t)
+	steady := newJSONUpstream(t, "steady-served")
+	apiKey, path, hungID := setupReadmissionPool(t, hung, steady, 1)
+	var released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(release) }) })
+
+	ejectFlaky(t, apiKey, path, hung, 1)
+	require.False(t, registryHealthy(t, hungID), "a failure at threshold 1 marks the member down")
+	downHits := hung.Hits()
+
+	hang.Store(true)
+	time.Sleep((readmissionIntervalSeconds + 1) * time.Second)
+
+	var done atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < concurrent; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			status, _, body := proxyPost(t, apiKey, path, chatRequestModel("auto"))
+			assert.Equal(t, http.StatusOK, status, "body: %s", body)
+			done.Add(1)
+		}()
+	}
+	require.Eventually(t, func() bool { return done.Load() == concurrent-1 && hung.Hits() == downHits+1 }, 30*time.Second, 50*time.Millisecond,
+		"every request but the probe is served by the other member while the probe hangs")
+	assert.Never(t, func() bool { return hung.Hits() > downHits+1 }, time.Second, 50*time.Millisecond,
+		"the hung member past its window gets exactly one probe")
+
+	hang.Store(false)
+	released.Do(func() { close(release) })
+	wg.Wait()
+	require.False(t, registryHealthy(t, hungID), "the failed probe keeps the member down")
+	probedHits := hung.Hits()
+	sendPoolRequests(t, apiKey, path, 4)
+	assert.Equal(t, probedHits, hung.Hits(), "after the failed probe no request reaches the member inside its new window")
 }
