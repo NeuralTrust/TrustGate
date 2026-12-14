@@ -190,11 +190,20 @@ type RequestContext struct {
 	// is for pricing and the span; RequestedModel keeps what the client sent.
 	ResolvedModel string
 	// SentModel is the model sent upstream on the current provider attempt.
-	SentModel       string
-	AllowedModels   []string
-	DefaultModel    string
-	RequestedModel  string
-	RoutingDecision *RoutingDecision
+	SentModel string
+	// UpstreamModel is the model the current attempt sends instead of the
+	// client's, set by routing when it chose a member of an equivalence group.
+	// Empty sends the client's model. The client's body and native model ID
+	// stay as received.
+	UpstreamModel string
+	// MemberPriceGuards holds what the pre_request budgets refuse in the model
+	// a group member sends. The forwarder sets it before the first stage on a
+	// request that may be routed within a group; it is nil on any other.
+	MemberPriceGuards *MemberPriceGuards
+	AllowedModels     []string
+	DefaultModel      string
+	RequestedModel    string
+	RoutingDecision   *RoutingDecision
 	// FallbackLeg is true while the gateway calls a registry it reached
 	// through the consumer's fallback rather than through routing.
 	FallbackLeg bool

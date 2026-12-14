@@ -29,12 +29,15 @@ import (
 // sweepInterval bounds how often Record walks the map to evict idle entries.
 const sweepInterval = time.Minute
 
-// Key identifies one average: the registry, the model of the pool route, and
-// the metric measured. Applications that share a registry and model share it.
+// Key identifies one average: the registry, the model of the pool route, the
+// metric measured and the half-life it decays with. Applications that share a
+// registry, model, metric and window share it; a different window is a
+// different average, so one Application's window never changes another's.
 type Key struct {
 	RegistryID ids.RegistryID
 	Model      string
 	Metric     latencydomain.Metric
+	Window     time.Duration
 }
 
 // Estimate is the current average of a key, in milliseconds for e2e and ttfb

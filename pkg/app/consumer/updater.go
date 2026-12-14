@@ -76,6 +76,7 @@ type updater struct {
 	logger       *slog.Logger
 	signaler     configsyncport.SnapshotSignaler
 	secretRefs   appsecretref.EntityValidator
+	latencyGate  LatencyDataPlaneGate
 }
 
 func NewUpdater(
@@ -91,6 +92,7 @@ func NewUpdater(
 	o := applySaveOptions(opts)
 	return &updater{
 		secretRefs:   o.secretRefs,
+		latencyGate:  o.latencyGate,
 		repo:         repo,
 		registryRepo: registryRepo,
 		authRepo:     authRepo,
@@ -135,6 +137,7 @@ func (u *updater) Update(ctx context.Context, in UpdateInput) (*domain.Consumer,
 			return nil, err
 		}
 		resolveLBConfigSecrets(in.LBConfig, existing.LBConfig)
+		in.LBConfig.KeepLatencyFrom(existing.LBConfig)
 		existing.LBConfig = in.LBConfig
 	}
 	if in.Headers != nil {
@@ -169,13 +172,22 @@ func (u *updater) Update(ctx context.Context, in UpdateInput) (*domain.Consumer,
 	if err := existing.Validate(); err != nil {
 		return nil, err
 	}
+	var registries []*registrydomain.Registry
 	if in.Registries != nil {
-		if err := ensureRegistriesInGateway(ctx, u.registryRepo, existing.GatewayID, existing.RegistryIDs); err != nil {
+		if registries, err = ensureRegistriesInGateway(ctx, u.registryRepo, existing.GatewayID, existing.RegistryIDs); err != nil {
 			return nil, err
 		}
 	}
 	if err := u.revalidateAuthsForTransition(ctx, existing, previousType, in.Auths != nil); err != nil {
 		return nil, err
+	}
+	if in.LBConfig != nil {
+		if err := requireLowestLatency(ctx, u.latencyGate, existing.GatewayID, existing.LBConfig); err != nil {
+			return nil, err
+		}
+		if err := validateGroupMembers(ctx, u.registryRepo, existing.GatewayID, existing.LBConfig, registries); err != nil {
+			return nil, err
+		}
 	}
 	audit := func() {}
 	if u.secretRefs != nil {

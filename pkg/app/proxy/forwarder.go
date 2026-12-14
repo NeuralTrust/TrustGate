@@ -22,7 +22,12 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/http/httptrace"
+	"net/textproto"
+	"slices"
+	"sync/atomic"
 	"time"
 
 	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
@@ -108,6 +113,16 @@ type ForwardResult struct {
 	// the body and the errcode.Header header. It is empty on everything the
 	// provider answered, so a relayed provider error never carries a code.
 	ErrorCode errcode.Code
+	// headBlocked marks a stream a block verdict cut at its head: the client
+	// gets the block, none of the upstream's text.
+	headBlocked bool
+}
+
+// gatewayAnswered reports an answer the gateway made itself instead of
+// relaying the upstream's: an error it raised, or a stream it blocked before
+// any of the upstream's text went out.
+func (r *ForwardResult) gatewayAnswered() bool {
+	return r.ErrorCode != "" || r.headBlocked
 }
 
 type forwardRequestDTO struct {
@@ -123,6 +138,11 @@ type forwardRequestDTO struct {
 	baseline    *trace.RouteBaseline
 	tierRouted  bool
 	routeSlug   string
+	selection   routingdomain.Selection
+	span        *trace.Span
+	// reportsRouting is set when the Application's pool reports how it routed
+	// each attempt (lowest-latency), so the attempts record what they sent.
+	reportsRouting bool
 }
 
 //go:generate mockery --name=Forwarder --dir=. --output=./mocks --filename=forwarder_mock.go --case=underscore --with-expecter
@@ -312,12 +332,21 @@ func (f *forwarder) Forward(ctx context.Context, in ForwardInput) (*ForwardResul
 	if err != nil {
 		return nil, err
 	}
-	if f.onlyBlockedManagedLeft(ctx, in.Consumer, route) {
+	// Routing resolved by the caller (a Store link) already chose its
+	// candidates, so it is never widened to an equivalence group.
+	var pool *groupPool
+	if in.Resolved == nil {
+		pool = f.groupPoolFor(ctx, in.Consumer, in.Request, intent, requestGroup(in.Consumer, in.Request, intent))
+	}
+	clientBody := in.Request.Body
+	if !pool.usable() && f.onlyBlockedManagedLeft(ctx, in.Consumer, route) {
 		return nil, ErrManagedLimitReached
 	}
 
 	stampTarget(in.Request, route.route.Registry)
 	_, in.Request.DefaultModel = routePolicy(candidates, in.Consumer, route.route)
+	in.Request.FallbackLeg = route.fromFallback
+	f.prefetchGroupModels(ctx, in.Request, pool, route.route.RegistryID())
 	f.resolveOpaqueNativeModel(ctx, route.route.Registry, in.Request)
 	resp := &infracontext.ResponseContext{
 		GatewayID:  in.Request.GatewayID,
@@ -329,10 +358,19 @@ func (f *forwarder) Forward(ctx context.Context, in ForwardInput) (*ForwardResul
 	if nativeBody != nil {
 		in.Request.NativeMask = &infracontext.NativeMaskLog{}
 	}
+	if pool.usable() {
+		in.Request.MemberPriceGuards = &infracontext.MemberPriceGuards{}
+	}
 	if short, err := f.runPreRequest(ctx, policies, plan, in.Request, resp); err != nil {
 		return nil, err
 	} else if short != nil {
 		return nativeShortCircuit(in.Request, short, policydomain.StagePreRequest), nil
+	}
+	if pool.usable() && clientModelKept(in.Request, clientBody, intent.Model) {
+		if grouped, ok := f.routeGroup(ctx, in.Consumer, in.Request, intent, candidates, pool); ok {
+			route = grouped
+			f.stampGroupRoute(ctx, in, candidates, route)
+		}
 	}
 	if base := in.Request.NativeMask.Base(); base != nil {
 		nativeBody = base
@@ -356,11 +394,66 @@ func (f *forwarder) Forward(ctx context.Context, in ForwardInput) (*ForwardResul
 		baseHeaders: cloneHeaders(resp.Headers),
 		baseline:    route.baseline,
 		routeSlug:   cmp.Or(in.RouteSlug, in.Consumer.Consumer.Slug),
+
+		reportsRouting: in.Consumer.Consumer.LBConfig.ReportsRouting(),
 	}
 	stream := DetectStream(dto.request)
 
-	return f.invokeWithFailover(ctx, in.Consumer, dto, stream, route)
+	result, err := f.invokeWithFailover(ctx, in.Consumer, dto, stream, route)
+	stampRouteHeaders(result, in.Consumer.Consumer.LBConfig, dto)
+	markServed(result, in.Consumer.Consumer.LBConfig, dto)
+	return result, err
 }
+
+// markServed flags, on a lowest-latency pool, the attempt whose upstream answer
+// the client got, by the same rule as the route header: an answer the gateway
+// made itself has none.
+func markServed(result *ForwardResult, lbCfg *consumerdomain.LBConfig, dto *forwardRequestDTO) {
+	if result == nil || result.gatewayAnswered() || !lbCfg.ReportsRouting() {
+		return
+	}
+	dto.span.MarkServed()
+}
+
+// fallbackRouteReason is the route header's reason for an answer from the
+// consumer's fallback chain, which the load balancer did not choose.
+const fallbackRouteReason = "fallback"
+
+// stampRouteHeaders sets, on the answer of a pool that reports its routing,
+// why the route that sent it was chosen, next to the provider and model
+// headers. A pool that does not expose its routes gets none of the three. An
+// answer the gateway made itself (an error, or a stream blocked at its head),
+// or one from a route with no reason (a pinned or chained registry), gets no
+// reason. The answer's header map belongs to this request (its response
+// context's map, or a copy made for it) and nothing writes it once Forward
+// returns, so it is edited in place.
+func stampRouteHeaders(result *ForwardResult, lbCfg *consumerdomain.LBConfig, dto *forwardRequestDTO) {
+	if result == nil || !lbCfg.ReportsRouting() {
+		return
+	}
+	if !lbCfg.ExposesRoute() {
+		for key := range result.Headers {
+			if slices.Contains(routeHeaders, textproto.CanonicalMIMEHeaderKey(key)) {
+				delete(result.Headers, key)
+			}
+		}
+		return
+	}
+	reason := string(dto.selection.Reason)
+	if dto.request.FallbackLeg {
+		reason = fallbackRouteReason
+	}
+	if reason == "" || result.gatewayAnswered() {
+		return
+	}
+	if result.Headers == nil {
+		result.Headers = make(map[string][]string)
+	}
+	setResponseHeader(result.Headers, headerSelectedReason, reason)
+}
+
+// routeHeaders are the headers that name the route that served an answer.
+var routeHeaders = []string{headerSelectedProvider, headerSelectedModel, headerSelectedReason}
 
 // ambiguousChatBody reports a chat request whose body the decoder may read
 // otherwise than the upstream. It runs before routing and before any plugin.
@@ -440,9 +533,8 @@ func (f *forwarder) invokeWithFailover(
 	last := failoverState{}
 	lastKind := failureNone
 	var misses []modelMiss
-	current := route.route
-	fromFallback := route.fromFallback
-	lastResort := route.lastResort
+	cur := route.first()
+	explains := lb != nil && dto.reportsRouting
 	sequential := len(route.chain) > 0
 	modelMissOnly := sequential
 	managedSkipped := false
@@ -450,40 +542,40 @@ func (f *forwarder) invokeWithFailover(
 	defer probe.settle(ctx)
 	var refused *routingdomain.Route
 	failedOpen := false
-	// A registry refused at admission is still down: when nothing else is
-	// left, a pool that fails open sends to it once, as it would to any down
-	// registry. Smart routing refuses.
-	failOpenOnRefused := func() (*routingdomain.Route, bool) {
+	// A route refused at admission is still out: when nothing else is left,
+	// a pool that fails open sends to it once, as its last resort. Smart
+	// routing refuses.
+	failOpenOnRefused := func() (candidate, bool) {
 		if refused == nil || failedOpen || !failsOpenOnRefusal(lb) {
-			return nil, false
+			return candidate{}, false
 		}
-		next := refused
+		next := *refused
 		refused, failedOpen = nil, true
-		f.logger.Info("no admitted route left; sending to a refused down registry",
+		f.logger.Info("no admitted route left; sending to a refused route",
 			slog.String("registry_id", next.RegistryID().String()),
 			slog.String("model", next.Model),
 		)
-		return next, true
+		return candidate{route: next, lastResort: true}, true
 	}
-	for current.Registry != nil {
-		bk := current.Registry
+	for cur.route.Registry != nil {
+		bk := cur.route.Registry
 		if f.managedBlocked(ctx, bk) {
 			managedSkipped = true
-			excluded[current.Key()] = struct{}{}
+			excluded[cur.route.Key()] = struct{}{}
 			if route.pinned {
 				break
 			}
-			next, viaFallback, viaLastResort := f.nextCandidate(ctx, lb, rc, dto.request, route.chain, excluded, true)
-			if next == nil {
-				if next, viaLastResort = failOpenOnRefused(); next == nil {
+			next, ok := f.nextCandidate(ctx, rc, dto.request, route, excluded, true)
+			if !ok {
+				if next, ok = failOpenOnRefused(); !ok {
 					break
 				}
-				viaFallback = false
 			}
-			current, fromFallback, lastResort = *next, viaFallback, viaLastResort
+			cur = next
 			continue
 		}
 		admitted := true
+		call := newBreakerCall(lb, cur.route, cur.fromFallback, dto.request, bk)
 		for r := 0; r < attemptsPerBackend; r++ {
 			selectingRegistry := sequential && modelMissOnly
 			if selectingRegistry && budget.deadlineExceeded() {
@@ -493,52 +585,85 @@ func (f *forwarder) invokeWithFailover(
 				return f.relayLast(ctx, dto, last)
 			}
 			if r == 0 {
-				if admitted = probe.admit(ctx, current, lastResort); !admitted {
-					refusedRoute := current
+				memberResolved, err := f.memberPriceRefusal(ctx, dto.request, upstreamModel(route, cur.route), bk)
+				if err != nil {
+					// Another member sends another model, so the request moves
+					// on within the group, as on a model the member refuses.
+					// The refusal is the budget's own answer, as at pre_request.
+					if lastKind == failureNone && last.resp == nil && last.rejection == nil {
+						last = memberPriceRejection(dto, err)
+					}
+					break
+				}
+				// The registry's readmission slot is asked first, so a breaker
+				// probe token is only taken for a call that will be sent; a
+				// slot the breaker then refuses is released at once.
+				if admitted = probe.admit(ctx, cur.route, cur.lastResort) && call.admit(cur.lastResort); !admitted {
+					probe.settle(ctx)
+					refusedRoute := cur.route
 					refused = &refusedRoute
 					break
 				}
 				f.retarget(dto, bk)
-				f.stampRoutingPolicy(dto, rc, current)
+				f.stampRoutingPolicy(dto, rc, cur.route)
+				if model := upstreamModel(route, cur.route); model != dto.request.UpstreamModel {
+					dto.request.UpstreamModel = model
+					dto.request.ResolvedModel = ""
+				}
+				if dto.request.ResolvedModel == "" {
+					dto.request.ResolvedModel = memberResolved
+				}
 				dto.tierRouted = takeTierRouted(dto.request)
+			} else if cur.lastResort && call.probe != 0 {
+				call.admit(true)
 			}
 			budget.recordAttempt()
 
 			dto.request.NativeMask.Reset(policydomain.StagePreResponse)
-			dto.request.FallbackLeg = fromFallback
+			dto.request.FallbackLeg = cur.fromFallback
 			dto.request.SentModel = ""
+			dto.selection = attemptSelection(explains, cur, call.probe != 0, r)
 			startedAt := time.Now()
-			resp, err := f.invokeOnce(ctx, bk, dto.request, stream)
+			call.sentAt = startedAt
+			callCtx, wrote := call.trace(ctx, stream)
+			resp, err := f.invokeOnce(callCtx, bk, dto.request, stream)
 			refreshed := false
 			if fresh, ok := f.refreshRejectedSecret(ctx, bk, resp); ok {
 				bk = fresh
 				refreshed = true
-				resp, err = f.invokeOnce(ctx, bk, dto.request, stream)
+				resp, err = f.invokeOnce(callCtx, bk, dto.request, stream)
 			}
+			call.traits.awaitingAnswer = wrote != nil && wrote.Load()
 			if resp != nil {
 				dto.request.SentModel = resp.SentModel
 			}
 			elapsed := time.Since(startedAt)
 			outcome := classifyOutcome(resp, err, triggers)
-			span := f.recordSpan(ctx, dto, current, fromFallback, budget.attempts, outcome, resp, elapsed)
+			if stream && resp != nil && resp.Stream != nil {
+				call.judgeStream(resp)
+			} else {
+				call.report(resp, err)
+			}
+			span := f.recordSpan(ctx, dto, cur.route, cur.fromFallback, budget.attempts, outcome, resp, elapsed)
+			dto.span = span
 			measured := lb != nil && lb.ObservesLatency() && !refreshed
 			if measured && err != nil && isTimeoutError(err) {
-				lb.ReportLatency(current, latency.Observation{TimedOut: true})
+				lb.ReportLatency(cur.route, latency.Observation{TimedOut: true})
 			}
 			switch outcome {
 			case OutcomeSuccess:
 				probe.succeeded(ctx, bk)
 				if stream && resp.Stream != nil {
 					if measured {
-						resp.Stream = measureStream(resp.Stream, resp.RawFrames, startedAt, func(total time.Duration) {
-							lb.ReportLatency(current, latency.Observation{
+						resp.Stream = measureStream(resp.Stream, resp.RawFrames, startedAt, resp.ending, func(total time.Duration) {
+							lb.ReportLatency(cur.route, latency.Observation{
 								Elapsed:      total,
 								TTFB:         elapsed,
 								Streamed:     true,
 								OutputTokens: streamOutputTokens(dto.request),
 							})
 						}, func() {
-							lb.ReportLatency(current, latency.Observation{TimedOut: true})
+							lb.ReportLatency(cur.route, latency.Observation{TimedOut: true})
 						})
 					}
 					// The provider stream is lazy: invokeOnce only measured
@@ -549,7 +674,7 @@ func (f *forwarder) invokeWithFailover(
 					return f.finalizeStream(ctx, dto, resp, span, startedAt), nil
 				}
 				if measured {
-					lb.ReportLatency(current, latency.Observation{
+					lb.ReportLatency(cur.route, latency.Observation{
 						Elapsed:      elapsed,
 						OutputTokens: outputTokens(resp.Usage),
 					})
@@ -560,24 +685,35 @@ func (f *forwarder) invokeWithFailover(
 				}
 
 				modelMissOnly = false
-				last = failoverState{rejection: result}
+				last = keptRejection(dto, span, result)
 				lastKind = failurePluginRejection
 				f.logRetry(bk, pe, budget)
 			case OutcomeTerminal:
+				if resp == nil && memberModelRefused(route, cur.route, err) {
+					if lastKind == failureNone && last.resp == nil {
+						last = keptAttempt(dto, span, nil, err)
+					}
+					break
+				}
 				if resp == nil {
 					return nil, err
 				}
 				if !route.pinned && filesIDNotFound(dto.request, resp) {
-					last = failoverState{resp: resp}
+					last = keptAttempt(dto, span, resp, nil)
 					lastKind = failureNone
 					if sequential {
 						misses = append(misses, newModelMiss(bk, resp))
 					}
 					break
 				}
-				if sequential && (responseCarriesModelNotFound(resp) || nativeAccessDenied(dto.request, resp)) {
-					last = failoverState{resp: resp}
-					lastKind = failureNone
+				if (sequential || route.groupMember(cur.route)) && (responseCarriesModelNotFound(resp) || nativeAccessDenied(dto.request, resp)) {
+					// A group member's miss does not hide an earlier member's
+					// failure: that one decides the consumer fallback and is
+					// the answer relayed if nothing serves.
+					if sequential || lastKind == failureNone {
+						last = keptAttempt(dto, span, resp, nil)
+						lastKind = failureNone
+					}
 					misses = append(misses, newModelMiss(bk, resp))
 					break
 				}
@@ -587,30 +723,27 @@ func (f *forwarder) invokeWithFailover(
 				modelMissOnly = false
 				reason := failureReason(resp, err)
 				probe.failed(ctx, bk, reason)
-				last = failoverState{resp: resp, err: err}
+				last = keptAttempt(dto, span, resp, err)
 				lastKind = classifyFailure(resp, err)
 				f.logRetry(bk, reason, budget)
-				if !retriesSameBackend(err) {
+				if !retriesSameBackend(err) || (!cur.lastResort && routeEjected(lb, cur.route, cur.fromFallback)) {
 					break
 				}
 				continue
 			}
 			break
 		}
-		excluded[current.Key()] = struct{}{}
+		excluded[cur.route.Key()] = struct{}{}
 		if route.pinned {
 			break
 		}
-		allowChain := !admitted || triggers.allowsFallback(lastKind)
-		next, viaFallback, viaLastResort := f.nextCandidate(
-			ctx, lb, rc, dto.request, route.chain, excluded, allowChain)
-		if next == nil {
-			if next, viaLastResort = failOpenOnRefused(); next == nil {
+		next, ok := f.nextCandidate(ctx, rc, dto.request, route, excluded, chainAllowed(admitted, lastKind, triggers))
+		if !ok {
+			if next, ok = failOpenOnRefused(); !ok {
 				break
 			}
-			viaFallback = false
 		}
-		current, fromFallback, lastResort = *next, viaFallback, viaLastResort
+		cur = next
 	}
 
 	if managedSkipped && budget.attempts == 0 {
@@ -626,6 +759,7 @@ func (f *forwarder) invokeWithFailover(
 		// probed, so the last answer is relayed as it came instead of being
 		// replaced by a gateway 404 the SDK cannot classify.
 		if dto.request.IsBedrockNative() && last.resp != nil {
+			last.settle(dto)
 			return f.finalizeBody(ctx, dto, last.resp), nil
 		}
 		return nil, noRegistryServesModelError(dto.request.RequestedModel, dto.routeSlug, route.chain, misses)
@@ -702,6 +836,86 @@ type failoverState struct {
 	resp      *ProviderResponse
 	err       error
 	rejection *ForwardResult
+	// attempt and span belong to the attempt that produced the kept answer. A
+	// group member's miss keeps an earlier member's answer after the request
+	// was restamped, and its own span recorded, for the later member.
+	attempt attemptStamp
+	span    *trace.Span
+}
+
+// keptAttempt and keptRejection are the only way the failover loop records an
+// answer to relay, so every kept answer carries the stamp and span of its own
+// attempt.
+func keptAttempt(dto *forwardRequestDTO, span *trace.Span, resp *ProviderResponse, err error) failoverState {
+	return failoverState{resp: resp, err: err, attempt: stampOf(dto), span: span}
+}
+
+func keptRejection(dto *forwardRequestDTO, span *trace.Span, result *ForwardResult) failoverState {
+	return failoverState{rejection: result, attempt: stampOf(dto), span: span}
+}
+
+// settle points the request and the trace back at the attempt whose answer is
+// relayed.
+func (s failoverState) settle(dto *forwardRequestDTO) {
+	s.attempt.restore(dto)
+	s.span.MarkRelayed()
+	dto.span = s.span
+}
+
+// attemptStamp holds the per-attempt routing fields the failover loop sets on
+// the request, so a relayed answer is attributed to the registry that sent it.
+// The registry's own fields are restamped from backend, as retarget stamps
+// them. A new per-attempt field belongs here and in
+// TestAttemptStamp_RestoresEveryPerAttemptField, which checks the fields it
+// sets.
+type attemptStamp struct {
+	backend       *domain.Registry
+	routeSource   string
+	tierRouted    bool
+	allowedModels []string
+	defaultModel  string
+	upstreamModel string
+	resolvedModel string
+	sentModel     string
+	fallbackLeg   bool
+	selection     routingdomain.Selection
+}
+
+func stampOf(dto *forwardRequestDTO) attemptStamp {
+	req := dto.request
+	return attemptStamp{
+		backend:       dto.backend,
+		routeSource:   dto.routeSource,
+		tierRouted:    dto.tierRouted,
+		allowedModels: req.AllowedModels,
+		defaultModel:  req.DefaultModel,
+		upstreamModel: req.UpstreamModel,
+		resolvedModel: req.ResolvedModel,
+		sentModel:     req.SentModel,
+		fallbackLeg:   req.FallbackLeg,
+		selection:     dto.selection,
+	}
+}
+
+func (s attemptStamp) restore(dto *forwardRequestDTO) {
+	if s.backend == nil {
+		return
+	}
+	req := dto.request
+	dto.backend = s.backend
+	dto.routeSource = s.routeSource
+	dto.tierRouted = s.tierRouted
+	stampTarget(req, s.backend)
+	req.AllowedModels = s.allowedModels
+	req.DefaultModel = s.defaultModel
+	req.UpstreamModel = s.upstreamModel
+	req.ResolvedModel = s.resolvedModel
+	req.SentModel = s.sentModel
+	req.FallbackLeg = s.fallbackLeg
+	dto.selection = s.selection
+	if dto.response != nil {
+		dto.response.RegistryID = req.RegistryID
+	}
 }
 
 func (f *forwarder) relayLast(
@@ -709,6 +923,7 @@ func (f *forwarder) relayLast(
 	dto *forwardRequestDTO,
 	last failoverState,
 ) (*ForwardResult, error) {
+	last.settle(dto)
 	if last.resp != nil {
 		return f.finalizeBody(ctx, dto, last.resp), nil
 	}
@@ -738,6 +953,174 @@ func (f *forwarder) attemptsPerBackend() int {
 	return f.maxRetries + 1
 }
 
+// first is the candidate the failover loop starts from.
+func (rb routedBackend) first() candidate {
+	return candidate{route: rb.route, fromFallback: rb.fromFallback, lastResort: rb.lastResort, selection: rb.selection}
+}
+
+// candidate is the route the failover loop moves on to and how it was
+// reached: the load balancer's pick and why, the consumer's fallback chain, or
+// the last resort.
+type candidate struct {
+	route        routingdomain.Route
+	fromFallback bool
+	lastResort   bool
+	selection    routingdomain.Selection
+}
+
+func (f *forwarder) nextCandidate(
+	ctx context.Context,
+	rc *appconsumer.RoutableConsumer,
+	req *infracontext.RequestContext,
+	route routedBackend,
+	excluded map[routingdomain.RouteKey]struct{},
+	allowChain bool,
+) (candidate, bool) {
+	if len(route.chain) > 0 {
+		if next := nextChainRoute(route.chain, excluded); next != nil {
+			return candidate{route: *next}, true
+		}
+		return candidate{}, false
+	}
+	lb := route.lb
+	poolExcluded := withOutsideGroup(excluded, route.outsideGroup)
+	// ejectedPick is a pool route the breaker holds out, picked only because
+	// no serving route is left: like any last resort, it waits behind the
+	// consumer's fallback chain.
+	var ejectedPick *candidate
+	if lb != nil {
+		if sel, err := timedNextRoute(ctx, lb, req, poolExcluded); err == nil && sel.Route != nil {
+			if _, seen := poolExcluded[sel.Route.Key()]; !seen {
+				pick, viaLastResort := preferServing(ctx, lb, req, poolExcluded, sel)
+				next := candidate{route: *pick.Route, selection: pick, lastResort: viaLastResort}
+				if !viaLastResort {
+					return next, true
+				}
+				ejectedPick = &next
+			}
+		}
+		if ejectedPick == nil && lb.Algorithm() == algorithm.SmartRouting {
+			return candidate{}, false
+		}
+	}
+	if allowChain {
+		if bk := firstAvailableFallback(rc, excluded); bk != nil {
+			return candidate{route: routingdomain.RouteForRegistry(bk), fromFallback: true}, true
+		}
+	}
+	if ejectedPick != nil {
+		return *ejectedPick, true
+	}
+	if lb != nil {
+		if last := lb.LastResort(ctx, poolExcluded); last != nil {
+			return candidate{route: *last, lastResort: true}, true
+		}
+	}
+	return candidate{}, false
+}
+
+// attemptSelection is why an attempt went to its route, for a pool that
+// reports its routing. A further call to the same route is a retry; the route
+// taken when every pool route was out is the last resort; a call the circuit
+// breaker admitted as a route's probe is half_open. Any other pool route keeps
+// the reason the balancer picked it for, except a half_open pick that was not
+// admitted as the probe (another request's probe readmitted the route in the
+// meantime), which is reported as exploration. An attempt on the consumer's
+// fallback chain, or of a pool that does not report its routing, has none.
+func attemptSelection(explains bool, c candidate, probe bool, retry int) routingdomain.Selection {
+	switch {
+	case !explains || c.fromFallback:
+		return routingdomain.Selection{}
+	case retry > 0:
+		return routingdomain.Selection{Reason: routingdomain.SelectionRetry}
+	case c.lastResort:
+		return routingdomain.Selection{Reason: routingdomain.SelectionLastResort}
+	case probe:
+		return withReason(c.selection, routingdomain.SelectionHalfOpen)
+	case c.selection.Reason == routingdomain.SelectionHalfOpen:
+		return withReason(c.selection, routingdomain.SelectionExploration)
+	}
+	return withReason(c.selection, c.selection.Reason)
+}
+
+// withReason is sel's estimate and metric under reason, without its route.
+func withReason(sel routingdomain.Selection, reason routingdomain.SelectionReason) routingdomain.Selection {
+	return routingdomain.Selection{Reason: reason, Estimate: sel.Estimate, Metric: sel.Metric}
+}
+
+// preferServing keeps a failover attempt off the routes that are only offered
+// to be probed while a serving route is left: a request that already failed
+// once should not spend its next attempt finding out whether a route is back.
+// Every ejected route is left out of the second pick, since the strategy offers
+// any of them before it scores the rest. With no serving route left, the
+// ejected pick is the request's last resort, and it reports so. A route is
+// still probed by a request's first routing decision.
+func preferServing(
+	ctx context.Context,
+	lb *loadbalancer.LoadBalancer,
+	req *infracontext.RequestContext,
+	excluded map[routingdomain.RouteKey]struct{},
+	next routingdomain.Selection,
+) (routingdomain.Selection, bool) {
+	if !lb.RouteEjected(*next.Route) {
+		return next, false
+	}
+	serving := make(map[routingdomain.RouteKey]struct{}, len(excluded)+1)
+	maps.Copy(serving, excluded)
+	for _, route := range lb.Routes() {
+		if lb.RouteEjected(route) {
+			serving[route.Key()] = struct{}{}
+		}
+	}
+	if pick, err := timedNextRoute(ctx, lb, req, serving); err == nil && pick.Route != nil {
+		return pick, false
+	}
+	return next, true
+}
+
+// memberPriceRefusal is the refusal a pre_request budget left for the model
+// an attempt on bk would send as a group member, or nil, with the model behind
+// that one when it is an opaque Bedrock ARN the lookup knows. It is asked
+// before the route is admitted, so a member refused for its price takes no
+// probe, and on a copy of the request pointed at bk, as the attempt would be.
+// The ARN is looked up whatever the client's format, since a budget prices the
+// model behind it: the attempt carries the result, so it is charged the price
+// it was admitted at.
+func (f *forwarder) memberPriceRefusal(
+	ctx context.Context,
+	req *infracontext.RequestContext,
+	model string,
+	bk *domain.Registry,
+) (string, error) {
+	if model == "" || req.MemberPriceGuards.Empty() {
+		return "", nil
+	}
+	member := *req
+	if model != req.UpstreamModel || bk.ID.String() != req.RegistryID {
+		member.ResolvedModel = ""
+	}
+	stampTarget(&member, bk)
+	member.UpstreamModel = model
+	if member.ResolvedModel == "" {
+		member.ResolvedModel = f.memberModelBehind(ctx, bk, model)
+	}
+	if err := member.MemberPriceGuards.Check(ctx, &member); err != nil {
+		f.logger.WarnContext(ctx, "group member skipped: a blocking budget has no price for its model",
+			slog.String("registry_id", bk.ID.String()),
+			slog.String("model", model),
+			slog.String("resolved_model", member.ResolvedModel))
+		return "", err
+	}
+	return member.ResolvedModel, nil
+}
+
+func memberPriceRejection(dto *forwardRequestDTO, err error) failoverState {
+	if pe, ok := appplugins.AsPluginError(err); ok {
+		return keptRejection(dto, nil, applyPlanRateLimitDialect(dto.request, pluginErrorResult(pe)))
+	}
+	return keptAttempt(dto, nil, nil, err)
+}
+
 // refusedOnlyError is the answer of a smart-routing request whose only
 // candidates were refused at admission: the same policy exhaustion it gets
 // when selection already knows the registry's probe is in flight.
@@ -752,40 +1135,156 @@ func failsOpenOnRefusal(lb *loadbalancer.LoadBalancer) bool {
 	return lb != nil && lb.Algorithm() != algorithm.SmartRouting
 }
 
-func (f *forwarder) nextCandidate(
-	ctx context.Context,
+// chainAllowed reports whether the consumer fallback chain may be tried for
+// the next candidate. The triggers decide after a failure. A route refused at
+// admission, by its registry's readmission probe or its circuit breaker, opens
+// it whatever came before, as routing does for a pool with no route left.
+func chainAllowed(admitted bool, lastKind failureKind, triggers fallbackTriggers) bool {
+	return !admitted || triggers.allowsFallback(lastKind)
+}
+
+// breakerCall is the calls of one request to one pool route as the circuit
+// breaker reads them. Its zero value reports nothing: the route is a consumer
+// fallback registry, or its balancer does not eject failing routes.
+type breakerCall struct {
+	lb             *loadbalancer.LoadBalancer
+	route          routingdomain.Route
+	ownModel       bool
+	probe          uint64
+	sentAt         time.Time
+	traits         callTraits
+	failureCounted *bool
+}
+
+func newBreakerCall(
 	lb *loadbalancer.LoadBalancer,
-	rc *appconsumer.RoutableConsumer,
+	route routingdomain.Route,
+	fromFallback bool,
 	req *infracontext.RequestContext,
-	chain []routingdomain.Route,
-	excluded map[routingdomain.RouteKey]struct{},
-	allowChain bool,
-) (route *routingdomain.Route, fromFallback, lastResort bool) {
-	if len(chain) > 0 {
-		return nextChainRoute(chain, excluded), false, false
+	bk *domain.Registry,
+) breakerCall {
+	if lb == nil || fromFallback || !lb.EjectsRoutes() {
+		return breakerCall{}
 	}
-	if lb != nil {
-		if next, err := timedNextRoute(ctx, lb, req, excluded); err == nil && next != nil {
-			if _, seen := excluded[next.Key()]; !seen {
-				return next, false, false
-			}
-		}
-		if lb.Algorithm() == algorithm.SmartRouting {
-			return nil, false, false
-		}
+	return breakerCall{
+		lb:       lb,
+		route:    route,
+		ownModel: routeOwnsModel(route, req),
+		traits: callTraits{
+			callerCredentials: passthroughAuth(bk),
+			sharedKey:         route.KeyModel() == "",
+		},
+		failureCounted: new(bool),
 	}
-	if allowChain {
-		if bk := firstAvailableFallback(rc, excluded); bk != nil {
-			fallback := routingdomain.RouteForRegistry(bk)
-			return &fallback, true, false
-		}
+}
+
+func (c *breakerCall) active() bool { return c.lb != nil }
+
+// admit asks the breaker, right before a call is sent, whether the route
+// takes it, and keeps the probe token its result must carry. A call for
+// another model than the route's never takes the route's probe, since its
+// result would not tell whether the route is back: while the route is out it
+// is refused, unless it is a last resort, which goes without the probe.
+func (c *breakerCall) admit(lastResort bool) bool {
+	if !c.active() {
+		return true
 	}
-	if lb != nil {
-		if last := lb.LastResort(ctx, excluded); last != nil {
-			return last, false, true
-		}
+	if !c.ownModel {
+		c.probe = 0
+		return lastResort || !c.lb.RouteEjected(c.route)
 	}
-	return nil, false, false
+	probe, ok := c.lb.AdmitRoute(c.route, lastResort)
+	c.probe = probe
+	return ok
+}
+
+// trace returns the context to send a buffered call with, which records in
+// the returned flag whether the request reached the provider in full. A
+// stream, or a call the breaker does not read, is sent with ctx as it is.
+func (c *breakerCall) trace(ctx context.Context, stream bool) (context.Context, *atomic.Bool) {
+	if !c.active() || stream {
+		return ctx, nil
+	}
+	wrote := new(atomic.Bool)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(httptrace.WroteRequestInfo) { wrote.Store(true) },
+	}), wrote
+}
+
+// report feeds the breaker with the result of a buffered call. A call for
+// another model than the route's is neutral.
+func (c *breakerCall) report(resp *ProviderResponse, err error) {
+	if !c.active() {
+		return
+	}
+	result := neutralCall
+	if c.ownModel {
+		result = callResult(resp, err, c.traits)
+	}
+	c.send(result)
+}
+
+// judgeStream makes a streamed call report to the breaker when the stream
+// ends instead of when its headers arrive, so a stream that fails after its
+// 200 counts and a streamed probe readmits only on a clean end. A stream for
+// another model than the route's is neutral.
+func (c *breakerCall) judgeStream(resp *ProviderResponse) {
+	if !c.active() {
+		return
+	}
+	attempt := *c
+	resp.Stream = judgeStream(resp.Stream, resp.RawFrames, attempt.traits.rateLimitsNeutral(), resp.ending, func(result routingdomain.CallResult) {
+		if !attempt.ownModel {
+			result = neutralCall
+		}
+		attempt.send(result)
+	})
+}
+
+// send hands a result to the breaker. Retries of one request on one route are
+// not independent failures, so only the first failure counts; a probe's
+// result, and a failure carrying a Retry-After, always do.
+func (c *breakerCall) send(result routingdomain.CallResult) {
+	if result.Kind == routingdomain.CallFailure && c.probe == 0 && result.RetryAfter == 0 {
+		if *c.failureCounted {
+			return
+		}
+		*c.failureCounted = true
+	}
+	result.Probe = c.probe
+	result.SentAt = c.sentAt
+	c.lb.ReportResult(c.route, result)
+}
+
+// routeOwnsModel reports whether a call to route sends the model the breaker
+// keys the route by: its own model, or its default when the caller may pick
+// among the route's allowed models. A call for another allowed model says
+// nothing about the model other callers of the route get.
+func routeOwnsModel(route routingdomain.Route, req *infracontext.RequestContext) bool {
+	if route.Model != "" || route.Default == "" || req == nil {
+		return true
+	}
+	model := requestedModelName(req)
+	return model == "" || model == route.Default
+}
+
+// requestedModelName is the model the caller named, as routing read it before
+// the pre_request plugins ran: a native Bedrock call's model ID, which is
+// never routing syntax, else the model of the reference the request was
+// routed on. It is empty when the caller named none.
+func requestedModelName(req *infracontext.RequestContext) string {
+	if req.IsBedrockNative() {
+		return req.BedrockNative.ModelID
+	}
+	intent, err := routingdomain.ParseModelRef(req.RequestedModel)
+	if err != nil {
+		return ""
+	}
+	return intent.Model
+}
+
+func routeEjected(lb *loadbalancer.LoadBalancer, route routingdomain.Route, fromFallback bool) bool {
+	return lb != nil && !fromFallback && lb.RouteEjected(route)
 }
 
 func (f *forwarder) recordSpan(
@@ -822,6 +1321,10 @@ func (f *forwarder) recordSpan(
 			ServedPricing:     bk.Pricing(),
 			ServedModelLabels: bk.ModelLabels(),
 			TierApplied:       dto.tierRouted,
+			Selection:         string(dto.selection.Reason),
+			Estimate:          dto.selection.Estimate,
+			EstimateMetric:    string(dto.selection.Metric),
+			ReportsRouting:    dto.reportsRouting,
 		},
 	}
 	if resp != nil {
@@ -991,6 +1494,7 @@ func (f *forwarder) finalizeStream(
 	var cutBarrier func() <-chan struct{}
 	var wasCut func() bool
 	var finalInspected func() bool
+	headBlocked := false
 	if guard := f.newStreamGuard(dto, pluginResp); guard != nil {
 		remaining, pe := guard.Run(ctx, stream)
 		if pe != nil {
@@ -1003,6 +1507,7 @@ func (f *forwarder) finalizeStream(
 		wasCut = guard.wasCut
 		finalInspected = guard.wasFinalInspected
 		if guard.cutAtHead() {
+			headBlocked = true
 			// The block replaced a 403 that carried the direction header,
 			// and the status has not gone out yet, so the header still can.
 			// It is spelled as WithBlockDirection spells it on the 403.
@@ -1025,6 +1530,7 @@ func (f *forwarder) finalizeStream(
 		Upstream:      native,
 		RawFrames:     providerResp.RawFrames,
 		StreamView:    providerResp.StreamView,
+		headBlocked:   headBlocked,
 	}
 }
 

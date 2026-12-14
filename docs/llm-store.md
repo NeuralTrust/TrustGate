@@ -471,8 +471,11 @@ a model without a price 403 `model_unpriced`. A `partition: key` policy counts
 the model that will be served: for a request with no model, `auto` or
 `pool:<alias>` that is the selected route's default model, so such a request is
 served and charged, and 403 `model_unpriced` answers only when that model has no
-catalog or registry price. A policy without `partition` keeps counting such a
-request under the model it names, as before.
+catalog or registry price. On a lowest-latency pool with equivalence groups,
+a blocking dollar budget also skips a group member whose own model has no
+price, and the request moves on to another member; when no member is left it
+answers that member's 403 `model_unpriced`. A policy without `partition`
+keeps counting such a request under the model it names, as before.
 
 A request is charged to the calendar period it was admitted in: a stream that
 starts on the last second of a month and ends in the next one counts in the
@@ -621,8 +624,9 @@ policy mode. Counters that cannot be read: a `block` budget answers 503
 budget lets the request through and records `failed_open`. A charge that
 cannot be recorded never refuses the answer; it is logged and recorded as
 `failed_open`. A model with no price: a `block` budget answers 403
-`model_unpriced` (`"scope": "key_group"`) before any provider call; an
-`alert` budget lets it through and charges nothing.
+`model_unpriced` (`"scope": "key_group"`) before any provider call, and skips
+an equivalence-group member whose own model has no price, as a `partition:
+key` budget does; an `alert` budget lets it through and charges nothing.
 
 **The console.** The first time a counter reaches its limit in a month,
 whatever the action, the proxy that sees it posts to `CONSOLE_EVENTS_URL`,

@@ -40,6 +40,20 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `gen_ai.usage.input_tokens` | `usage.prompt_tokens` (when usage present) |
 | `gen_ai.usage.output_tokens` | `usage.completion_tokens` (when usage present) |
 
+### Which attempt the request fields describe
+
+A request can make several provider attempts: retries, failover across a pool,
+the consumer's fallback. The request-level LLM fields describe the served
+attempt, the one whose answer the client got: `gen_ai.provider.name`,
+`gen_ai.request.model`, `gen_ai.response.finish_reasons`, `gen_ai.usage.*`,
+`trustgate.turn_id`, `trustgate.model_label`, `trustgate.model_display_name`,
+`trustgate.status.outcome`,
+`trustgate.usage.*`, `trustgate.cost.*` and the event's `request.registry_id`.
+That is the last attempt, except when a later attempt on another member of the
+same lowest-latency equivalence group missed or refused its model and the
+gateway relayed the earlier attempt's answer; then these fields describe that
+earlier attempt, which is not the last entry of `trustgate.attempts`.
+
 ## `trustgate.*` attributes
 
 | Attribute | Source |
@@ -84,7 +98,7 @@ and — when an `otlp` exporter is declared under `exporters.raw[]` — also emi
 | `trustgate.is_flagged` | `is_flagged` (bool) |
 | `trustgate.security` | `security[]` string array (when non-empty) |
 | `trustgate.policy_chain` | `policy_chain[]` as JSON string (when non-empty) |
-| `trustgate.attempts` | `attempts[]` as JSON string (when non-empty) |
+| `trustgate.attempts` | `attempts[]` as JSON string (when non-empty). Only on a lowest-latency pool, each attempt may also carry: `selection` (why its route was chosen: `fastest`, `exploration`, `warmup`, `half_open` (the circuit breaker's probe), `retry`, `last_resort`; an open set); `estimate` with `estimate_metric` (the chosen route's average when the balancer picked it, exploration included, to 0.1: `e2e` and `ttfb` in ms, `tpot` in ms per output token); `served: true` on the one attempt whose upstream answer the client got (none when the gateway answered itself, including a stream blocked at its head); and `sent_model`, the model the attempt sent upstream (empty when it failed before any answer). Attempts of every other algorithm carry none of these fields. |
 | `trustgate.attempts.count` | `len(attempts)` (when non-empty) |
 | `trustgate.mcp.method` | `mcp.method` (JSON-RPC method, e.g. `tools/call`) |
 | `trustgate.mcp.operation` | `mcp.operation` (`tool`, `discovery`, `prompt`, `resource`, `initialize`) |

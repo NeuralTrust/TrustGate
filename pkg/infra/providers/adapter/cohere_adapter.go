@@ -206,6 +206,21 @@ func cohereFinishToCanonical(reason string) string {
 	}
 }
 
+// cohereFinishCause names why a Cohere message-end failed from its finish
+// reason: ERROR is Cohere's internal error, and any other failing reason, such
+// as TIMEOUT or ERROR_LIMIT, is named as sent. A message-end that failed with
+// only error text, or with a reason that is not a failure, has no cause.
+func cohereFinishCause(finishReason string) string {
+	switch strings.ToUpper(finishReason) {
+	case cohereFinishError:
+		return "internal_error"
+	case "", "COMPLETE", "STOP_SEQUENCE", "MAX_TOKENS", "TOOL_CALL":
+		return ""
+	default:
+		return strings.ToLower(finishReason)
+	}
+}
+
 // cohereFinishError is the one member of Cohere's finish_reason enum that is
 // not a claim the response finished cleanly.
 const cohereFinishError = "ERROR"
@@ -463,8 +478,8 @@ func (a *CohereAdapter) DecodeStreamChunk(chunk []byte) (*CanonicalStreamChunk, 
 	if !valid || len(fields) == 0 {
 		return invalidStreamEvent("Cohere"), nil
 	}
-	if decodeStreamError(fields["error"]) != nil {
-		return failedStreamEvent("Cohere"), nil
+	if e := decodeStreamError(fields["error"]); e != nil {
+		return failedStreamEvent("Cohere", e.Cause), nil
 	}
 	var kind string
 	if json.Unmarshal(fields["type"], &kind) != nil || kind == "" {
@@ -537,7 +552,7 @@ func (a *CohereAdapter) DecodeStreamChunk(chunk []byte) (*CanonicalStreamChunk, 
 		}
 		sc.Usage = cohereUsageToCanonical(delta.Usage)
 		if delta.Error != "" || sc.FinishReason == "error" {
-			sc.UpstreamError = failedStreamEvent("Cohere").UpstreamError
+			sc.UpstreamError = failedStreamEvent("Cohere", cohereFinishCause(delta.FinishReason)).UpstreamError
 		}
 		return sc, nil
 	default:

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
 	"github.com/stretchr/testify/assert"
@@ -52,6 +53,61 @@ type bedrockRuntimeStub struct {
 	// toolFrames is the stream whose tool call carries a card number split
 	// across two fragments of its input.
 	toolFrames [][]byte
+	// delays and failures apply to calls whose model path contains the key.
+	delays   map[string]time.Duration
+	failures map[string]int
+}
+
+func (s *bedrockRuntimeStub) delayModel(fragment string, d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.delays == nil {
+		s.delays = make(map[string]time.Duration)
+	}
+	s.delays[fragment] = d
+}
+
+func (s *bedrockRuntimeStub) failModel(fragment string, status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failures == nil {
+		s.failures = make(map[string]int)
+	}
+	s.failures[fragment] = status
+}
+
+func (s *bedrockRuntimeStub) behaviourFor(path string) (time.Duration, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var delay time.Duration
+	status := 0
+	for fragment, d := range s.delays {
+		if strings.Contains(path, fragment) {
+			delay = d
+		}
+	}
+	for fragment, code := range s.failures {
+		if strings.Contains(path, fragment) {
+			status = code
+		}
+	}
+	return delay, status
+}
+
+func (s *bedrockRuntimeStub) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = nil
+}
+
+func (s *bedrockRuntimeStub) paths() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.calls))
+	for _, c := range s.calls {
+		out = append(out, c.RequestURI)
+	}
+	return out
 }
 
 func (s *bedrockRuntimeStub) callCount() int {
@@ -121,6 +177,16 @@ func newBedrockRuntimeStub(t *testing.T) *bedrockRuntimeStub {
 		s.mu.Unlock()
 
 		w.Header().Set("X-Amzn-Requestid", "stub-request-id")
+		if delay, status := s.behaviourFor(r.URL.Path); delay > 0 || status != 0 {
+			time.Sleep(delay)
+			if status != 0 {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Amzn-Errortype", "ServiceUnavailableException:http://internal.amazon.com/coral/com.amazon.bedrock/")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"message":"Service unavailable"}`)
+				return
+			}
+		}
 		if bytes.Contains(body, []byte("trigger-aws-error")) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("X-Amzn-Errortype", "ValidationException:http://internal.amazon.com/coral/com.amazon.bedrock/")

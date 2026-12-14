@@ -59,6 +59,8 @@ type LoadBalancer struct {
 	strategy         Strategy
 	healthAware      HealthAware
 	observer         LatencyObserver
+	explainer        Explainer
+	ejector          Ejector
 	logger           *slog.Logger
 	cache            RedisProvider
 	poolID           string
@@ -112,10 +114,14 @@ func NewLoadBalancer(
 
 	healthAware, _ := strategy.(HealthAware)
 	observer, _ := strategy.(LatencyObserver)
+	explainer, _ := strategy.(Explainer)
+	ejector, _ := strategy.(Ejector)
 	lb := &LoadBalancer{
 		strategy:         strategy,
 		healthAware:      healthAware,
 		observer:         observer,
+		explainer:        explainer,
+		ejector:          ejector,
 		logger:           logger,
 		cache:            cacheClient,
 		poolID:           pool.ID,
@@ -281,6 +287,18 @@ func (lb *LoadBalancer) NextRoute(
 	req *infracontext.RequestContext,
 	exclude map[routingdomain.RouteKey]struct{},
 ) (*routingdomain.Route, error) {
+	sel, err := lb.Select(ctx, req, exclude)
+	return sel.Route, err
+}
+
+// Select picks the next route as NextRoute does and, for a health-aware
+// strategy that explains its choices, says why and on which latency estimate.
+// For any other strategy the Selection carries only the route.
+func (lb *LoadBalancer) Select(
+	ctx context.Context,
+	req *infracontext.RequestContext,
+	exclude map[routingdomain.RouteKey]struct{},
+) (routingdomain.Selection, error) {
 	attempts := lb.poolSize
 	if attempts < 1 {
 		attempts = 1
@@ -293,11 +311,11 @@ func (lb *LoadBalancer) NextRoute(
 				filtered[route.Key()] = struct{}{}
 			}
 		}
-		route := lb.strategy.Next(ctx, req, filtered)
-		if route == nil {
-			return nil, lb.healthAware.NoRouteError()
+		sel := lb.choose(ctx, req, filtered)
+		if sel.Route == nil {
+			return routingdomain.Selection{}, lb.healthAware.NoRouteError()
 		}
-		return route, nil
+		return sel, nil
 	}
 	var last *routingdomain.Route
 	skip, copied := exclude, false
@@ -308,7 +326,7 @@ func (lb *LoadBalancer) NextRoute(
 		}
 		last = route
 		if isHealthy(health, route.Registry.ID.String()) {
-			return route, nil
+			return routingdomain.Selection{Route: route}, nil
 		}
 		// Concurrent requests move a rotating strategy on between two calls,
 		// so the same unhealthy route can come back; without excluding it the
@@ -324,9 +342,20 @@ func (lb *LoadBalancer) NextRoute(
 			slog.String("provider", last.Registry.Provider()),
 			slog.String("model", last.Model),
 		)
-		return last, nil
+		return routingdomain.Selection{Route: last}, nil
 	}
-	return nil, fmt.Errorf("no available routes")
+	return routingdomain.Selection{}, fmt.Errorf("no available routes")
+}
+
+func (lb *LoadBalancer) choose(
+	ctx context.Context,
+	req *infracontext.RequestContext,
+	exclude map[routingdomain.RouteKey]struct{},
+) routingdomain.Selection {
+	if lb.explainer != nil {
+		return lb.explainer.Select(exclude)
+	}
+	return routingdomain.Selection{Route: lb.strategy.Next(ctx, req, exclude)}
 }
 
 func cloneExclude(exclude map[routingdomain.RouteKey]struct{}, extra int) map[routingdomain.RouteKey]struct{} {
@@ -352,12 +381,17 @@ func (lb *LoadBalancer) ReportLatency(route routingdomain.Route, obs latency.Obs
 }
 
 // LastResort returns, for a health-aware strategy whose pool has no healthy
-// route left, the unhealthy route not in exclude that was marked down longest
-// ago: the one most likely to have recovered. The request fails open on it
-// rather than being refused. A registry this load balancer saw held by
-// another request's readmission probe in the last few seconds is chosen only
-// when no other down route is left, so a hung probe draws less of the
-// fail-open traffic. It returns nil when there is no such route.
+// route left, the route not in exclude that was taken out longest ago, either
+// marked down in the shared health records or ejected by the strategy: the one
+// most likely to have recovered. The request fails open on it rather than
+// being refused; for an ejected route, AdmitRoute makes that call its probe
+// when no other probe holds the slot. A route both marked down and ejected
+// counts from the earlier of the two: each signal moves its time on every new
+// failure, and the route has been out at least since the earlier one. A
+// registry this load balancer saw held by another request's readmission probe
+// in the last few seconds is chosen only when no other route is left, so a
+// hung probe draws less of the fail-open traffic. It returns nil when there is
+// no such route.
 func (lb *LoadBalancer) LastResort(
 	ctx context.Context,
 	exclude map[routingdomain.RouteKey]struct{},
@@ -365,13 +399,57 @@ func (lb *LoadBalancer) LastResort(
 	if lb.healthAware == nil {
 		return nil
 	}
+	down := lb.downRecords(ctx)
+	var chosen *routingdomain.Route
+	var oldest time.Time
+	var chosenEjected, chosenHeld bool
+	for i := range lb.routes {
+		route := lb.routes[i]
+		if route.Registry == nil {
+			continue
+		}
+		if _, skip := exclude[route.Key()]; skip {
+			continue
+		}
+		record, isDown := down[route.Registry.ID.String()]
+		since, held := record.since, isDown && record.held
+		ejectedAt, ejected := lb.ejectedSince(route)
+		if ejected && (!isDown || ejectedAt.Before(since)) {
+			since = ejectedAt
+		}
+		if !isDown && !ejected {
+			continue
+		}
+		better := chosen == nil ||
+			(chosenHeld && !held) ||
+			(chosenHeld == held && since.Before(oldest))
+		if better {
+			chosen, oldest, chosenEjected, chosenHeld = &route, since, ejected, held
+		}
+	}
+	if chosen == nil {
+		return nil
+	}
+	lb.logger.Info("no healthy route left; trying the route taken out longest ago",
+		slog.String("registry_id", chosen.Registry.ID.String()),
+		slog.String("model", chosen.Model),
+		slog.Bool("breaker_ejected", chosenEjected),
+	)
+	return chosen
+}
+
+// downRecord is a registry marked down in the shared health records: since
+// when, and whether this load balancer saw another request holding its
+// readmission probe.
+type downRecord struct {
+	since time.Time
+	held  bool
+}
+
+func (lb *LoadBalancer) downRecords(ctx context.Context) map[string]downRecord {
 	raws, ok := lb.healthRecords(ctx)
 	if !ok {
 		return nil
-	}
-	type downRecord struct {
-		since time.Time
-		held  bool
 	}
 	down := make(map[string]downRecord, len(raws))
 	now := time.Now()
@@ -383,35 +461,63 @@ func (lb *LoadBalancer) LastResort(
 		id := lb.backendIDs[i]
 		down[id] = downRecord{since: downAt, held: probe && lb.heldElsewhere(newHeldKey(id, downAt), lb.probeClock())}
 	}
-	var chosen *routingdomain.Route
-	var oldest time.Time
-	var chosenHeld bool
-	for i := range lb.routes {
-		route := lb.routes[i]
-		if route.Registry == nil {
-			continue
-		}
-		if _, skip := exclude[route.Key()]; skip {
-			continue
-		}
-		record, isDown := down[route.Registry.ID.String()]
-		if !isDown {
-			continue
-		}
-		better := chosen == nil ||
-			(chosenHeld && !record.held) ||
-			(chosenHeld == record.held && record.since.Before(oldest))
-		if better {
-			chosen, oldest, chosenHeld = &route, record.since, record.held
-		}
+	return down
+}
+
+func (lb *LoadBalancer) ejectedSince(route routingdomain.Route) (time.Time, bool) {
+	if lb.ejector == nil {
+		return time.Time{}, false
 	}
-	if chosen != nil {
-		lb.logger.Info("no healthy route left; trying the route marked down longest ago",
-			slog.String("registry_id", chosen.Registry.ID.String()),
-			slog.String("model", chosen.Model),
+	return lb.ejector.EjectedSince(route)
+}
+
+// ReportResult hands the result of a call to route to a strategy that ejects
+// failing routes. It does nothing for any other strategy.
+func (lb *LoadBalancer) ReportResult(route routingdomain.Route, result routingdomain.CallResult) {
+	if lb.ejector == nil {
+		return
+	}
+	switch lb.ejector.ObserveResult(route, result) {
+	case latency.Ejected:
+		lb.logger.Info("circuit breaker ejected a route",
+			slog.String("registry_id", route.RegistryID().String()),
+			slog.String("model", route.KeyModel()),
+			slog.Bool("probe", result.Probe != 0),
+			slog.Duration("retry_after", result.RetryAfter),
 		)
+	case latency.Readmitted:
+		lb.logger.Info("circuit breaker readmitted a route",
+			slog.String("registry_id", route.RegistryID().String()),
+			slog.String("model", route.KeyModel()),
+		)
+	case latency.Unchanged:
 	}
-	return chosen
+}
+
+// EjectsRoutes reports whether the strategy takes failing routes out of the
+// pool from call results, so callers read a result only when it is used.
+func (lb *LoadBalancer) EjectsRoutes() bool {
+	return lb.ejector != nil
+}
+
+// AdmitRoute asks the strategy's circuit breaker, right before a call to route
+// is sent, whether the route may take it. For a strategy that ejects failing
+// routes, a half-open route takes
+// it as its probe and the returned token must be set on the call's result; an
+// ejected route refuses it unless the call is a last resort. Any other
+// strategy admits every call.
+func (lb *LoadBalancer) AdmitRoute(route routingdomain.Route, lastResort bool) (uint64, bool) {
+	if lb.ejector == nil {
+		return 0, true
+	}
+	return lb.ejector.AdmitCall(route, lastResort)
+}
+
+// RouteEjected reports whether the strategy currently holds route out of the
+// pool, so the caller stops retrying it within the same request.
+func (lb *LoadBalancer) RouteEjected(route routingdomain.Route) bool {
+	_, ejected := lb.ejectedSince(route)
+	return ejected
 }
 
 // healthMap fetches the health status of every backend in the pool. A down
