@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,9 +29,11 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	appproxy "github.com/NeuralTrust/TrustGate/pkg/app/proxy"
 	proxymocks "github.com/NeuralTrust/TrustGate/pkg/app/proxy/mocks"
 	approuting "github.com/NeuralTrust/TrustGate/pkg/app/routing"
+	"github.com/NeuralTrust/TrustGate/pkg/config"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/cache"
@@ -259,4 +262,205 @@ func TestForward_BreakerJudgesStreamsAtTheirEnd(t *testing.T) {
 
 func connectionReset() error {
 	return fmt.Errorf("sse scanner error: %w", &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")})
+}
+
+func TestForward_BreakerProbeIsReportedAsHalfOpen(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	recovering := backendFor(gatewayID, "openai")
+	healthy := backendFor(gatewayID, "openai")
+	rc := lowestLatencyConsumer(gatewayID, recovering, healthy)
+	clock := &breakerTestClock{now: time.Now()}
+
+	var down atomic.Bool
+	down.Store(true)
+	var recoveringCalls atomic.Int32
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, reg *registrydomain.Registry, _ *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+			if reg.ID == recovering.ID {
+				recoveringCalls.Add(1)
+				if down.Load() {
+					return &appproxy.ProviderResponse{StatusCode: 500, Body: []byte("boom"), SentModel: latencyModel}, nil
+				}
+			}
+			return &appproxy.ProviderResponse{StatusCode: 200, Body: []byte("{}"), SentModel: latencyModel}, nil
+		})
+	fwd := setup.forwarderWithBreakerClock(invoker, clock)
+	for i := 0; recoveringCalls.Load() < latency.FailureThreshold; i++ {
+		require.Less(t, i, 200, "the failing route is picked while it is in the pool")
+		_, err := fwd.Forward(context.Background(), appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+		require.NoError(t, err)
+	}
+	down.Store(false)
+	clock.Advance(latency.Cooldown)
+	setup.seed(recovering, latencyModel, 300)
+
+	res, got := forwardTraced(t, fwd, appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+	assert.Equal(t, 200, res.StatusCode)
+	require.Len(t, got, 1)
+	assert.Equal(t, recovering, got[0].registry, "the first request after the cooldown probes the ejected route")
+	assert.Equal(t, "half_open", got[0].selection)
+	assert.InDelta(t, 300, got[0].estimate, 0.001, "the probe keeps the route's average")
+	assert.True(t, got[0].served)
+	assert.Equal(t, "half_open", http.Header(res.Headers).Get("X-Selected-Reason"))
+
+	for i := range 10 {
+		_, after := forwardTraced(t, fwd, appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+		require.NotEmpty(t, after)
+		assert.NotEqual(t, "half_open", after[0].selection, "request %d: the readmitted route is no probe any more", i)
+	}
+}
+
+func (s *latencySetup) forwarderWithBreakerClockAndRetries(invoker appproxy.ProviderInvoker, clock *breakerTestClock, maxRetries int) appproxy.Forwarder {
+	cfg := &config.Config{}
+	cfg.Provider.MaxRetries = maxRetries
+	return appproxy.NewForwarder(
+		loadbalancer.NewBaseFactory(nil, nil, nil, nil, newTestLogger(),
+			loadbalancer.WithLatencyStore(s.store),
+			loadbalancer.WithRouteBreaker(latency.NewBreaker(latency.WithBreakerClock(clock.Now)))),
+		s.cache, cache.NewTTLMapManager(time.Minute), invoker, nil, nil, approuting.NewResolver(), nil, nil, cfg, newTestLogger(),
+	)
+}
+
+// ejectBoth sends requests, with no retries and no failover, until both
+// routes of rc have failed enough to be ejected.
+func ejectBoth(t *testing.T, fwd appproxy.Forwarder, gatewayID ids.GatewayID, rc *appconsumer.RoutableConsumer, calls map[ids.RegistryID]*atomic.Int32) {
+	t.Helper()
+	for i := 0; ; i++ {
+		require.Less(t, i, 200, "both routes are ejected")
+		done := true
+		for _, n := range calls {
+			if n.Load() < latency.FailureThreshold {
+				done = false
+			}
+		}
+		if done {
+			return
+		}
+		_, err := fwd.Forward(context.Background(), appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+		require.NoError(t, err)
+	}
+}
+
+type flakyRoutes struct {
+	failing atomic.Bool
+	answers chan int
+	calls   map[ids.RegistryID]*atomic.Int32
+}
+
+func newFlakyRoutes(regs ...*registrydomain.Registry) *flakyRoutes {
+	f := &flakyRoutes{answers: make(chan int, 8), calls: map[ids.RegistryID]*atomic.Int32{}}
+	for _, reg := range regs {
+		f.calls[reg.ID] = &atomic.Int32{}
+	}
+	f.failing.Store(true)
+	return f
+}
+
+func (f *flakyRoutes) invoke(_ context.Context, reg *registrydomain.Registry, _ *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+	f.calls[reg.ID].Add(1)
+	status := 200
+	select {
+	case status = <-f.answers:
+	default:
+		if f.failing.Load() {
+			status = 500
+		}
+	}
+	return &appproxy.ProviderResponse{StatusCode: status, Body: []byte("{}"), SentModel: latencyModel}, nil
+}
+
+func TestForward_LastResortProbeStaysLastResort(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	a, b := backendFor(gatewayID, "openai"), backendFor(gatewayID, "openai")
+	rc := lowestLatencyConsumer(gatewayID, a, b)
+	clock := &breakerTestClock{now: time.Now()}
+	routes := newFlakyRoutes(a, b)
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(routes.invoke)
+	fwd := setup.forwarderWithBreakerClock(invoker, clock)
+	ejectBoth(t, fwd, gatewayID, rc, routes.calls)
+	routes.failing.Store(false)
+
+	res, got := forwardTraced(t, fwd, appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+	assert.Equal(t, 200, res.StatusCode)
+	require.Len(t, got, 1)
+	assert.Equal(t, "last_resort", got[0].selection, "every route out: the call is the last resort, even though it is also the route's probe")
+	assert.Zero(t, got[0].estimate)
+	assert.True(t, got[0].served)
+	readmitted := got[0].registry
+
+	_, next := forwardTraced(t, fwd, appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+	require.Len(t, next, 1)
+	assert.Equal(t, readmitted, next[0].registry, "the last resort's success readmitted its route, the other is still out")
+	assert.NotEqual(t, "last_resort", next[0].selection)
+}
+
+func TestForward_RetryOfAProbeIsARetry(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	a, b := backendFor(gatewayID, "openai"), backendFor(gatewayID, "openai")
+	rc := lowestLatencyConsumer(gatewayID, a, b)
+	rc.Consumer.Fallback = enabledFallback()
+	clock := &breakerTestClock{now: time.Now()}
+	routes := newFlakyRoutes(a, b)
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(routes.invoke)
+	fwd := setup.forwarderWithBreakerClockAndRetries(invoker, clock, 1)
+	for range latency.FailureThreshold {
+		_, err := fwd.Forward(context.Background(), appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+		require.NoError(t, err, "each request fails over across both routes, and each route counts one failure per request")
+	}
+	routes.failing.Store(false)
+	routes.answers <- 503
+
+	res, got := forwardTraced(t, fwd, appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+	assert.Equal(t, 200, res.StatusCode)
+	require.Len(t, got, 2)
+	assert.Equal(t, "last_resort", got[0].selection)
+	assert.Equal(t, got[0].registry, got[1].registry, "a last resort is retried on the same route")
+	assert.Equal(t, "retry", got[1].selection, "the retry of the last-resort probe is a retry")
+	assert.True(t, got[1].served)
+}
+
+func TestForward_FailoverOntoTheOnlyHalfOpenRouteIsTheLastResort(t *testing.T) {
+	setup := newLatencySetup(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	serving, ejected := backendFor(gatewayID, "openai"), backendFor(gatewayID, "openai")
+	rc := lowestLatencyConsumer(gatewayID, serving, ejected)
+	rc.Consumer.Fallback = enabledFallback()
+	clock := &breakerTestClock{now: time.Now()}
+
+	var phase atomic.Int32
+	var ejectedCalls atomic.Int32
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().Invoke(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, reg *registrydomain.Registry, _ *infracontext.RequestContext) (*appproxy.ProviderResponse, error) {
+			switch {
+			case reg.ID == ejected.ID && phase.Load() == 0:
+				ejectedCalls.Add(1)
+				return &appproxy.ProviderResponse{StatusCode: 500, Body: []byte("boom"), SentModel: latencyModel}, nil
+			case reg.ID == serving.ID && phase.Load() == 1:
+				clock.Advance(latency.Cooldown)
+				return &appproxy.ProviderResponse{StatusCode: 503, Body: []byte("down"), SentModel: latencyModel}, nil
+			}
+			return &appproxy.ProviderResponse{StatusCode: 200, Body: []byte("{}"), SentModel: latencyModel}, nil
+		})
+	fwd := setup.forwarderWithBreakerClock(invoker, clock)
+	for i := 0; ejectedCalls.Load() < latency.FailureThreshold; i++ {
+		require.Less(t, i, 200, "the failing route is picked while it is in the pool")
+		_, err := fwd.Forward(context.Background(), appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+		require.NoError(t, err)
+	}
+	phase.Store(1)
+
+	res, got := forwardTraced(t, fwd, appproxy.ForwardInput{GatewayID: gatewayID, Consumer: rc, Request: &infracontext.RequestContext{}})
+	assert.Equal(t, 200, res.StatusCode)
+	require.Len(t, got, 2)
+	assert.Equal(t, serving, got[0].registry, "the serving route is picked while the other is out")
+	assert.Equal(t, ejected, got[1].registry, "its cooldown passed during the failed call: the failover goes to it")
+	assert.Equal(t, "last_resort", got[1].selection, "the only route left, waiting for its probe, is the request's last resort")
+	assert.True(t, got[1].served)
 }
