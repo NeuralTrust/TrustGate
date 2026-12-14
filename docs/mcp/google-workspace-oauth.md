@@ -106,8 +106,8 @@ so the vault stores a **refresh_token**; without it the access token dies in
 | Gmail `label_thread` / `create_label` Forbidden | Token lacks `gmail.modify`; add it on the consent screen and Reconnect Gmail |
 | API not enabled | Missing `calendarmcp.googleapis.com` / Calendar API (or Gmail / Drive equivalents) |
 | Works once, fails ~1h later / "reconnect" | Grant has no `refresh_token` (pre-offline build); **Reconnect** once so Google re-issues offline access |
-| Connect page `invalid_client` / "The provided client secret is invalid" | The registry's client ID and secret are not an active pair in Google Cloud (rotated or deleted secret, secret from another client, stray space). The log line is `the server's OAuth client was rejected` with the registry's name. Each gateway has its own registry: update every one that uses this client |
-| Google answers 401 to a just-refreshed token | The grant no longer opens the server (scopes changed or access revoked). TrustGate marks the account for reconnect (`credential_rejected`); `trustgate_access` with `connect` gives the link |
+| Connect page `invalid_client` / "The provided client secret is invalid" | The registry's client ID and secret are not an active pair in Google Cloud (rotated or deleted secret, secret from another client, stray space). The log line is `the server's OAuth client was rejected` with the registry's name; the page and `trustgate_access` say an administrator must update it. Each gateway has its own registry: update every one that uses this client |
+| Google answers 401 to a just-refreshed token | The grant no longer opens the server (scopes changed or access revoked). TrustGate marks the account for reconnect (`credential_rejected`; the Store and the agent show the server as waiting on the person); `trustgate_access` with `connect` gives the link |
 
 ### Rotating the client secret
 

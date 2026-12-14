@@ -60,8 +60,8 @@ applies. Never guess.
    `AGENTS.md`, `.cursor/rules/*.mdc`. Repo rules OVERRIDE generic advice (e.g.
    TrustGate `AGENTS.md` allows exported Go doc comments, so GO CONVENTIONS must
    NOT flag them); state the override in each prompt.
-3. Comment cleanup (WRITE, alone, first); wait for it and capture its summary.
-4. Launch the six read-only sub-agents in parallel and collect their sections.
+3. Comment cleanup (WRITE, alone, first): pass it the repo comment policy detected in step 2; nothing else runs while it does; wait for it and capture its summary.
+4. Launch the six read-only sub-agents in parallel, each told to audit the whole module and return ONLY its category report section; collect them.
 5. Merge into the report template, compute per-category and overall verdicts,
    list highest-severity items first, and include the cleanup summary in Notes.
 
@@ -250,5 +250,5 @@ category); the merged report; a prioritized remediation list, highest severity f
 
 ## References
 
-- `~/.cursor/skills/trustgate-hexagonal/SKILL.md`: canonical hexagonal layout and SOLID mapping.
+- `~/.cursor/skills/trustgate-hexagonal/SKILL.md`: general hexagonal layout and SOLID mapping (in TrustGate, the layer rules in `AGENTS.md` win).
 - Repo `AGENTS.md` / `.cursor/rules/*.mdc`: binding conventions that override generic advice.

@@ -54,7 +54,7 @@ the older `trustgate_call_tool {"name": "trustgate_execute", …}`; the gateway
 mode applies the same way. `trustgate_query` is retired: a client that kept it
 gets a tool error (`replaced`) to send the same code to `trustgate_execute`; the
 program is not run, because that client listed the tool as read-only and may run
-it without asking.
+it without asking. Such a client learns this from the `initialize` instructions and from the answer of the earlier `trustgate_list_tools`, which closes with how to run a program.
 
 ## What a program can do
 
@@ -116,14 +116,14 @@ allow/ask/deny rules do not reach calls inside a program, and allowing
 `trustgate_execute` without asking allows every tool the user can call: rules
 that must hold belong in the gateway. To keep an application's agents from
 writing, restrict it to tools that read. `mcp_target.read_only_tools` is
-ignored.
+no longer read or returned.
 
 ## The sandbox
 
 QuickJS compiled to WebAssembly under wazero, no cgo (patched fastschema/qjs in
 `third_party/qjs`, runner `pkg/infra/jsrun`).
 
-- **Isolation.** A fresh runtime per program, discarded after. No directory
+- **Isolation.** A fresh runtime per program, discarded after. The runner's own functions are read-only, and the JSON functions it uses are taken before the program runs. No directory
   mounted; QuickJS `std`/`os` removed from the global object (`import("qjs:std")`
   still loads them but sees an empty filesystem); no sockets, environment or
   processes. The runner trusts nothing handed back: every limit is enforced

@@ -119,7 +119,7 @@ credentials, policies and ownership as JSON-RPC. OpenAI SDK:
 `api_key`, header `X-AG-API-Key`, any `model`.
 
 - The last user message (text or text parts) goes to the agent as one A2A
-  message; earlier messages and `model` are ignored (the agent keeps the
+  message (`message/send`, or `SendMessage` by the pinned version); earlier messages and `model` are ignored (the agent keeps the
   conversation).
 - The answer is a `chat.completion` of the message text, else the task's
   artifacts, else its status message; `usage` when the agent reports tokens.

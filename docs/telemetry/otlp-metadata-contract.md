@@ -190,8 +190,6 @@ savings_usd = (prompt_tokens * top_tier_input_rate + completion_tokens * top_tie
 
 ## Raw stream
 
-The raw data class carries the bodies plus join keys, routed to any exporter under `exporters.raw[]`:
-
 The raw data class carries the bodies plus join keys (`trace_id`, `gateway_id`, `tenant_id`, `occurred_on`, `client_trace_id`, `mcp_session_id`), routed to any exporter under `exporters.raw[]`:
 
 - **PostgreSQL** `trustgate_data`: one row of 17 columns (below).

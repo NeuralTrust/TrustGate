@@ -169,7 +169,7 @@ Admin serves its own OpenAPI 3 document at **`GET /docs/openapi.json`** (public)
 a good compile target: omit `base_url` (the spec's `servers: [{"url": "/"}]`
 resolves to the serving host). Expect tools like `get_healthz` and
 gateway/registry CRUD; operations without `operationId` get synthetic names.
-The Swagger UI's **Swagger 2.0** document is rejected at the `parse` stage.
+The Swagger UI's (`/docs/*`) **Swagger 2.0** document is rejected at the `parse` stage.
 OpenAPI registries expose **tools only**. Details:
 [OpenAPI → MCP tools](https://docs.neuraltrust.ai/trustgate/mcp/openapi).
 
@@ -267,7 +267,8 @@ Checklist:
    SHA-256 bytes (16 lowercase hex characters) of the registry ID and of the
    original name; the readable name part is capped at 26 characters so the full
    name stays within 64. The namespace stays fixed when another upstream is
-   unavailable. Old federated names are not accepted as aliases.
+   unavailable. Old federated names are not accepted as aliases; clients must
+   refresh their tool and prompt lists after upgrading.
 3. `tools/call` returns upstream content; blocked tools get an RPC error (e.g.
    `-32602` for a toolkit miss).
 

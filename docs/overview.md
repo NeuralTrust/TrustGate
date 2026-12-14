@@ -37,7 +37,7 @@ telemetry pipeline. Planes, ports and Config Sync:
   identity providers (Okta, Entra ID, any OIDC issuer) with client-id bindings
   and claim rules that keep human user tokens off agent routes, mTLS, personal
   keys, and end users named by the application.
-- **Policies on the request path.** Rate limits and LLM budgets, model and tool
+- **Policies on the request path.** Rate limits and LLM budgets per application or per caller, model and tool
   allowlists, guardrails, prompt templates and compression, semantic cache. The
   catalog is in the [reference](reference.md#policies).
 - **Observability you can act on.** Per-gateway OTLP export, request traces with
