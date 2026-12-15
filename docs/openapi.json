@@ -11500,6 +11500,14 @@
                     "enabled": {
                         "type": "boolean"
                     },
+                    "latency": {
+                        "description": "Latency tunes the lowest-latency algorithm. Omitted fields take their\ndefaults. An omitted block takes the defaults on create and keeps the\nstored settings on update.",
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBLatencyRequest"
+                            }
+                        ]
+                    },
                     "members": {
                         "type": "array",
                         "items": {
@@ -11514,9 +11522,61 @@
                     }
                 }
             },
+            "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBLatencyRequest": {
+                "type": "object",
+                "properties": {
+                    "exploration_pct": {
+                        "description": "ExplorationPct is the share of requests sent to routes outside the band\nor with stale data, so they are measured again. Defaults to 2.",
+                        "type": "number",
+                        "maximum": 50,
+                        "minimum": 0,
+                        "example": 2
+                    },
+                    "expose_route_header": {
+                        "description": "ExposeRouteHeader returns the provider, model and selection reason in\nresponse headers (X-Selected-Provider, X-Selected-Model,\nX-Selected-Reason). Defaults to true. Anyone holding the Application's\nkey can read them, and the reasons retry and last_resort tell that the\npool's routes are failing; set it to false to hide all three.",
+                        "type": "boolean",
+                        "example": true
+                    },
+                    "metric": {
+                        "description": "Metric compares routes by e2e (whole request), ttfb (first streamed byte)\nor tpot (time per output token). Defaults to e2e.",
+                        "type": "string",
+                        "enum": [
+                            "e2e",
+                            "ttfb",
+                            "tpot"
+                        ],
+                        "example": "e2e"
+                    },
+                    "prefer_cheaper": {
+                        "description": "PreferCheaper gives cheaper routes more weight inside the band. Defaults\nto false.",
+                        "type": "boolean",
+                        "example": false
+                    },
+                    "tolerance_pct": {
+                        "description": "TolerancePct is how far behind the fastest route a route may be and still\nshare traffic. Defaults to 20.",
+                        "type": "number",
+                        "maximum": 1000,
+                        "minimum": 0,
+                        "example": 20
+                    },
+                    "window_seconds": {
+                        "description": "WindowSeconds is the half-life of the moving average. Defaults to 300.",
+                        "type": "integer",
+                        "maximum": 3600,
+                        "minimum": 10,
+                        "example": 300
+                    }
+                }
+            },
             "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBPoolMemberRequest": {
                 "type": "object",
                 "properties": {
+                    "group": {
+                        "description": "Group declares this member equivalent to the other members with the same\nlabel: the same underlying model, for example on another registry or\nregion. Only valid with the lowest-latency algorithm, and it requires model.\nA label is up to 64 letters, digits, '.', '-' or '_', starts with a letter\nor digit, and is case-sensitive. A model belongs to at most one group, and\nevery member pinned to a grouped model must carry that group. When a\ngrouped member's model is a Bedrock ARN and its registry is a Bedrock\nregistry with an AWS region, the ARN must be in that region; this is\nchecked when the pool is written.",
+                        "type": "string",
+                        "maxLength": 64,
+                        "example": "claude-sonnet"
+                    },
                     "model": {
                         "description": "Model pins this pool entry to a single model, which is what allows the same\nregistry to appear several times as independently balanced routes.",
                         "type": "string"
@@ -12009,6 +12069,9 @@
                     "enabled": {
                         "type": "boolean"
                     },
+                    "latency": {
+                        "$ref": "#/components/schemas/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBLatencyResponse"
+                    },
                     "members": {
                         "type": "array",
                         "items": {
@@ -12023,9 +12086,47 @@
                     }
                 }
             },
+            "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBLatencyResponse": {
+                "type": "object",
+                "properties": {
+                    "exploration_pct": {
+                        "type": "number",
+                        "example": 2
+                    },
+                    "expose_route_header": {
+                        "type": "boolean",
+                        "example": true
+                    },
+                    "metric": {
+                        "type": "string",
+                        "enum": [
+                            "e2e",
+                            "ttfb",
+                            "tpot"
+                        ],
+                        "example": "e2e"
+                    },
+                    "prefer_cheaper": {
+                        "type": "boolean",
+                        "example": false
+                    },
+                    "tolerance_pct": {
+                        "type": "number",
+                        "example": 20
+                    },
+                    "window_seconds": {
+                        "type": "integer",
+                        "example": 300
+                    }
+                }
+            },
             "github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBPoolMemberResponse": {
                 "type": "object",
                 "properties": {
+                    "group": {
+                        "type": "string",
+                        "example": "claude-sonnet"
+                    },
                     "model": {
                         "type": "string"
                     },
@@ -16169,6 +16270,14 @@
                     "attempt": {
                         "type": "integer"
                     },
+                    "estimate": {
+                        "description": "Estimate is the chosen route's latency average when the balancer picked\nit, exploration included, in the units of EstimateMetric, to one decimal\nplace. It and EstimateMetric are present together: both are omitted for a\nroute with no data, a retry, a last resort and an average that rounds to\nzero.",
+                        "type": "number"
+                    },
+                    "estimate_metric": {
+                        "description": "EstimateMetric is the metric Estimate measures: e2e and ttfb are in\nmilliseconds, tpot in milliseconds per output token.",
+                        "type": "string"
+                    },
                     "fallback": {
                         "type": "boolean"
                     },
@@ -16194,6 +16303,18 @@
                         "description": "RouteModel is the model pinned by the load balancer route this attempt\nused. It is empty when the route deferred to the registry default, and it\nis what tells two attempts on the same registry apart.",
                         "type": "string"
                     },
+                    "selection": {
+                        "description": "Selection is why the load balancer sent this attempt to its route, set\nonly for a strategy that explains its choices (lowest-latency): fastest,\nexploration, warmup, half_open (the probe sent to a route the circuit\nbreaker ejected), retry or last_resort. The set may grow; readers show an\nunknown value as it is. A consumer-fallback attempt has\nnone, since Fallback already says why.",
+                        "type": "string"
+                    },
+                    "sent_model": {
+                        "description": "SentModel is the model this attempt sent upstream, on a lowest-latency\npool: the pinned or chained model, the pool route's model, a group\nmember's own identifier, or the client's when the route deferred to it.\nIt is empty when the attempt failed before any answer came back.",
+                        "type": "string"
+                    },
+                    "served": {
+                        "description": "Served marks the one attempt whose upstream answer the client got, on a\nlowest-latency pool. No attempt carries it when the client got an answer\nthe gateway made itself, or none.",
+                        "type": "boolean"
+                    },
                     "status_code": {
                         "type": "integer"
                     }
@@ -16213,7 +16334,13 @@
             "github_com_NeuralTrust_TrustGate_pkg_infra_metrics_events.Cost": {
                 "type": "object",
                 "properties": {
+                    "cache_savings_usd": {
+                        "type": "number"
+                    },
                     "completion_usd": {
+                        "type": "number"
+                    },
+                    "compression_savings_usd": {
                         "type": "number"
                     },
                     "currency": {

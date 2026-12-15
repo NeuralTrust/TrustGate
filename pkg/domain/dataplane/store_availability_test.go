@@ -93,3 +93,16 @@ func TestHostedStoreAvailability(t *testing.T) {
 	assert.True(t, got.Available)
 	assert.Equal(t, dataplane.StoreAvailable, got.Reason)
 }
+
+func TestResolveVersionAvailabilityUsesTheGivenMinimum(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	instances := []dataplane.Instance{{ID: "a", State: "connected", LastSeen: now, Version: "v1.4.0"}}
+
+	got := dataplane.ResolveVersionAvailability(instances, now, dataplane.MinLowestLatencyVersion)
+	assert.False(t, got.Available)
+	assert.Equal(t, dataplane.StoreDataPlaneOutdated, got.Reason)
+	assert.Equal(t, dataplane.MinLowestLatencyVersion, got.MinVersion)
+	assert.Equal(t, "v1.4.0", got.LowestVersion)
+
+	assert.True(t, dataplane.ResolveStoreAvailability(instances, now).Available, "the Store minimum is unchanged")
+}

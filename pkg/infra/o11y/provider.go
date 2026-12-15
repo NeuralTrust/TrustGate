@@ -95,6 +95,10 @@ type SpanOutcome struct {
 	// ErrorType is a stable error code such as "upstream_unavailable", never
 	// an error message: messages can carry upstream bodies.
 	ErrorType string
+	// ClientIP is the real caller (CF-Connecting-IP, else the first
+	// X-Forwarded-For hop), recorded as client.address for per-client security
+	// analysis. Empty for internal callers with no forwarded client.
+	ClientIP string
 }
 
 // RequestSpan is the server span of one in-flight request.
@@ -209,7 +213,9 @@ func (p *Provider) RecordRequest(ctx context.Context, req Request) {
 // otelSpan adapts an OTel span to RequestSpan. Attributes mirror the metric
 // dimensions on purpose: the same bounded classification, so a span and a series
 // can be joined without a lookup table. The request URL is deliberately absent —
-// it carries consumer paths and query strings.
+// it carries consumer paths and query strings — but the client address is
+// recorded (client.address) so per-client abuse and auth-failure analysis can
+// attribute requests to a source.
 type otelSpan struct {
 	span trace.Span
 }
@@ -230,6 +236,9 @@ func (s otelSpan) Finish(out SpanOutcome) {
 	}
 	if out.ErrorType != "" {
 		attrs = append(attrs, attribute.String("error.type", out.ErrorType))
+	}
+	if out.ClientIP != "" {
+		attrs = append(attrs, attribute.String("client.address", out.ClientIP))
 	}
 	s.span.SetAttributes(attrs...)
 	if out.Outcome == OutcomeServerError {

@@ -32,6 +32,20 @@ type Route struct {
 	Allowed  []string
 	Default  string
 	Weight   int
+	// Group is the equivalence group of the pool member this route came from;
+	// routes sharing it serve the same underlying model, for example on
+	// different registries or regions.
+	Group string
+}
+
+// KeyModel is the model a route is known by when its health and latency are
+// recorded: its pinned model, else the default it sends when the client names
+// none.
+func (r Route) KeyModel() string {
+	if r.Model != "" {
+		return r.Model
+	}
+	return r.Default
 }
 
 func (r Route) Key() RouteKey {

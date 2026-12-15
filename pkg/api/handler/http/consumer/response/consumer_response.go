@@ -81,6 +81,7 @@ type LBConfigResponse struct {
 	Members         []LBPoolMemberResponse      `json:"members,omitempty"`
 	EmbeddingConfig *EmbeddingConfigResponse    `json:"embedding_config,omitempty"`
 	SmartRouting    *SmartRoutingConfigResponse `json:"smart_routing,omitempty"`
+	Latency         *LBLatencyResponse          `json:"latency,omitempty"`
 }
 
 type SmartRoutingConfigResponse struct {
@@ -99,6 +100,7 @@ type LBPoolMemberResponse struct {
 	Models     []string       `json:"models,omitempty"`
 	Model      string         `json:"model,omitempty"`
 	Weight     *int           `json:"weight,omitempty"`
+	Group      string         `json:"group,omitempty" example:"claude-sonnet"`
 }
 
 type EmbeddingConfigResponse struct {
@@ -192,6 +194,7 @@ func fromLBConfig(config *domain.LBConfig) *LBConfigResponse {
 			Models:     member.Models,
 			Model:      member.Model,
 			Weight:     member.Weight,
+			Group:      member.Group,
 		})
 	}
 	var embedding *EmbeddingConfigResponse
@@ -209,6 +212,7 @@ func fromLBConfig(config *domain.LBConfig) *LBConfigResponse {
 		Members:         members,
 		EmbeddingConfig: embedding,
 		SmartRouting:    fromSmartRouting(config.SmartRouting),
+		Latency:         fromLatency(config.Latency),
 	}
 }
 

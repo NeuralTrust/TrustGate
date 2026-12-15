@@ -35,6 +35,7 @@ type BaseFactory struct {
 	logger         *slog.Logger
 	sr1State       strategies.SR1Store
 	latency        strategies.LatencyStore
+	breaker        strategies.RouteBreaker
 }
 
 // FactoryOption configures a BaseFactory.
@@ -50,9 +51,20 @@ func WithLatencyStore(store strategies.LatencyStore) FactoryOption {
 	}
 }
 
+// WithRouteBreaker shares breaker across every lowest-latency strategy the
+// factory builds, in place of the one it creates by default.
+func WithRouteBreaker(breaker strategies.RouteBreaker) FactoryOption {
+	return func(f *BaseFactory) {
+		if breaker != nil {
+			f.breaker = breaker
+		}
+	}
+}
+
 // NewBaseFactory builds strategies with the shared stores required by smart
 // routing and lowest-latency. The factory outlives every load balancer it
-// builds, so the latency averages survive a load balancer rebuild.
+// builds, so the latency averages and the circuit breaker survive a load
+// balancer rebuild.
 func NewBaseFactory(
 	embeddingRepo embedding.Repository,
 	serviceLocator factory.EmbeddingServiceLocator,
@@ -68,6 +80,7 @@ func NewBaseFactory(
 		logger:         logger,
 		sr1State:       state,
 		latency:        latency.NewStore(),
+		breaker:        latency.NewBreaker(),
 	}
 	for _, opt := range opts {
 		opt(f)
@@ -100,7 +113,7 @@ func (f *BaseFactory) CreateStrategy(input StrategyInput) (Strategy, error) {
 		if input.LatencyConfig != nil {
 			cfg = *input.LatencyConfig
 		}
-		return strategies.NewLowestLatency(input.Routes, cfg, f.latency), nil
+		return strategies.NewLowestLatency(input.Routes, cfg, f.latency, strategies.WithBreaker(f.breaker)), nil
 	default:
 		return nil, fmt.Errorf("unsupported load balancing algorithm: %s", input.Algorithm)
 	}

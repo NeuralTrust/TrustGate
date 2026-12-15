@@ -133,15 +133,15 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 		p.debug(ctx, "decode request failed", slog.Any("error", err))
 		return passThrough(), nil
 	}
-	body, changed, err := rewriteRequest(p.registry, format, in.Request.Body, creq, cfg)
+	rewritten, err := rewriteRequest(p.registry, format, in.Request.Body, creq, cfg)
 	if err != nil {
 		p.debug(ctx, "rewrite request failed", slog.Any("error", err))
 		return passThrough(), nil
 	}
-	if changed && !keepsTopLevelFields(in.Request.Body, body) {
+	if rewritten.Changed && !keepsTopLevelFields(in.Request.Body, rewritten.Body) {
 		return p.skip(in, cfg, decisionSkippedLossy), nil
 	}
-	return p.decide(in, cfg, changed, body), nil
+	return p.decide(in, cfg, rewritten), nil
 }
 
 // skip records that the request was forwarded untouched, naming which of the
@@ -159,8 +159,9 @@ func (p *Plugin) skip(in appplugins.ExecInput, cfg Settings, decision string) *a
 	return passThroughWith(data)
 }
 
-func (p *Plugin) decide(in appplugins.ExecInput, cfg Settings, changed bool, body []byte) *appplugins.Result {
+func (p *Plugin) decide(in appplugins.ExecInput, cfg Settings, rewritten rewriteResult) *appplugins.Result {
 	bytesIn := len(in.Request.Body)
+	body := rewritten.Body
 	data := &Data{
 		Stage:      string(in.Stage),
 		Mode:       string(in.Mode),
@@ -172,13 +173,15 @@ func (p *Plugin) decide(in appplugins.ExecInput, cfg Settings, changed bool, bod
 	// would both waste tokens and churn provider caches. Checked before the
 	// mode branch so observe and enforce report identical decisions and byte
 	// accounting for the same input.
-	if !changed || len(body) >= bytesIn {
+	if !rewritten.Changed || len(body) >= bytesIn {
 		data.Decision = decisionNoChange
 		data.BytesOut = bytesIn
 		setExtras(in.Event, data)
 		return passThroughWith(data)
 	}
 	data.BytesOut = len(body)
+	data.ContentCharsIn = rewritten.CharsIn
+	data.ContentCharsOut = rewritten.CharsOut
 	// Derived from the encoded bodies so BytesIn - BytesOut == BytesSaved holds
 	// even when re-encoding changes framing (escaping, field ordering).
 	data.BytesSaved = bytesIn - len(body)
