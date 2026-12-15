@@ -45,9 +45,11 @@ type Credential struct {
 	PrincipalSub string
 	Provider     string
 	AccountRef   string
-	// OAuthClientID is the dynamic client this grant was issued to. Empty on a
-	// credential stored before that client was recorded; refresh then keeps
-	// using the legacy registration while it is still held for that grant.
+	// OAuthClientID is the client this grant was issued to, dynamic or entered
+	// by an administrator. Empty on a credential stored before that client was
+	// recorded; refresh then keeps using the legacy registration while it is
+	// still held for that grant. For an administrator's client it tells a grant
+	// issued to a previous client from a client the provider refuses.
 	OAuthClientID string
 	AccessToken   string
 	RefreshToken  string
