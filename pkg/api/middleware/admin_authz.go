@@ -48,9 +48,26 @@ func (m *AdminAuthzMiddleware) RequireGatewayAccess(resource AdminResource) fibe
 // RequireStoreGatewayAccess is RequireGatewayAccess for the MCP Store group. A
 // service credential is checked on registries; a scoped user token needs mcp or
 // llm-store here, and each route then asks for its own family through
-// RequireUserScope.
+// RequireStoreScope, which also checks the tenant.
 func (m *AdminAuthzMiddleware) RequireStoreGatewayAccess() fiber.Handler {
-	return m.guard(ResourceRegistries, "", true, ScopeFamilyMCP, ScopeFamilyLLMStore)
+	return m.guard(ResourceRegistries, "", false, ScopeFamilyMCP, ScopeFamilyLLMStore)
+}
+
+// RequireStoreScope ends the Store guard on every Store route: the family's
+// exact scope first, so a token without it is refused before any lookup, then
+// the gateway's tenant.
+func (m *AdminAuthzMiddleware) RequireStoreScope(family string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.UserScoped && !identity.AllowsScope(userScope(family, c.Method())) {
+			return m.forbidden(c, identity, "missing scope "+userScope(family, c.Method()))
+		}
+		gatewayID, err := httpio.ParseGatewayID(c)
+		if err != nil {
+			return httpio.WriteError(c, err)
+		}
+		return m.requireOwnership(c, identity, gatewayID)
+	}
 }
 
 // RequireUserScope guards a route for scoped user tokens only: it needs the

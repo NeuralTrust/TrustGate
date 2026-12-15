@@ -15,6 +15,7 @@
 package middleware_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -44,7 +45,7 @@ func scopedApp(t *testing.T, identity middleware.AdminIdentity) (*fiber.App, str
 	app.All("/gw/:gateway_id/auths", login, authz.RequireGatewayAccess(middleware.ResourceAuths), ok)
 	app.All("/gw/:gateway_id/registries", login, authz.RequireGatewayAccess(middleware.ResourceRegistries), ok)
 	app.All("/gw/:gateway_id/unmapped", login, authz.RequireGatewayAccess(middleware.AdminResource("other")), ok)
-	app.All("/gw/:gateway_id/store", login, authz.RequireStoreGatewayAccess(), authz.RequireUserScope(middleware.ScopeFamilyMCP), ok)
+	app.All("/gw/:gateway_id/store", login, authz.RequireStoreGatewayAccess(), authz.RequireStoreScope(middleware.ScopeFamilyMCP), ok)
 	return app, "/gw/" + gatewayID.String()
 }
 
@@ -121,6 +122,23 @@ func TestUserScope_SecretStoreTestIsARead(t *testing.T) {
 	require.Equal(t, 200, call(t, app, http.MethodPost, base+"/test"))
 	require.Equal(t, 200, call(t, app, http.MethodPost, base+"/test/"))
 	require.Equal(t, 403, call(t, app, http.MethodPost, base+"/other"))
+}
+
+func TestStoreScope_RefusesBeforeTheOwnershipLookup(t *testing.T) {
+	gatewayID := ids.New[ids.GatewayKind]()
+	gateways := gatewaymocks.NewFinder(t)
+	gateways.EXPECT().FindByID(mock.Anything, gatewayID).Maybe().Return(nil, errors.New("db down"))
+	authz := middleware.NewAdminAuthzMiddleware(nil, gateways)
+	app := fiber.New()
+	login := func(c *fiber.Ctx) error {
+		middleware.StoreAdminIdentity(c, userIdentity("llm-store:read"))
+		return c.Next()
+	}
+	ok := func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
+	app.All("/gw/:gateway_id/store", login, authz.RequireStoreGatewayAccess(), authz.RequireStoreScope(middleware.ScopeFamilyMCP), ok)
+
+	require.Equal(t, 403, call(t, app, http.MethodGet, "/gw/"+gatewayID.String()+"/store"))
+	gateways.AssertNotCalled(t, "FindByID", mock.Anything, gatewayID)
 }
 
 func TestAdminIdentity_MayReferenceNeedsGatewaysRead(t *testing.T) {

@@ -288,8 +288,8 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	// registries access guard. Registered only when wired (full plane).
 	if r.deps.StoreRequests != nil || r.deps.StoreGrants != nil || r.deps.StorePolicies != nil || r.deps.StoreEveryone != nil || r.deps.StoreAgentAccess != nil || r.deps.StorePrincipal != nil || r.deps.StoreLLMKey != nil || r.deps.StoreLLMAvailability != nil {
 		store := gw.Group("/:gateway_id/store", r.deps.AdminAuthz.RequireStoreGatewayAccess())
-		mcpStore := r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyMCP)
-		llmStore := r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyLLMStore)
+		mcpStore := r.deps.AdminAuthz.RequireStoreScope(middleware.ScopeFamilyMCP)
+		llmStore := r.deps.AdminAuthz.RequireStoreScope(middleware.ScopeFamilyLLMStore)
 		if r.deps.StoreRequests != nil {
 			store.Get("/requests", mcpStore, r.deps.StoreRequests.List)
 			store.Get("/requests/history", mcpStore, r.deps.StoreRequests.History)
