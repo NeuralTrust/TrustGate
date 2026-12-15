@@ -503,7 +503,7 @@ func TestMCPPolicyScope_GroupScopedPolicySelectsMembers(t *testing.T) {
 
 // "only Finanzas may call this tool" is a deny-all scoped with except_groups:
 // members fall out of the plan and the call proceeds, everyone else is denied.
-// This is the pattern docs/mcp-policy-scope.md documents as the deny primitive.
+// This is the deny primitive documented in docs/reference.md#mcp-policy-scope.
 func TestMCPPolicyScope_ExceptGroupsExemptsMembersAndDeniesTheRest(t *testing.T) {
 	gatewayID, consumerID, audience, stub, x, _ := setupScopedOAuthConsumer(t,
 		[]string{"echo"}, []string{"echo"})

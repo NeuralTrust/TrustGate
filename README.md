@@ -18,7 +18,7 @@
   <a href="https://docs.neuraltrust.ai/trustgate/overview">Documentation</a> &nbsp;|&nbsp;
   <a href="#getting-started">Getting started</a> &nbsp;|&nbsp;
   <a href="examples/">Examples</a> &nbsp;|&nbsp;
-  <a href="docs/architecture.md">Architecture</a> &nbsp;|&nbsp;
+  <a href="docs/architecture/README.md">Architecture</a> &nbsp;|&nbsp;
   <a href="https://join.slack.com/t/neuraltrustcommunity/shared_invite/zt-2xl47cag6-_HFNpltIULnA3wh4R6AqBg">Community</a>
 </p>
 
@@ -32,62 +32,31 @@
 
 TrustGate is an open-source agent gateway, built in Go and maintained by
 [NeuralTrust](https://neuraltrust.ai), that secures, governs and connects
-applications, AI agents, LLM providers and MCP servers.
-
-## Overview
-
-Applications, coding agents and autonomous agents call TrustGate instead of
-calling providers, tool servers and other agents directly. TrustGate identifies
-the caller, decides where the call may go and which policies apply, and records
-what happened.
-
-| Traffic | Plane | What clients reach through it |
-|---|---|---|
-| **LLM** | Proxy `:8081` | 17 model providers, through the API dialect the client already speaks. |
-| **MCP** | MCP `:8082` | Upstream MCP servers and OpenAPI services exposed as tools, aggregated behind one endpoint. |
-| **Agents** | Agent `:8084` | Other agents over A2A (0.3 and 1.0), with pinned cards, task ownership and delegated identity. |
-
-All three share one admin API (`:8080`), one identity model, one policy engine
-and one telemetry pipeline.
+applications, AI agents, LLM providers and MCP servers. Applications and agents
+call it instead of calling providers, tool servers and other agents directly; it
+identifies the caller, decides where the call may go and which policies apply,
+and records what happened. Planes, ports and defaults: [overview](docs/overview.md)
+and [architecture](docs/architecture/README.md).
 
 ## Key features
 
-The capabilities follow the order of adoption: connect everything your agents
-touch, secure and govern the traffic, then run it in production.
-
-### Connect
-
-- **One endpoint for every model.** 17 model providers behind the API dialect
-  your client already speaks (OpenAI, Anthropic, Gemini, Cohere; native Bedrock
-  calls reach AWS Bedrock), streaming included. Text, image, speech,
-  embeddings and reranking models share the same gateway, identity and policies
-  ([model types](docs/reference.md#model-types)).
-- **Tools and agents through the same gateway.** Upstream MCP servers and OpenAPI
-  services exposed as tools behind one endpoint, and agent-to-agent traffic over
-  A2A 0.3 and 1.0, with pinned agent cards and task ownership.
-
-### Secure and govern
-
-- **Secured in both directions.** Guardrails filter content with TrustGuard,
-  OpenAI Moderation, Azure Content Safety, AWS Bedrock Guardrail, Google Model
-  Armor, Alinia or regex rules, and sensitive data can be masked before it reaches the
-  model. Tool allowlists limit what an agent may call.
-- **Identity for agents.** One API key per application, external OIDC identity
-  providers such as Okta and Entra ID, mTLS, and delegated identity for agents.
-- **Governed by policy.** Rate limits and LLM budgets per application, per
-  caller or per key group, plus model allowlists.
-
-### Run it in production
-
-- **Reliable under failure.** Fallback chains, smart routing across models and
-  load balancing; unhealthy providers are taken out of rotation.
-- **Observable.** Per-gateway OTLP export, request traces with cost per call,
-  and an access log that identifies the authenticated caller.
-- **Yours to run.** Self-hosted and open source: one binary that runs each plane as
-  its own process, backed by Postgres and Redis.
-
-More detail, and the defaults TrustGate ships with, are in the
-[overview](docs/overview.md).
+- **One endpoint for every model.** 17 providers plus any OpenAI-compatible
+  endpoint (vLLM, Ollama, LM Studio, ...) behind the API dialect your client
+  already speaks, streaming included; text, image, speech, embeddings and
+  reranking share one gateway ([providers](docs/reference.md#providers),
+  [model types](docs/reference.md#model-types)).
+- **Tools and agents through the same gateway.** MCP servers and OpenAPI services
+  exposed as tools behind one endpoint, and agent-to-agent traffic over A2A.
+- **Secured in both directions.** Guardrails, data masking and tool allowlists
+  ([policies](docs/reference.md#policies)).
+- **Identity for agents.** One API key per application, external OIDC providers
+  such as Okta and Entra ID, mTLS, and delegated identity.
+- **Governed by policy.** Rate limits and LLM budgets per application, caller or
+  key group, plus model allowlists.
+- **Reliable and observable.** Fallback chains, smart routing and load balancing;
+  per-gateway OTLP export with cost per call.
+- **Yours to run.** Self-hosted: one binary that runs each plane as its own
+  process, backed by Postgres and Redis.
 
 ## Getting started
 
@@ -119,11 +88,9 @@ export OPENAI_API_KEY="sk-..."
 ./examples/curl-first-request/first-request.sh
 ```
 
-It creates a gateway, registers OpenAI as a provider, creates an application
-(a consumer in the Admin API) with an API key, sends a chat completion
-through the proxy, and prints the application slug and API key to use below.
-The same steps by hand are in the
-[Admin API walkthrough](docs/admin-api-walkthrough.md).
+It creates a gateway, an OpenAI provider and an application with an API key,
+sends a chat completion, and prints the application slug and API key to use
+below. The same steps by hand: [Admin API walkthrough](docs/admin-api-walkthrough.md).
 
 ### 3. Point your client at it
 
@@ -138,40 +105,11 @@ client = OpenAI(
 client.chat.completions.create(model="gpt-4o-mini", messages=[{"role": "user", "content": "Hello"}])
 ```
 
-More clients are in [`examples/`](examples/): the OpenAI SDK in Python and
-TypeScript, the Anthropic SDK, a Go client, and Cursor over MCP.
-
-## Supported providers
-
-TrustGate supports 17 model providers, and any OpenAI-compatible endpoint
-(vLLM, Ollama, LM Studio and similar).
-
-<table align="center">
-  <tr><td align="center">OpenAI</td><td align="center">Anthropic</td><td align="center">Azure OpenAI / Foundry</td></tr>
-  <tr><td align="center">AWS Bedrock</td><td align="center">Amazon SageMaker</td><td align="center">Google AI Studio</td></tr>
-  <tr><td align="center">Vertex AI</td><td align="center">Mistral</td><td align="center">Groq</td></tr>
-  <tr><td align="center">DeepSeek</td><td align="center">xAI</td><td align="center">Cerebras</td></tr>
-  <tr><td align="center">OpenRouter</td><td align="center">Cohere</td><td align="center">Moonshot AI</td></tr>
-  <tr><td align="center">IBM watsonx.ai</td><td align="center">DigitalOcean</td><td></td></tr>
-</table>
-
-Provider configuration is in [Model providers](https://docs.neuraltrust.ai/trustgate/registry/models),
-and the full list is in the [provider reference](docs/reference.md#providers).
+More clients (OpenAI SDK in Python and TypeScript, Anthropic SDK, Go, Cursor over MCP) are in [`examples/`](examples/).
 
 ## Documentation
 
-| Resource | What it covers |
-|---|---|
-| [NeuralTrust documentation](https://docs.neuraltrust.ai/trustgate/overview) | Guides and the API reference. |
-| [Overview](docs/overview.md) | What TrustGate does, its capabilities and safe defaults. |
-| [Architecture](docs/architecture.md) | The planes, Config Sync and the code layout. |
-| [Reference](docs/reference.md) | Endpoints and API dialects, supported model types, providers and the policy catalog. |
-| [Configuration](docs/configuration.md) | Environment variables and OTLP export. |
-| [Admin API walkthrough](docs/admin-api-walkthrough.md) | Create a gateway, a provider and an application with `curl`. |
-| [FAQ](docs/faq.md) | Common questions. |
-| [Examples](examples/) | Runnable clients. |
-
-The [documentation index](docs/README.md) lists the main guides in `docs/`.
+[NeuralTrust documentation](https://docs.neuraltrust.ai/trustgate/overview) has the guides and the API reference. The engineering docs in `docs/` are indexed in [docs/README.md](docs/README.md); start with the [Admin API walkthrough](docs/admin-api-walkthrough.md), [Configuration](docs/configuration.md), [Reference](docs/reference.md) and the [FAQ](docs/faq.md). Runnable clients are in [`examples/`](examples/).
 
 ## Contributing
 
@@ -184,11 +122,7 @@ This project follows a [Code of Conduct](CODE_OF_CONDUCT.md).
 For help, see [SUPPORT.md](SUPPORT.md). Questions and discussions are welcome in the
 [Slack community](https://join.slack.com/t/neuraltrustcommunity/shared_invite/zt-2xl47cag6-_HFNpltIULnA3wh4R6AqBg). Bugs and feature requests go to
 [GitHub issues](https://github.com/NeuralTrust/TrustGate/issues). Product news is
-on the [NeuralTrust blog](https://neuraltrust.ai/blog).
-
-## Releases
-
-Release notes and published releases are on the
+on the [NeuralTrust blog](https://neuraltrust.ai/blog). Release notes are on the
 [releases page](https://github.com/NeuralTrust/TrustGate/releases).
 
 ## Security
