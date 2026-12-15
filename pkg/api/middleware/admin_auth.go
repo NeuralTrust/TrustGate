@@ -220,11 +220,12 @@ func (m *AdminAuthMiddleware) resolveServiceTokenIdentity(ctx context.Context, t
 		return AdminIdentity{Kind: AdminIdentityPlatform, Subject: claims.Subject}, nil
 	}
 	return AdminIdentity{
-		Kind:       AdminIdentityHuman,
-		TenantID:   claims.TenantID,
-		Subject:    claims.Subject,
-		Scopes:     claims.Scopes,
-		UserScoped: true,
+		Kind:         AdminIdentityHuman,
+		TenantID:     claims.TenantID,
+		Subject:      claims.Subject,
+		Scopes:       claims.Scopes,
+		UserScoped:   true,
+		ServiceToken: true,
 	}, nil
 }
 

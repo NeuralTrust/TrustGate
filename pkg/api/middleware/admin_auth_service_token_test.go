@@ -52,9 +52,7 @@ func serviceTokenClaims(tenant, scope string) golangjwt.MapClaims {
 	return c
 }
 
-// serviceTokenApp wires the real verifiers, auth and authz middleware around
-// stub handlers: a tenant gateway route, a gateway collection and a platform
-// route that, like the entitlements handler, only answers a platform caller.
+// serviceTokenApp wires the real verifiers and middleware around stub routes.
 func serviceTokenApp(t *testing.T, f *jwksFixture) (*fiber.App, *userTokenApp) {
 	t.Helper()
 	base := newUserTokenApp(t, f, true) // installs the metric reader
@@ -77,6 +75,7 @@ func serviceTokenApp(t *testing.T, f *jwksFixture) (*fiber.App, *userTokenApp) {
 	auths := app.Group("/v1/gateways/:gateway_id/auths", auth.Middleware(), authz.RequireGatewayAccess(middleware.ResourceAuths))
 	auths.Get("", ok)
 	auths.Post("", ok)
+	app.Post("/v1/gateways/:gateway_id/store/principal/llm-key", auth.Middleware(), authz.RequireInteractiveIdentity(), ok)
 	app.Get("/v1/gateways", auth.Middleware(), authz.RequireGatewayCollectionAccess(), ok)
 	app.Put("/v1/tenants/:tenant_id/entitlements", auth.Middleware(), authz.DenyUserScoped(), func(c *fiber.Ctx) error {
 		if middleware.AdminIdentityFromContext(c).Kind != middleware.AdminIdentityPlatform {
@@ -91,6 +90,7 @@ func TestAdminAuth_ServiceToken_Routes(t *testing.T) {
 	f := newJWKSFixture(t)
 	app, _ := serviceTokenApp(t, f)
 	gw := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + "/auths"
+	key := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + "/store/principal/llm-key"
 	const platform = "/v1/tenants/tenant-1/entitlements"
 
 	hs, err := jwt.NewJwtManager(&config.ServerConfig{SecretKey: userSecret}).CreateToken()
@@ -117,6 +117,8 @@ func TestAdminAuth_ServiceToken_Routes(t *testing.T) {
 		{"platform service token on platform route", http.MethodPut, platform, f.sign(t, userKID, serviceTokenClaims("", "platform:admin")), 200},
 		{"platform service token on tenant route", http.MethodGet, gw, f.sign(t, userKID, serviceTokenClaims("", "platform:admin")), 200},
 		{"user token on platform route", http.MethodPut, platform, userScopedTok("gateways:admin"), 403},
+		{"tenant service token on person-only route", http.MethodPost, key, f.sign(t, userKID, serviceTokenClaims("tenant-1", "llm-store:write")), 403},
+		{"user token on person-only route", http.MethodPost, key, f.sign(t, userKID, userClaims()), 200},
 		{"user token with read scope reads", http.MethodGet, gw, userTok, 200},
 		{"hs256 platform token on platform route", http.MethodPut, platform, platformHS256(t), 200},
 		{"hs256 admin token on tenant route", http.MethodGet, gw, hs, 200},
@@ -166,8 +168,7 @@ func withExp(c golangjwt.MapClaims) golangjwt.MapClaims {
 func TestAdminAuth_ServiceToken_IdentityAndMetric(t *testing.T) {
 	f := newJWKSFixture(t)
 	app, base := serviceTokenApp(t, f)
-	// The shared helper records the identity on its own route; check the metric
-	// and the principal through the gateway route instead.
+	// Check the auth metric through the gateway collection route.
 	req := httptest.NewRequest(http.MethodGet, "/v1/gateways", nil)
 	req.Header.Set("Authorization", "Bearer "+f.sign(t, userKID, serviceTokenClaims("tenant-1", "gateways:read")))
 	res, err := app.Test(req)
@@ -198,7 +199,7 @@ func TestAdminAuth_ServiceToken_Identities(t *testing.T) {
 	}{
 		"tenant": {"tenant-1", "gateways:read mcp:write", middleware.AdminIdentity{
 			Kind: middleware.AdminIdentityHuman, TenantID: "tenant-1", Subject: "svc:datacore",
-			Scopes: []string{"gateways:read", "mcp:write"}, UserScoped: true,
+			Scopes: []string{"gateways:read", "mcp:write"}, UserScoped: true, ServiceToken: true,
 		}},
 		"platform": {"", "platform:admin", middleware.AdminIdentity{
 			Kind: middleware.AdminIdentityPlatform, Subject: "svc:datacore",

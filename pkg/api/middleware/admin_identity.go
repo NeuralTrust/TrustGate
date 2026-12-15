@@ -49,6 +49,9 @@ type AdminIdentity struct {
 	// UserScoped marks a user token that carries its own scope grants (the
 	// ES256 token). Its scopes are enforced; console users are not scoped.
 	UserScoped bool
+	// ServiceToken marks a tenant identity that came from a service token. It is
+	// scoped like a user but is no person, so routes for a person refuse it.
+	ServiceToken bool
 	// Issuer is the token's iss claim. It attributes the call to the service
 	// that minted the token and is never used for authorization.
 	Issuer string
@@ -57,6 +60,11 @@ type AdminIdentity struct {
 // IsService reports whether the caller is a machine-to-machine credential.
 func (i AdminIdentity) IsService() bool {
 	return i.Kind == AdminIdentityService
+}
+
+// IsMachine reports whether the caller is a service credential of either kind.
+func (i AdminIdentity) IsMachine() bool {
+	return i.IsService() || i.ServiceToken
 }
 
 // HasScope reports whether the identity carries the given scope. Non-service

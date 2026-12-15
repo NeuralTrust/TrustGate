@@ -99,7 +99,7 @@ acts like a user token of that tenant, and without one it needs the
 
 - `USER_TOKEN_ISSUER`: exact `iss` of the token. Leave empty with the JWKS URL to turn the path off; setting only one of the two fails startup.
 - `USER_TOKEN_JWKS_URL`: absolute http(s) URL of the key set.
-- `USER_TOKEN_AUDIENCE`: required `aud` (default `trustgate`).
+- `USER_TOKEN_AUDIENCE`: required `aud` of a user token (default `trustgate`); a service token requires `<value>:service`. The same block enables both.
 
 Every bearer token is counted in `auth_tokens_total{alg,result}`, where `alg` is
 `ES256`, `HS256` or `other` and `result` is `ok`, `rejected` or `unavailable`.
