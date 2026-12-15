@@ -140,6 +140,10 @@ type credentialResolver struct {
 type deadGrant struct {
 	fingerprint string
 	at          time.Time
+	// clientChanged marks a grant refused because it was issued to another
+	// client than clientID, the server's client at the time.
+	clientChanged bool
+	clientID      string
 }
 
 type ccCacheEntry struct {
@@ -378,7 +382,6 @@ func (r *credentialResolver) rejectedClient(reg *registrydomain.Registry, gatewa
 	return &OAuthClientRejectedError{Server: inventoryServerName(reg), Code: code, Err: err}
 }
 
-// invalidClientCode is the provider's error code for a refused client.
 func invalidClientCode(err error) string {
 	var invalid *appoauth.InvalidClientError
 	if errors.As(err, &invalid) && invalid.Code != "" {
@@ -482,8 +485,8 @@ func (r *credentialResolver) refreshCredential(
 			}
 		}
 		// A rejected grant recovers on reconnect, never on retry; replaying it only amplifies.
-		if r.grantIsDead(key, cred.RefreshToken) {
-			return nil, errGrantRejected
+		if refused := r.deadGrantRefusal(key, cred.RefreshToken, reg); refused != nil {
+			return nil, refused
 		}
 		refreshCfg, err := r.connect.RefreshAuth(ctx, gatewayID, reg)
 		if err != nil {
@@ -495,16 +498,15 @@ func (r *credentialResolver) refreshCredential(
 		fresh, err := r.provider.Refresh(ctx, refreshCfg, cred.RefreshToken)
 		if err != nil {
 			r.forgetRejectedDynamicClient(ctx, gatewayID, reg, refreshCfg.ClientID, refreshCfg.ClientSlot, err)
-			// The server's client changed after this grant was issued, and the
-			// provider refuses the old grant to the new client. The person can
-			// authorize the current one. The grant is kept: it still works if
-			// the server's client is set back to the one that issued it.
+			// The grant is kept: it works again if the server's client is set
+			// back to the one that issued it.
 			if grantIssuedToAnotherClient(reg, cred, refreshCfg, err) {
-				r.logger.Warn("mcp credentials: the grant was issued to another OAuth client than the server's; the user must reconnect",
+				r.logger.Warn("mcp credentials: the grant was issued to another OAuth client than the server's current one; a new authorization replaces it",
+					"registry", reg.Name, "registry_id", reg.ID.String(),
 					"provider", provider, "credential_scope", vaultProvider,
 					"principal_ref", logref.Opaque(subject), "gateway_id", gatewayID.String(),
 					"oauth_error", invalidClientCode(err))
-				r.markGrantDead(key, cred.RefreshToken)
+				r.markGrantClientChanged(key, cred.RefreshToken, configuredClientID(reg))
 				return nil, errGrantClientChanged
 			}
 			if rejected := r.rejectedClient(reg, gatewayID, provider, err); rejected != nil {
@@ -659,29 +661,52 @@ func (r *credentialResolver) requireReconnect(ctx context.Context, cred *vaultdo
 	}
 }
 
-func (r *credentialResolver) grantIsDead(key, refreshToken string) bool {
+// deadGrantRefusal is the error a marked grant answers with, or nil when there
+// is no marker or it went stale.
+func (r *credentialResolver) deadGrantRefusal(key, refreshToken string, reg *registrydomain.Registry) error {
 	value, ok := r.dead.Load(key)
 	if !ok {
-		return false
+		return nil
 	}
 	marker, valid := value.(deadGrant)
 	if !valid {
-		return false
+		return nil
 	}
 	if time.Since(marker.at) >= deadGrantRetryInterval {
 		r.dead.Delete(key)
-		return false
+		return nil
 	}
 	// A different token means the account was reconnected, so the marker is stale.
 	if marker.fingerprint != grantFingerprint(refreshToken) {
 		r.dead.Delete(key)
-		return false
+		return nil
 	}
-	return true
+	if !marker.clientChanged {
+		return errGrantRejected
+	}
+	// The server's client was changed again, maybe back to the one that
+	// issued the grant: the provider has to be asked.
+	if marker.clientID != configuredClientID(reg) {
+		r.dead.Delete(key)
+		return nil
+	}
+	return errGrantClientChanged
 }
 
 func (r *credentialResolver) markGrantDead(key, refreshToken string) {
 	r.dead.Store(key, deadGrant{fingerprint: grantFingerprint(refreshToken), at: time.Now()})
+}
+
+func (r *credentialResolver) markGrantClientChanged(key, refreshToken, clientID string) {
+	r.dead.Store(key, deadGrant{fingerprint: grantFingerprint(refreshToken), at: time.Now(), clientChanged: true, clientID: clientID})
+}
+
+func configuredClientID(reg *registrydomain.Registry) string {
+	auth := reg.ForwardedAuth()
+	if auth == nil {
+		return ""
+	}
+	return strings.TrimSpace(auth.ClientID)
 }
 
 // Fingerprinted so markers and logs never hold the refresh token itself.
