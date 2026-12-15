@@ -430,7 +430,10 @@ func (lb *LoadBalancer) LastResort(
 	if chosen == nil {
 		return nil
 	}
-	lb.logger.Info("no healthy route left; trying the route taken out longest ago",
+	// Every request picks a last resort while no route is left, so this
+	// repeats; the route going out is logged once, by the breaker or the
+	// readmission probe.
+	lb.logger.Debug("no healthy route left; trying the route taken out longest ago",
 		slog.String("registry_id", chosen.Registry.ID.String()),
 		slog.String("model", chosen.Model),
 		slog.Bool("breaker_ejected", chosenEjected),

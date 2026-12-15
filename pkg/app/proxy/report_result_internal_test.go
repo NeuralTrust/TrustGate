@@ -244,6 +244,7 @@ func TestLoadBalancer_LastResortFailuresStayOffTheInfoLog(t *testing.T) {
 
 	for range 3 {
 		clock.now = clock.now.Add(time.Second)
+		require.NotNil(t, lb.LastResort(context.Background(), nil))
 		probe, ok := lb.AdmitRoute(member, true)
 		require.True(t, ok)
 		require.NotZero(t, probe)
