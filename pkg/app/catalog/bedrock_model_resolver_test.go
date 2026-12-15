@@ -120,14 +120,27 @@ func TestBedrockModelResolver_FailureIsNegativelyCachedAndLoggedOnce(t *testing.
 	for !strings.Contains(logs.String(), "could not be resolved") && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	require.Contains(t, logs.String(), "bedrock:GetInferenceProfile")
+	require.Contains(t, logs.String(), "Check bedrock:GetInferenceProfile")
+	assert.NotContains(t, logs.String(), "bedrock:GetProvisionedModelThroughput")
+	assert.NotContains(t, logs.String(), "usage is recorded without a cost")
 
 	for range 5 {
 		id, ok := resolver.Lookup(context.Background(), reg, arnApp)
-		assert.False(t, ok, "no cost, no failure")
+		assert.False(t, ok)
 		assert.Empty(t, id)
 	}
 	assert.Equal(t, 1, strings.Count(logs.String(), "could not be resolved"), "one WARN per ARN")
+}
+
+func TestBedrockModelResolver_ProvisionedModelPermissionHint(t *testing.T) {
+	t.Parallel()
+	cp := &fakeLookup{}
+	cp.on(arnProv).returns("", errors.New("access denied")).times(1)
+	logs := &lockedBuffer{}
+	resolver := NewBedrockModelResolver(cp, slog.New(slog.NewTextHandler(logs, nil)))
+	resolver.Resolve(t.Context(), bedrockRegistry(), arnProv, time.Second)
+	require.Contains(t, logs.String(), "Check bedrock:GetProvisionedModelThroughput")
+	assert.NotContains(t, logs.String(), "bedrock:GetInferenceProfile")
 }
 
 func TestBedrockModelResolver_NegativeEntryExpiresAndIsRetried(t *testing.T) {
