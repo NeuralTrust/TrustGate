@@ -175,6 +175,10 @@ func parseJWKS(body []byte) (map[string]*ecdsa.PublicKey, error) {
 	if err := json.Unmarshal(body, &set); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrJWKSUnavailable, err)
 	}
+	// A missing or null array must not evict cached keys. An empty array can.
+	if set.Keys == nil {
+		return nil, fmt.Errorf("%w: missing or null keys array", ErrJWKSUnavailable)
+	}
 	keys := make(map[string]*ecdsa.PublicKey, len(set.Keys))
 	for _, k := range set.Keys {
 		if k.Kid == "" || k.Kty != "EC" || k.Crv != "P-256" ||

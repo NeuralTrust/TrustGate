@@ -17,6 +17,7 @@ package router_test
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,9 +40,18 @@ func (s stubUserVerifier) Verify(context.Context, string) (*usertoken.Claims, er
 	return &usertoken.Claims{Subject: "u1", TenantID: "t1", Scopes: s.scopes, AllDeployments: true}, nil
 }
 
-// es256Token only needs a header the router recognises: the stub verifier
-// stands in for the signature check.
-var es256Token = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","kid":"k1"}`)) + ".e30.c2ln"
+type stubStoreServiceVerifier struct{ scopes []string }
+
+func (s stubStoreServiceVerifier) Verify(context.Context, string) (*usertoken.ServiceClaims, error) {
+	return &usertoken.ServiceClaims{Subject: "svc:store", TenantID: "t1", Scopes: s.scopes}, nil
+}
+
+var es256Token = stubES256Token(`{}`)
+
+func stubES256Token(payload string) string {
+	encode := base64.RawURLEncoding.EncodeToString
+	return encode([]byte(`{"alg":"ES256","kid":"k1"}`)) + "." + encode([]byte(payload)) + ".c2ln"
+}
 
 func userScopeApp(t *testing.T, scopes []string, owned bool) *fiber.App {
 	t.Helper()
@@ -148,6 +158,50 @@ func TestAdminRouterUserTokenCannotActOnAnotherPerson(t *testing.T) {
 			require.Equal(t, http.StatusForbidden, status(t, app, route[0], path, es256Token))
 		})
 	}
+}
+
+func TestAdminRouterStoreDeniesBeforeGatewayLookup(t *testing.T) {
+	t.Parallel()
+	scopes := []string{"mcp:write", "llm-store:write"}
+	deps := fullAdminDeps(t)
+	deps.AdminAuth = middleware.NewAdminAuthMiddleware(nil, nil, nil, true).
+		WithUserTokens(stubUserVerifier{scopes: scopes}).
+		WithServiceTokens(stubStoreServiceVerifier{scopes: scopes})
+	gateways := gatewaymocks.NewFinder(t)
+	gateways.EXPECT().FindByID(mock.Anything, mock.Anything).Maybe().Return(nil, errors.New("gateway store unavailable"))
+	deps.AdminAuthz = middleware.NewAdminAuthzMiddleware(nil, gateways)
+	app := fiber.New()
+	require.NoError(t, router.NewAdminRouter(deps).BuildRoutes(app))
+
+	base := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + "/store"
+	service := stubES256Token(`{"token_use":"service"}`)
+	for _, path := range []string{
+		"/principal/installs", "/principal/connect-link", "/principal/configure-link", "/users/bob/llm-key",
+	} {
+		t.Run(path, func(t *testing.T) {
+			for _, token := range []string{es256Token, service} {
+				require.Equal(t, http.StatusForbidden, status(t, app, http.MethodPost, base+path, token))
+			}
+		})
+	}
+	for _, route := range [][2]string{
+		{http.MethodDelete, "/connections/reg"},
+		{http.MethodGet, "/user-headers"},
+		{http.MethodPut, "/user-headers/reg"},
+		{http.MethodDelete, "/user-headers/reg"},
+		{http.MethodGet, "/llm-key"},
+		{http.MethodPost, "/llm-key"},
+		{http.MethodPost, "/llm-key/rotate"},
+		{http.MethodDelete, "/llm-key"},
+		{http.MethodGet, "/llm-keys"},
+		{http.MethodPost, "/llm-keys/key/rotate"},
+		{http.MethodDelete, "/llm-keys/key"},
+	} {
+		t.Run(route[0]+" "+route[1], func(t *testing.T) {
+			require.Equal(t, http.StatusForbidden, status(t, app, route[0], base+"/principal"+route[1], service))
+		})
+	}
+	gateways.AssertNumberOfCalls(t, "FindByID", 0)
 }
 
 func statusWithBody(t *testing.T, app *fiber.App, method, path, body string) int {

@@ -189,7 +189,7 @@ func (m *AdminAuthzMiddleware) RequireGatewayCollectionAccess() fiber.Handler {
 	}
 }
 
-// RequireInteractiveIdentity rejects service credentials on routes that are not
+// RequireInteractiveIdentity rejects non-platform services on routes that are not
 // gateway-scoped (catalogs, playground traces, config-sync) and on
 // gateway-scoped routes that act only on the calling user (the caller's
 // personal LLM key) or that a person runs for another user (an admin creating
@@ -199,7 +199,7 @@ func (m *AdminAuthzMiddleware) RequireGatewayCollectionAccess() fiber.Handler {
 func (m *AdminAuthzMiddleware) RequireInteractiveIdentity() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
-		if identity.IsMachine() {
+		if identity.Kind != AdminIdentityPlatform && identity.IsMachine() {
 			return m.forbidden(c, identity, "credential is not a person")
 		}
 		return c.Next()
@@ -210,17 +210,17 @@ func (m *AdminAuthzMiddleware) RequireInteractiveIdentity() fiber.Handler {
 // a registry (httpio.CatalogRegistryScope) the handler calls the provider with
 // that registry's credentials, so a tenant caller must own the gateway; a
 // foreign or unknown gateway answers 404, like any other gateway lookup. Any
-// other query leaves the catalog unscoped and passes without a lookup. A service
-// credential is refused here too, so the guard does not depend on
+// other query leaves the catalog unscoped and passes without a lookup. A non-platform
+// service is refused here too, so the guard does not depend on
 // RequireInteractiveIdentity running before it.
 func (m *AdminAuthzMiddleware) RequireCatalogRegistryAccess() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
-		if identity.IsMachine() {
-			return m.forbidden(c, identity, "credential is not a person")
-		}
 		if identity.Kind == AdminIdentityPlatform {
 			return c.Next()
+		}
+		if identity.IsMachine() {
+			return m.forbidden(c, identity, "credential is not a person")
 		}
 		gatewayID, _, ok := httpio.CatalogRegistryScope(c)
 		if !ok {
@@ -306,7 +306,7 @@ func (m *AdminAuthzMiddleware) logDenial(c *fiber.Ctx, identity AdminIdentity, r
 	}
 	m.logger.LogAttrs(c.UserContext(), slog.LevelWarn, "admin authorization denied",
 		slog.String("reason", reason),
-		slog.String("identity_kind", string(identity.Kind)),
+		slog.String("identity_kind", identity.auditKind()),
 		slog.String("token_issuer", identity.Issuer),
 		slog.String("principal_ref", logref.Opaque(identity.Subject)),
 		slog.String("tenant_id", identity.TenantID),
