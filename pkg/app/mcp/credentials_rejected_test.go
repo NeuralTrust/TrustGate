@@ -15,9 +15,11 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -260,7 +262,7 @@ func TestCredentialResolver_AGrantFromAnotherClientAsksToReconnect(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			env := newClientChangeEnv(t, tc.registration, tc.issuedTo)
+			env := newClientChangeEnv(t, tc.registration, tc.issuedTo, nil)
 
 			err := env.apply()
 			var consent *ConsentRequiredError
@@ -299,7 +301,7 @@ func TestCredentialResolver_AGrantFromAnotherClientAsksToReconnect(t *testing.T)
 // client is set back to the one that issued it.
 func TestCredentialResolver_RevertingTheClientRestoresTheGrant(t *testing.T) {
 	t.Parallel()
-	env := newClientChangeEnv(t, "", "previous")
+	env := newClientChangeEnv(t, "", "previous", nil)
 	var consent *ConsentRequiredError
 	if err := env.apply(); !errors.As(err, &consent) || consent.Cause != ConsentCauseGrantClientChanged {
 		t.Fatalf("Apply = %v, want cause %q", err, ConsentCauseGrantClientChanged)
@@ -315,6 +317,38 @@ func TestCredentialResolver_RevertingTheClientRestoresTheGrant(t *testing.T) {
 	}
 	if got := env.calls.Load(); got != 2 {
 		t.Fatalf("token endpoint called %d times, want the provider asked again", got)
+	}
+}
+
+// A mistyped new client ID refuses every older grant as a client change, and
+// a reconnect can stop on the provider's page: the administrator still hears
+// of it, once per server and client.
+func TestCredentialResolver_AClientChangeIsReportedOncePerClient(t *testing.T) {
+	t.Parallel()
+	var logged bytes.Buffer
+	env := newClientChangeEnv(t, "", "previous", slog.New(slog.NewJSONHandler(&logged, nil)))
+	bob, err := vaultdomain.NewCredential(env.gw, "bob", env.vaultProvider, "bob@acme.test", "old", "refresh-bob", nil, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob.OAuthClientID = "previous"
+	_ = env.vault.Upsert(context.Background(), bob)
+
+	for _, sub := range []string{"ana", "bob", "ana"} {
+		_ = env.r.Apply(principalCtx(&identity.Principal{Subject: sub}), mcpConsumer(env.gw), env.reg, &Target{})
+	}
+	if got := strings.Count(logged.String(), "OAuth client was rejected"); got != 1 {
+		t.Fatalf("administrator ERROR logged %d times, want once for the server's client:\n%s", got, logged.String())
+	}
+	if !strings.Contains(logged.String(), `"level":"ERROR"`) || !strings.Contains(logged.String(), `"registry":"Gmail"`) {
+		t.Fatalf("log = %s, want an ERROR naming the server", logged.String())
+	}
+
+	env.reg.MCPTarget.Auth.ClientID = "other"
+	env.connect.refreshCfg.ClientID = "other"
+	_ = env.apply()
+	if got := strings.Count(logged.String(), "OAuth client was rejected"); got != 2 {
+		t.Fatalf("administrator ERROR logged %d times, want once more for a new client", got)
 	}
 }
 
@@ -335,7 +369,7 @@ func (e *clientChangeEnv) apply() error {
 
 // newClientChangeEnv stores a grant issued to issuedTo on a Gmail server whose
 // client is "id", behind a token endpoint that refuses it until accept is set.
-func newClientChangeEnv(t *testing.T, registration registrydomain.MCPClientRegistration, issuedTo string) *clientChangeEnv {
+func newClientChangeEnv(t *testing.T, registration registrydomain.MCPClientRegistration, issuedTo string, logger *slog.Logger) *clientChangeEnv {
 	t.Helper()
 	env := &clientChangeEnv{gw: ids.New[ids.GatewayKind]()}
 	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -367,7 +401,10 @@ func newClientChangeEnv(t *testing.T, registration registrydomain.MCPClientRegis
 	cred.OAuthClientID = issuedTo
 	_ = env.vault.Upsert(context.Background(), cred)
 	env.connect = &stubConnect{ticket: "reconnect", refreshCfg: &registrydomain.MCPAuth{Provider: "com.google.workspace/gmail", ClientID: "id", ClientSecret: "current", TokenURL: idp.URL}}
-	r, ok := NewCredentialResolver(nil, env.vault, env.connect, infraoauth.NewProviderClient(nil), discardLogger()).(*credentialResolver)
+	if logger == nil {
+		logger = discardLogger()
+	}
+	r, ok := NewCredentialResolver(nil, env.vault, env.connect, infraoauth.NewProviderClient(nil), logger).(*credentialResolver)
 	if !ok {
 		t.Fatal("NewCredentialResolver did not return *credentialResolver")
 	}

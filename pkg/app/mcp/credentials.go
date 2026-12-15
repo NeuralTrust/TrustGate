@@ -135,6 +135,9 @@ type credentialResolver struct {
 	ccFlight  singleflight.Group
 	ccCache   sync.Map // key → *ccCacheEntry
 	dead      sync.Map // gateway|subject|provider → deadGrant
+	// clientChanges holds the servers and clients a client-change refusal
+	// was already reported for at ERROR on this replica.
+	clientChanges sync.Map // registry id|client id → struct{}
 }
 
 type deadGrant struct {
@@ -405,6 +408,19 @@ func grantIssuedToAnotherClient(reg *registrydomain.Registry, cred *vaultdomain.
 	return cred.OAuthClientID != presented.ClientID
 }
 
+// reportClientChange logs the administrator ERROR once per server and client
+// on this replica. A mistyped new client ID refuses every older grant this
+// way, and a reconnect can stop on the provider's own page before any callback
+// would report it.
+func (r *credentialResolver) reportClientChange(reg *registrydomain.Registry, gatewayID ids.GatewayID, provider, clientID string, err error) {
+	if _, seen := r.clientChanges.LoadOrStore(reg.ID.String()+"|"+clientID, struct{}{}); seen {
+		return
+	}
+	r.logger.Error("mcp credentials: the server's OAuth client was rejected for a grant issued to its previous client; people reconnect, and an administrator checks the client ID if reconnecting fails",
+		"registry", reg.Name, "registry_id", reg.ID.String(), "gateway_id", gatewayID.String(),
+		"provider", provider, "oauth_error", invalidClientCode(err))
+}
+
 func (r *credentialResolver) forgetRejectedDynamicClient(
 	ctx context.Context,
 	gatewayID ids.GatewayID,
@@ -506,6 +522,7 @@ func (r *credentialResolver) refreshCredential(
 					"provider", provider, "credential_scope", vaultProvider,
 					"principal_ref", logref.Opaque(subject), "gateway_id", gatewayID.String(),
 					"oauth_error", invalidClientCode(err))
+				r.reportClientChange(reg, gatewayID, provider, configuredClientID(reg), err)
 				r.markGrantClientChanged(key, cred.RefreshToken, configuredClientID(reg))
 				return nil, errGrantClientChanged
 			}
