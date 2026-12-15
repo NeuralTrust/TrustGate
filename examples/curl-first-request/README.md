@@ -6,6 +6,7 @@ A shell script that sets up a gateway, registry, consumer, and API key — then 
 
 - TrustGate running locally (`make up` from repo root)
 - `curl` and `jq` installed
+- Python 3 with PyJWT (`pip install pyjwt`), unless `ADMIN_TOKEN` is already set
 - `OPENAI_API_KEY` set in your environment
 
 ## Usage
@@ -21,7 +22,7 @@ export OPENAI_API_KEY="sk-..."
 ## What it does
 
 1. Generates an admin JWT token
-2. Creates a gateway named "demo"
+2. Creates a gateway with the slug "demo"
 3. Registers OpenAI as an upstream provider
 4. Creates a consumer "my-app" bound to that registry
 5. Mints a consumer API key
@@ -29,4 +30,4 @@ export OPENAI_API_KEY="sk-..."
 
 ## Manual steps
 
-If you prefer to run commands individually, see the [full Admin API setup](../../README.md#advanced-full-admin-api-setup) in the main README.
+If you prefer to run commands individually, see the [Admin API walkthrough](../../docs/admin-api-walkthrough.md).

@@ -82,6 +82,17 @@ func llmTraceWithOutcomes(outcomes ...string) *trace.RequestTrace {
 	return rt
 }
 
+// llmTraceRelayed is a served attempt kept and relayed after a later attempt
+// the provider refused.
+func llmTraceRelayed() *trace.RequestTrace {
+	rt := trace.New("trace-llm", trace.Metadata{GatewayID: "gw-1", TenantID: "tenant-1", ConsumerID: "cons-1", Kind: events.KindLLM})
+	served := rt.StartSpan(trace.SpanLLM, "llm")
+	served.LLM.Outcome = "success"
+	served.MarkRelayed()
+	rt.StartSpan(trace.SpanLLM, "llm").LLM.Outcome = "terminal"
+	return rt
+}
+
 func mcpTrace(httpStatus, rpcCode int) *trace.RequestTrace {
 	rt := trace.New("trace-mcp", trace.Metadata{GatewayID: "gw-1", TenantID: "tenant-1", Kind: events.KindMCP})
 	rt.StartSpan(trace.SpanMCP, "mcp").SetMCPStatus(httpStatus, rpcCode)
@@ -119,6 +130,7 @@ func TestRequestRecorder_Outcomes(t *testing.T) {
 		{name: "provider refused the request", rt: llmTraceWithOutcomes("terminal"), status: 404},
 		{name: "provider failed on every attempt", rt: llmTraceWithOutcomes("retryable", "retryable"), status: 400},
 		{name: "provider failure recovered by a fallback", rt: llmTraceWithOutcomes("retryable", "success"), status: 200, wantRecord: true, wantTraceID: "trace-llm", wantConsumer: "cons-1"},
+		{name: "relayed answer of an earlier attempt", rt: llmTraceRelayed(), status: 403, wantRecord: true, wantTraceID: "trace-llm", wantConsumer: "cons-1"},
 		{name: "managed registry served", rt: llmTraceManaged(true), status: 200, wantRecord: true, wantManaged: 1, wantTraceID: "trace-llm", wantConsumer: "cons-1"},
 		{name: "managed registry fell back to an own registry", rt: llmTraceManaged(true, false), status: 200, wantRecord: true, wantTraceID: "trace-llm", wantConsumer: "cons-1"},
 		{name: "own registry fell back to a managed one", rt: llmTraceManaged(false, true), status: 200, wantRecord: true, wantManaged: 1, wantTraceID: "trace-llm", wantConsumer: "cons-1"},

@@ -21,7 +21,6 @@ import (
 	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/bedrocknative"
-	"github.com/NeuralTrust/TrustGate/pkg/domain/provider"
 )
 
 // BedrockNativeOp is the Bedrock Runtime operation a native request calls.
@@ -34,11 +33,7 @@ const (
 	BedrockOpInvokeStream   = bedrocknative.InvokeStream
 )
 
-const (
-	bedrockNativeModelSegment = "/model/"
-	bedrockModelIDMaxBytes    = 2048
-	bedrockARNPrefix          = "arn:"
-)
+const bedrockNativeModelSegment = "/model/"
 
 var (
 	// ErrNotBedrockNativePath means the path is not shaped like a Bedrock
@@ -46,7 +41,7 @@ var (
 	ErrNotBedrockNativePath = errors.New("path is not a native Bedrock Runtime route")
 	// ErrInvalidBedrockModelID means the path is shaped like one, but the model
 	// identifier in it is not one the gateway will write into an upstream path.
-	ErrInvalidBedrockModelID = errors.New("invalid Bedrock model identifier")
+	ErrInvalidBedrockModelID = bedrocknative.ErrInvalidModelID
 )
 
 // BedrockNativeRoute is a parsed /model/{modelId}/{operation} path. RawModelID
@@ -91,47 +86,9 @@ func ParseBedrockNativePath(rest string) (BedrockNativeRoute, error) {
 }
 
 // ValidateBedrockModelID accepts the identifiers Bedrock documents: model IDs,
-// inference profile IDs and ARNs. The value is written into the upstream path,
-// so anything outside that alphabet, a dot segment, or a slash in a value that
-// is not an ARN is refused rather than escaped.
+// inference profile IDs and ARNs (bedrocknative.ValidateModelID).
 func ValidateBedrockModelID(id string) error {
-	switch {
-	case id == "":
-		return fmt.Errorf("%w: empty", ErrInvalidBedrockModelID)
-	case len(id) > bedrockModelIDMaxBytes:
-		return fmt.Errorf("%w: longer than %d bytes", ErrInvalidBedrockModelID, bedrockModelIDMaxBytes)
-	}
-	for i := range len(id) {
-		if !isBedrockModelIDByte(id[i]) {
-			return fmt.Errorf("%w: unsupported character", ErrInvalidBedrockModelID)
-		}
-	}
-	if strings.Contains(id, "/") && !strings.HasPrefix(id, bedrockARNPrefix) {
-		return fmt.Errorf("%w: only an ARN may contain '/'", ErrInvalidBedrockModelID)
-	}
-	if strings.HasPrefix(id, bedrockARNPrefix) {
-		// An ARN names a partition, a region and an account, and code downstream
-		// builds hosts from them: anything that is not an AWS scope is refused here.
-		arn, ok := bedrocknative.SplitBedrockARN(id)
-		if !ok || !provider.ValidAWSScope(arn.Partition, arn.Region, arn.Account) {
-			return fmt.Errorf("%w: not an AWS partition, region and account", ErrInvalidBedrockModelID)
-		}
-	}
-	for _, segment := range strings.Split(id, "/") {
-		if segment == "." || segment == ".." {
-			return fmt.Errorf("%w: dot segment", ErrInvalidBedrockModelID)
-		}
-	}
-	return nil
-}
-
-func isBedrockModelIDByte(b byte) bool {
-	switch {
-	case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9':
-		return true
-	default:
-		return strings.IndexByte("._:/-", b) >= 0
-	}
+	return bedrocknative.ValidateModelID(id)
 }
 
 // UpstreamPath returns the path and the raw (escaped) path to put on the

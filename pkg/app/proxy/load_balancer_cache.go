@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	approuting "github.com/NeuralTrust/TrustGate/pkg/app/routing"
@@ -25,6 +26,7 @@ import (
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/algorithm"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/latency"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/cache"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/loadbalancer"
 	"golang.org/x/sync/singleflight"
@@ -34,11 +36,12 @@ import (
 // the singleflight group and TTL cache so a burst of concurrent requests for
 // the same consumer collapses into a single balancer build.
 type loadBalancerCache struct {
-	factory loadbalancer.Factory
-	redis   loadbalancer.RedisProvider
-	ttl     *cache.TTLMap
-	group   singleflight.Group
-	logger  *slog.Logger
+	factory    loadbalancer.Factory
+	redis      loadbalancer.RedisProvider
+	ttl        *cache.TTLMap
+	group      singleflight.Group
+	logger     *slog.Logger
+	probeLease time.Duration
 }
 
 func newLoadBalancerCache(
@@ -46,12 +49,14 @@ func newLoadBalancerCache(
 	redis loadbalancer.RedisProvider,
 	ttl *cache.TTLMap,
 	logger *slog.Logger,
+	probeLease time.Duration,
 ) *loadBalancerCache {
 	return &loadBalancerCache{
-		factory: factory,
-		redis:   redis,
-		ttl:     ttl,
-		logger:  logger,
+		factory:    factory,
+		redis:      redis,
+		ttl:        ttl,
+		logger:     logger,
+		probeLease: probeLease,
 	}
 }
 
@@ -84,6 +89,8 @@ func (c *loadBalancerCache) pool(rc *appconsumer.RoutableConsumer, key string) l
 		Algorithm:          lbAlgorithm,
 		EmbeddingConfig:    embeddingConfig,
 		SmartRoutingConfig: smartRouting,
+		LatencyConfig:      lbLatencyConfig(rc),
+		ProbeLease:         c.probeLease,
 	}
 }
 
@@ -164,6 +171,17 @@ func lbSettings(rc *appconsumer.RoutableConsumer) (string, *domain.EmbeddingConf
 		smartRouting = lbCfg.SmartRouting
 	}
 	return lbAlgorithm, embeddingConfig, smartRouting
+}
+
+// lbLatencyConfig returns the stored lowest-latency settings, or nil for the
+// defaults when the pool runs another algorithm or stores none.
+func lbLatencyConfig(rc *appconsumer.RoutableConsumer) *latency.Config {
+	lbCfg := rc.Consumer.LBConfig
+	if !lbCfg.UsesLowestLatency() || lbCfg.Latency == nil {
+		return nil
+	}
+	cfg := lbCfg.Latency.Config()
+	return &cfg
 }
 
 func loadBalancerCacheKey(gatewayID ids.GatewayID, consumerID ids.ConsumerID) string {

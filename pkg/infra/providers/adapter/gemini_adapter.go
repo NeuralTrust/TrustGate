@@ -396,10 +396,17 @@ type geminiFuncDecl struct {
 }
 
 type geminiResponse struct {
-	ResponseID    string            `json:"responseId,omitempty"`
-	ModelVersion  string            `json:"modelVersion,omitempty"`
-	Candidates    []geminiCandidate `json:"candidates"`
-	UsageMetadata *geminiUsage      `json:"usageMetadata,omitempty"`
+	ResponseID     string                `json:"responseId,omitempty"`
+	ModelVersion   string                `json:"modelVersion,omitempty"`
+	Candidates     []geminiCandidate     `json:"candidates"`
+	UsageMetadata  *geminiUsage          `json:"usageMetadata,omitempty"`
+	PromptFeedback *geminiPromptFeedback `json:"promptFeedback,omitempty"`
+}
+
+// geminiPromptFeedback carries blockReason when Gemini refused the prompt
+// itself: it then sends no candidate, so no finishReason either.
+type geminiPromptFeedback struct {
+	BlockReason string `json:"blockReason,omitempty"`
 }
 
 type geminiCandidate struct {
@@ -893,8 +900,8 @@ func (a *GeminiAdapter) DecodeStreamChunk(chunk []byte) (*CanonicalStreamChunk, 
 	if !valid || len(fields) == 0 {
 		return invalidStreamEvent("Gemini"), nil
 	}
-	if decodeStreamError(fields["error"]) != nil {
-		return failedStreamEvent("Gemini"), nil
+	if e := decodeStreamError(fields["error"]); e != nil {
+		return failedStreamEvent("Gemini", e.Cause), nil
 	}
 	if !validGeminiStreamFields(fields) {
 		return invalidStreamEvent("Gemini"), nil
@@ -950,11 +957,15 @@ func (a *GeminiAdapter) DecodeStreamChunk(chunk []byte) (*CanonicalStreamChunk, 
 		}
 	}
 
+	if len(resp.Candidates) == 0 && resp.PromptFeedback != nil {
+		sc.PromptBlocked = resp.PromptFeedback.BlockReason
+	}
+
 	if u := resp.UsageMetadata; u != nil {
 		sc.Usage = geminiUsageToCanonical(*u)
 	}
 
-	if sc.ID == "" && sc.Model == "" && sc.Delta == "" && sc.ReasoningDelta == "" && sc.Role == "" && sc.FinishReason == "" && len(sc.ToolCallDeltas) == 0 && sc.Usage == nil {
+	if sc.ID == "" && sc.Model == "" && sc.Delta == "" && sc.ReasoningDelta == "" && sc.Role == "" && sc.FinishReason == "" && len(sc.ToolCallDeltas) == 0 && sc.Usage == nil && sc.PromptBlocked == "" {
 		return nil, nil
 	}
 

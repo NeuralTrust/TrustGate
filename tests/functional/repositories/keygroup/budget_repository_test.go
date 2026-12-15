@@ -13,10 +13,10 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/database"
-	_ "github.com/NeuralTrust/TrustGate/pkg/infra/database/migrations"
 	gatewayrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/gateway"
 	repo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/keygroup"
 	outboxrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/outbox"
+	"github.com/NeuralTrust/TrustGate/tests/functional/repositories/internal/pgtest"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -33,7 +33,7 @@ func setupRepo(t *testing.T) (*repo.BudgetRepository, *gatewayrepo.Repository, *
 	require.NoError(t, err)
 	require.NoError(t, pool.Ping(ctx))
 	conn := &database.Connection{Pool: pool}
-	require.NoError(t, database.NewMigrationsManager(pool).ApplyPending(ctx))
+	require.NoError(t, pgtest.ApplyMigrations(pool))
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), "TRUNCATE TABLE key_group_budgets, gateways CASCADE")
 		pool.Close()

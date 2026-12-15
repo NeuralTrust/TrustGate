@@ -45,6 +45,7 @@ func BuildPoolRoutes(rc *appconsumer.RoutableConsumer) []routingdomain.Route {
 			Allowed:  memberAllowed(member, policy),
 			Default:  routeDefault(member, policy),
 			Weight:   member.RouteWeight(rc.Consumer.WeightFor(reg.ID)),
+			Group:    member.Group,
 		})
 	}
 	if len(routes) == 0 {

@@ -46,6 +46,19 @@ type routedBackend struct {
 	fromFallback bool
 	pinned       bool
 	baseline     *trace.RouteBaseline
+	// group is the equivalence group the request was routed within, when its
+	// model is the model of a grouped pool member; groupModel is that model.
+	group      string
+	groupModel string
+	// outsideGroup holds the pool routes a group-routed request may not use.
+	// The load balancer never picks them, but they do not count as tried for
+	// the consumer's fallback chain.
+	outsideGroup map[routingdomain.RouteKey]struct{}
+	// selection is why the load balancer picked route, when it explains its
+	// choices; lastResort marks a route taken although every pool route was
+	// out, so the call goes out even when the route's circuit breaker is open.
+	selection  routingdomain.Selection
+	lastResort bool
 }
 
 // CandidateFilter keeps the routing candidates a store link may use.
@@ -461,7 +474,7 @@ func (f *forwarder) routeBackend(
 		return routedBackend{}, err
 	}
 	excluded := nonCandidateRoutes(lb, rc, candidates)
-	route, err := timedNextRoute(ctx, lb, req, excluded)
+	sel, err := timedNextRoute(ctx, lb, req, excluded)
 	baseline := smartRoutingBaseline(lb, excluded)
 	if err != nil {
 		if errors.Is(err, routingdomain.ErrSR1PolicyExhausted) {
@@ -476,11 +489,11 @@ func (f *forwarder) routeBackend(
 			}, nil
 		}
 		if last := lb.LastResort(ctx, excluded); last != nil {
-			return routedBackend{lb: lb, route: *last, excluded: excluded, baseline: baseline}, nil
+			return routedBackend{lb: lb, route: *last, excluded: excluded, baseline: baseline, lastResort: true}, nil
 		}
 		return routedBackend{}, fmt.Errorf("%w: %s", ErrNoBackendAvailable, err.Error())
 	}
-	return routedBackend{lb: lb, route: *route, excluded: excluded, baseline: baseline}, nil
+	return routedBackend{lb: lb, route: *sel.Route, excluded: excluded, baseline: baseline, selection: sel}, nil
 }
 
 // timedNextRoute records the load balancer's decision as a routing span. Some
@@ -492,14 +505,14 @@ func timedNextRoute(
 	lb *loadbalancer.LoadBalancer,
 	req *infracontext.RequestContext,
 	excluded map[routingdomain.RouteKey]struct{},
-) (*routingdomain.Route, error) {
+) (routingdomain.Selection, error) {
 	rt := trace.FromContext(ctx)
 	if rt == nil {
-		return lb.NextRoute(ctx, req, excluded)
+		return lb.Select(ctx, req, excluded)
 	}
 	span := rt.StartSpan(trace.SpanRouting, lb.Algorithm())
 	defer span.End()
-	return lb.NextRoute(ctx, req, excluded)
+	return lb.Select(ctx, req, excluded)
 }
 
 func candidateChain(candidates *routingdomain.CandidateSet) []routingdomain.Route {
@@ -658,12 +671,23 @@ func nonCandidateRoutes(
 			excluded[route.Key()] = struct{}{}
 		}
 	}
+	excludeNonCandidateFallbacks(excluded, rc, candidates)
+	return excluded
+}
+
+func excludeNonCandidateFallbacks(
+	excluded map[routingdomain.RouteKey]struct{},
+	rc *appconsumer.RoutableConsumer,
+	candidates *routingdomain.CandidateSet,
+) {
+	if candidates == nil {
+		return
+	}
 	for _, reg := range rc.FallbackBackends {
 		if !candidates.HasRegistry(reg.ID) {
 			excluded[routingdomain.RouteForRegistry(reg).Key()] = struct{}{}
 		}
 	}
-	return excluded
 }
 
 // The fallback chain picks registries, so a registry with any excluded route counts as tried.

@@ -2,9 +2,9 @@
 #
 # When a change to pkg/metrics/** lands on main, this computes the next
 # semantic version from the latest pkg/metrics/vX.Y.Z tag + conventional
-# commits and pushes the path-prefixed tag. The push uses GH_TOKEN (PAT) so it
-# triggers downstream consumer automation (ENG-1033); the default GITHUB_TOKEN
-# would not. The module tag namespace (pkg/metrics/v*) never collides with the
+# commits and pushes the path-prefixed tag. The push uses a GitHub App token
+# (DEPLOY_APP_*, through ci-token) so it triggers downstream consumer
+# automation (ENG-1033); the default GITHUB_TOKEN would not. The module tag namespace (pkg/metrics/v*) never collides with the
 # root release namespace (v*), and the concurrency guard serializes runs.
 
 name: Metrics Module Release
@@ -27,10 +27,19 @@ jobs:
     name: Tag pkg/metrics
     runs-on: ubuntu-latest
     steps:
+      - name: GitHub token
+        id: gh-token
+        uses: NeuralTrust/workflows/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          permission_contents: write
+          purpose: metrics module tag push
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          token: ${{ secrets.GH_TOKEN }}
+          token: ${{ steps.gh-token.outputs.token }}
 
       - name: Compute next module version
         id: version

@@ -7,8 +7,8 @@ an index plus the checks most often broken; the sources win on conflict.
 
 | Source | Covers |
 |---|---|
-| `<tree>/.agents/AGENTS.md` | Layout, hexagonal rules, DI, DTO placement, config, logging, data-plane invariants, DB-less, comments, work gates |
-| `<tree>/.cursor/rules/*.mdc` | Path-scoped rules, e.g. `telemetry-event-contract.mdc` for telemetry/metrics paths |
+| `<tree>/AGENTS.md` | Layout, hexagonal rules, DI, DTO placement, config, logging, data-plane invariants, DB-less, comments, work gates |
+| `<tree>/.agents/skills/telemetry-event-contract/SKILL.md` | Data contract for telemetry/metrics paths (additive-only OTLP attributes) |
 | `<tree>/.golangci.yml`, `.github/workflows/ci.yml` | What CI enforces (golangci, gosec high, license headers, functional tests with `-race`) |
 | `<tree>/.pre-commit-config.yaml` | Mechanical guards run as git hooks (comments, ticket keys, spec files, branch and commit names) |
 

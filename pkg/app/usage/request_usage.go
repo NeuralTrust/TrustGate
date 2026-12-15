@@ -77,7 +77,7 @@ func (r *requestRecorder) Record(ctx context.Context, rt *trace.RequestTrace, st
 				statusCode = mcp.UpstreamStatus
 			}
 		}
-	} else if served, ok := lastLLMAttrs(rt); ok {
+	} else if served, ok := rt.ServedLLMAttrs(); ok {
 		if providerFailed(served) {
 			return
 		}
@@ -129,22 +129,6 @@ func BillableStatus(code int) bool {
 // request, so the client got the provider's error rather than an answer.
 func providerFailed(served trace.LLMAttrs) bool {
 	return served.Outcome != "" && served.Outcome != appproxy.OutcomeSuccess.String()
-}
-
-func lastLLMAttrs(rt *trace.RequestTrace) (trace.LLMAttrs, bool) {
-	var (
-		last  trace.LLMAttrs
-		found bool
-	)
-	for _, span := range rt.Spans() {
-		if span.Type != trace.SpanLLM {
-			continue
-		}
-		if attrs, ok := span.LLMAttrsCopy(); ok {
-			last, found = attrs, true
-		}
-	}
-	return last, found
 }
 
 func lastMCPAttrs(rt *trace.RequestTrace) (trace.MCPAttrs, bool) {

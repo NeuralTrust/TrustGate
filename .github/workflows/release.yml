@@ -33,5 +33,6 @@ jobs:
     secrets:
       WIF_PROVIDER: ${{ secrets.PROD_WIF_PROVIDER }}
       WIF_SERVICE_ACCOUNT: ${{ secrets.PROD_WIF_SERVICE_ACCOUNT }}
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+      DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

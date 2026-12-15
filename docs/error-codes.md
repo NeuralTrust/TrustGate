@@ -1,55 +1,32 @@
 # Gateway error codes
 
-When TrustGate answers an LLM proxy request with an error of its own, such as a
-policy block, a rate limit or a routing failure, the response carries a stable,
-machine-readable code. A client can tell from the code alone why the request was
-refused, without parsing a message. It can also tell a gateway error from a
-provider error that the gateway relayed: only the gateway's own errors carry the
-`X-NeuralTrust-Error-Code` header.
-
-HTTP status codes are unchanged: a policy block is still a 403, a rate limit a
-429, a failed dependency a 5xx. Every field the error body had before is still
-there; the code is added beside them.
+When TrustGate answers an LLM proxy request with an error of its own (policy
+block, rate limit, routing failure), the response carries a stable,
+machine-readable code. HTTP statuses and existing body fields are unchanged.
+Every code starts with `trustgate_`, which no provider uses. The set is closed:
+a code is never renamed or given another meaning, but new ones may be added, so
+treat an unknown code by its HTTP status.
 
 ## Where the code is
 
-The code is in two places:
-
 | Place | Who reads it |
 |---|---|
-| The `X-NeuralTrust-Error-Code` response header | Every client and every SDK, whatever the body looks like. **Read this one first.** |
-| The top-level `code` member of the JSON body | A client reading raw HTTP, the Anthropic SDKs (`e.body["code"]`), and the OpenAI SDKs when the body has no `error` member (`e.code`). Nothing inside an `error` object is changed. |
+| `X-NeuralTrust-Error-Code` response header | Every client and SDK. **Read this one first.** |
+| Top-level `code` member of the JSON body | Raw HTTP clients, the Anthropic SDKs (`e.body["code"]`), and the OpenAI SDKs when the body has no `error` member (`e.code`). Nothing inside an `error` object is changed. |
 
-The body carries the same value as the header, except when the error body
-already has a top-level `code` of its own (for example a field a guardrail
-service returned): that member is kept as it is, and the header is the code to
-read.
-
-A response the provider answered never carries the header, and an
-`X-NeuralTrust-Error-Code` header sent by an upstream is removed. The header is
-therefore the only proof that this gateway refused the request. A relayed error
-body is passed on as the upstream sent it, so its top-level `code` can be any
-value, a `trustgate_*` one included (for example when the upstream is itself a
-TrustGate). Read the body only when you cannot read headers, and treat its
-`code` as a hint.
-
-When the body has an `error` member, an OpenAI SDK reads only that member, so
-the top-level `code` is out of its reach and you read the header instead:
-
-- **`error` is an object** (`{"error": {"type": ..., "message": ...}}`). The
-  object is left exactly as before, including an `error.code` it already had
-  (for example `model_not_allowed` or `rate_limit_exceeded`), so `e.code`
-  returns what it always did. Clients that read `error.code` and fall back to
-  `error.type` keep working unchanged.
-- **`error` is a string** (`{"error": "rate limit exceeded", ...}`). The SDK
-  keeps only the string.
-
-Every code starts with `trustgate_`, which no provider uses.
+- Only the gateway's own errors carry the header: an upstream
+  `X-NeuralTrust-Error-Code` is removed, so it also tells a gateway error from a
+  relayed provider error. A relayed body is passed on as sent, so its `code` can
+  be any value, `trustgate_*` included (for example an upstream TrustGate): treat
+  the body `code` as a hint.
+- The body value equals the header, except when the body already has its own
+  top-level `code` (for example from a guardrail service): that is kept.
+- When the body has an `error` member the OpenAI SDK reads only that, so use the
+  header. An `error` object is left as before, including an existing `error.code`
+  (such as `model_not_allowed`); if `error` is a string, the SDK keeps only the
+  string.
 
 ## Codes
-
-The set is closed: a code is never renamed or given another meaning. New codes
-may be added, so treat a code you don't know by its HTTP status.
 
 ### Policy blocks (403)
 
@@ -63,7 +40,7 @@ may be added, so treat a code you don't know by its HTTP status.
 | `trustgate_denied_word` | The content contains a word or phrase a policy denies. |
 | `trustgate_malicious_url` | A policy detected a malicious URL. |
 | `trustgate_policy_blocked` | A policy blocked the request or response and no more specific code applies. |
-| `trustgate_content_uninspectable` | Blocked because a policy could not inspect the content (fail-closed). |
+| `trustgate_content_uninspectable` | Blocked because a policy could not inspect the content (fail-closed; see the end of the 5xx section). |
 | `trustgate_mask_unsupported` | A policy required masking that cannot be applied on this protocol. |
 | `trustgate_model_not_allowed` | The requested model is not allowed for this caller or route. |
 | `trustgate_tool_not_allowed` | The request uses a tool that a policy does not allow. |
@@ -119,6 +96,11 @@ Which guardrail findings map to which code:
 | `trustgate_wrong_data_plane` | 421 | The gateway is served by its own data plane; send the request to that data plane's proxy. |
 | `trustgate_request_headers_too_large` | 431 | The request headers exceed the gateway's limit. |
 
+The three 402 codes come from tenant plan usage and are returned only when
+usage enforcement is on (`USAGE_SYSTEM_ENABLED`, off by default; on data planes
+without a database, the snapshot's `usage_enforcement` flag), which needs
+NeuralTrust's usage service.
+
 ### Gateway and upstream failures (5xx)
 
 | Code | Status | Meaning |
@@ -134,127 +116,56 @@ Which guardrail findings map to which code:
 | `trustgate_secret_unavailable` | 503 | A secret the route needs could not be resolved. |
 | `trustgate_upstream_timeout` | 504 | The upstream did not answer in time. |
 
-A guardrail that cannot be reached and is set to fail closed blocks the request
-with a **403** `trustgate_content_uninspectable`, not a 5xx: the request is
-refused because it could not be inspected.
+A third-party guardrail that gives no verdict does not answer 5xx for that
+reason (an unexpected error in a blocking `pre_response` stage is the separate
+`trustgate_guard_failed`, 502). It depends on why:
+
+- **Provider unreachable, timing out, throttling, or rejecting credentials or
+  configuration** (availability failure): the request continues without that
+  verdict, recorded as `failed_open`, in every mode.
+- **The guardrail cannot inspect the content** (input failure, for example an
+  undecodable body or one the provider refuses for size): a blocking mode
+  refuses with 403 `trustgate_content_uninspectable`; observe continues and
+  records it.
+- **A plugin's `failure_mode: closed`** (TrustGuard, Alinia and Google Model
+  Armor; default `open`): an availability failure is treated like an input
+  failure. Google Model Armor's `timeout_failure_mode` decides a timeout and
+  follows `failure_mode` when empty. Amazon Bedrock Guardrails, Azure Content
+  Safety and OpenAI Moderation have no such setting and always fail open.
 
 ## Reading the code
 
-The examples read the header first and fall back to the body.
-
-### Python, OpenAI SDK
+Read the header first; fall back to the body only if headers are unreadable.
 
 ```python
 import openai
 
 client = openai.OpenAI(base_url="https://<gateway>/<application>/v1", api_key="<key>")
-
 try:
     client.chat.completions.create(model="gpt-4o-mini", messages=[{"role": "user", "content": "..."}])
 except openai.APIStatusError as e:
     code = e.response.headers.get("x-neuraltrust-error-code")
     if code is None:
-        # A provider error relayed by the gateway: e.code is the provider's.
-        raise
-    if code == "trustgate_prompt_injection":
-        ...
+        raise  # a provider error relayed by the gateway
 ```
 
-### Python, Anthropic SDK
+- Anthropic SDK (base URL `https://<gateway>/<application>`): same, with
+  `anthropic.APIStatusError`; `(e.body or {}).get("code")` is the body fallback.
+  LangChain `ChatOpenAI` and `ChatAnthropic` raise subclasses of these.
+- TypeScript: `err.headers?.get("x-neuraltrust-error-code")` on `OpenAI.APIError`
+  or `Anthropic.APIError`.
 
-```python
-import anthropic
+## Retries and scope
 
-client = anthropic.Anthropic(base_url="https://<gateway>/<application>", api_key="<key>")
-
-try:
-    client.messages.create(model="claude-sonnet-4-5", max_tokens=256, messages=[{"role": "user", "content": "..."}])
-except anthropic.APIStatusError as e:
-    code = e.response.headers.get("x-neuraltrust-error-code")
-    # The Anthropic SDK keeps the whole body. The body code is the same value,
-    # but a relayed upstream body can carry one too, so use it only when the
-    # header cannot be read:
-    # code = (e.body or {}).get("code")
-```
-
-### Python, LangChain
-
-`ChatOpenAI` and `ChatAnthropic` raise subclasses of the provider SDK's
-exceptions (`OpenAIPermissionDeniedError` is an `openai.PermissionDeniedError`),
-so the code is read the same way:
-
-```python
-import openai
-from langchain_openai import ChatOpenAI
-
-llm = ChatOpenAI(base_url="https://<gateway>/<application>/v1", api_key="<key>", model="gpt-4o-mini")
-
-try:
-    llm.invoke("...")
-except openai.APIStatusError as e:
-    code = e.response.headers.get("x-neuraltrust-error-code")
-```
-
-### TypeScript, OpenAI SDK
-
-```ts
-import OpenAI from "openai";
-
-const client = new OpenAI({ baseURL: "https://<gateway>/<application>/v1", apiKey: "<key>" });
-
-try {
-  await client.chat.completions.create({ model: "gpt-4o-mini", messages: [{ role: "user", content: "..." }] });
-} catch (err) {
-  if (err instanceof OpenAI.APIError) {
-    const code = err.headers?.get("x-neuraltrust-error-code");
-  }
-}
-```
-
-### TypeScript, Anthropic SDK
-
-```ts
-import Anthropic from "@anthropic-ai/sdk";
-
-const client = new Anthropic({ baseURL: "https://<gateway>/<application>", apiKey: "<key>" });
-
-try {
-  await client.messages.create({ model: "claude-sonnet-4-5", max_tokens: 256, messages: [{ role: "user", content: "..." }] });
-} catch (err) {
-  if (err instanceof Anthropic.APIError) {
-    const code = err.headers?.get("x-neuraltrust-error-code");
-  }
-}
-```
-
-### TypeScript, LangChain
-
-```ts
-import { ChatOpenAI } from "@langchain/openai";
-
-const llm = new ChatOpenAI({ model: "gpt-4o-mini", apiKey: "<key>", configuration: { baseURL: "https://<gateway>/<application>/v1" } });
-
-try {
-  await llm.invoke("...");
-} catch (err: any) {
-  // LangChain passes the provider SDK error on, with its status and headers.
-  const code = err?.headers?.get?.("x-neuraltrust-error-code");
-}
-```
-
-## Retries
-
-The OpenAI and Anthropic SDKs retry 429 and 5xx responses on their own, two
-times by default, and wait for `Retry-After` when it is set. A 403 policy block
-is never retried. A gateway rate limit sends `Retry-After` when the time to the
-reset is known.
-
-## Scope
-
+- The OpenAI and Anthropic SDKs retry 429 and 5xx twice by default and honor
+  `Retry-After`; a 403 policy block is never retried. A gateway rate limit sends
+  `Retry-After` when the time to reset is known.
 - The codes apply to the LLM proxy. The MCP gateway and the agent (A2A) gateway
-  answer errors as JSON-RPC errors with their own codes.
-- A block that ends a stream after the first bytes were sent travels as an
-  in-stream error event and has no code yet. A block before the first byte is an
-  ordinary error response and does have one.
-- A request whose HTTP method is not a standard one (for example `PROPFIND`) is
-  refused by the HTTP server itself with a plain-text 400 and no code.
+  answer with JSON-RPC errors and their own codes.
+- A policy block on a streamed response is not an error response: the stream
+  ends with a content-filter finish reason and, in dialects that have one, a
+  blocked event, with no `trustgate_*` code and no header. A refusal before the
+  first byte that is not a policy block (uninspectable response, mask that cannot
+  be applied, plan limit) is an ordinary error response with a code.
+- A request with a non-standard HTTP method (for example `PROPFIND`) is refused
+  by the HTTP server with a plain-text 400 and no code.

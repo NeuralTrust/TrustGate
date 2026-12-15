@@ -371,6 +371,36 @@ func TestEventToRecord_OmitsSavingsWhenAbsent(t *testing.T) {
 	assert.True(t, hasCost)
 }
 
+func TestEventToRecord_EmitsSourceSavingsWhenSet(t *testing.T) {
+	t.Parallel()
+	evt := fullEvent()
+	compression := events.DecimalFloat(0.00075)
+	cache := events.DecimalFloat(0)
+	evt.Cost.CompressionSavingsUsd = &compression
+	evt.Cost.CacheSavingsUsd = &cache
+
+	attrs := attrsOf(eventToRecord(evt))
+
+	assert.InDelta(t, 0.00075, attrs["trustgate.cost.compression_savings_usd"].AsFloat64(), 1e-12)
+	cacheAttr, hasCache := attrs["trustgate.cost.cache_savings_usd"]
+	assert.True(t, hasCache, "a zero saving is an answer and must be emitted")
+	assert.InDelta(t, 0, cacheAttr.AsFloat64(), 1e-12)
+}
+
+func TestEventToRecord_OmitsSourceSavingsWhenAbsent(t *testing.T) {
+	t.Parallel()
+	evt := fullEvent()
+	evt.Cost.CompressionSavingsUsd = nil
+	evt.Cost.CacheSavingsUsd = nil
+
+	attrs := attrsOf(eventToRecord(evt))
+
+	_, hasCompression := attrs["trustgate.cost.compression_savings_usd"]
+	_, hasCache := attrs["trustgate.cost.cache_savings_usd"]
+	assert.False(t, hasCompression)
+	assert.False(t, hasCache)
+}
+
 func TestEventToRecord_EmitsRetentionExpiry(t *testing.T) {
 	evt := fullEvent()
 	evt.Retention = &events.Retention{Plan: "standard", ExpiresAt: 1_702_592_000_000}

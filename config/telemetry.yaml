@@ -1,4 +1,4 @@
-# Default telemetry exporters for the metrics pipeline (ENG-1016).
+# Default telemetry exporters for the metrics pipeline.
 #
 # This file declares the exporters applied to every gateway unless a gateway
 # declares its own. It is selected by TELEMETRY_EXPORTERS_FILE (default

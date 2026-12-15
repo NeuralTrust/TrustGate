@@ -36,4 +36,11 @@ type SemanticCacheData struct {
 	// console reads on every skipped entry.
 	Skipped bool   `json:"skipped,omitempty"`
 	Stage   string `json:"stage,omitempty"`
+	// PolicyMode is the policy's enforce/observe mode, apart from Mode, which
+	// is the cache's match mode. Served marks a hit answered from the cache, so
+	// no upstream call was made; AvoidedUsd is what that call would have cost,
+	// priced from the usage the cached body reports.
+	PolicyMode string   `json:"policy_mode,omitempty"`
+	Served     bool     `json:"served,omitempty"`
+	AvoidedUsd *float64 `json:"avoided_usd,omitempty"`
 }

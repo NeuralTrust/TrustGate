@@ -1,4 +1,4 @@
-# Hybrid (customer-boundary) telemetry exporters — reference profile (ENG-1016).
+# Hybrid (customer-boundary) telemetry exporters — reference profile.
 #
 # Same TrustGate image as SaaS; only this file (mounted via ConfigMap) and the
 # env vars differ per deployment. The customer's Helm release (neuraltrust-

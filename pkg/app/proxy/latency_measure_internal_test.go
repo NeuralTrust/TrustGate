@@ -39,10 +39,11 @@ func frames(items ...[]byte) iter.Seq2[[]byte, error] {
 func TestMeasureStream_LeavesOutTimeSpentDownstream(t *testing.T) {
 	t.Parallel()
 	var got time.Duration
-	measured := measureStream(frames([]byte("a"), []byte("b")), false, time.Now(),
+	measured := measureStream(frames([]byte("a"), []byte("b")), false, time.Now(), nil,
 		func(total time.Duration) { got = total }, func() {})
 
-	for range measured {
+	for _, err := range measured {
+		require.NoError(t, err)
 		time.Sleep(50 * time.Millisecond)
 	}
 
@@ -54,14 +55,37 @@ func TestMeasureStream_BedrockExceptionFrameIsAFailure(t *testing.T) {
 	t.Parallel()
 	recorded, timedOut := false, false
 	measured := measureStream(
-		frames(adapter.BedrockExceptionFrame("throttlingException", "slow down")), true, time.Now(),
+		frames(adapter.BedrockExceptionFrame("throttlingException", "slow down")), true, time.Now(), nil,
 		func(time.Duration) { recorded = true }, func() { timedOut = true })
 
-	for range measured {
+	for _, err := range measured {
+		require.NoError(t, err)
 	}
 
 	assert.False(t, recorded)
 	assert.False(t, timedOut)
+}
+
+func TestMeasureStream_FailedEndingIsNotMeasured(t *testing.T) {
+	t.Parallel()
+	for name, ending := range map[string]*streamEnding{
+		"in-band upstream error": {upstream: &adapter.UpstreamStreamError{Cause: "overloaded_error"}},
+		"truncated":              {truncated: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			recorded := false
+			for _, err := range measureStream(frames([]byte("a")), false, time.Now(), ending, func(time.Duration) { recorded = true }, func() {}) {
+				require.NoError(t, err)
+			}
+			assert.False(t, recorded, "a stream that failed in-band is not a latency sample")
+		})
+	}
+	recorded := false
+	for _, err := range measureStream(frames([]byte("a")), false, time.Now(), &streamEnding{tracked: true, complete: true}, func(time.Duration) { recorded = true }, func() {}) {
+		require.NoError(t, err)
+	}
+	assert.True(t, recorded, "a whole answer is a latency sample")
 }
 
 func TestMeasureStream_TimeoutAfterASlowClientIsNotPenalised(t *testing.T) {
@@ -73,7 +97,7 @@ func TestMeasureStream_TimeoutAfterASlowClientIsNotPenalised(t *testing.T) {
 		}
 		yield(nil, context.DeadlineExceeded)
 	}
-	measured := measureStream(stream, false, time.Now(), func(time.Duration) {}, func() { timedOut = true })
+	measured := measureStream(stream, false, time.Now(), nil, func(time.Duration) {}, func() { timedOut = true })
 
 	for _, err := range measured {
 		if err == nil {
@@ -87,7 +111,10 @@ func TestMeasureStream_TimeoutAfterASlowClientIsNotPenalised(t *testing.T) {
 func TestMeasureStream_Allocations(t *testing.T) {
 	stream := frames([]byte("a"), []byte("b"), []byte("c"))
 	allocs := testing.AllocsPerRun(100, func() {
-		for range measureStream(stream, false, time.Now(), func(time.Duration) {}, func() {}) {
+		for _, err := range measureStream(stream, false, time.Now(), nil, func(time.Duration) {}, func() {}) {
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 	assert.LessOrEqual(t, allocs, 3.0)

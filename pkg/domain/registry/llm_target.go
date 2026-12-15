@@ -35,6 +35,15 @@ type LLMTarget struct {
 	UnreadableProviderHeaders []string `json:"-"`
 }
 
+// BedrockRegion is the AWS region of a Bedrock target, or "" when the target
+// is not Bedrock or its AWS auth names no region.
+func (t *LLMTarget) BedrockRegion() string {
+	if t == nil || t.Provider != provider.Bedrock || t.Auth == nil || t.Auth.AWS == nil {
+		return ""
+	}
+	return t.Auth.AWS.Region
+}
+
 func (t *LLMTarget) Validate() error {
 	return t.validate(true)
 }

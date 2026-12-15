@@ -16,6 +16,7 @@ package loadbalancer
 
 import (
 	"context"
+	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/embedding"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -57,6 +58,21 @@ type HealthAware interface {
 // upstream call to a route.
 type LatencyObserver interface {
 	Observe(route routingdomain.Route, obs latency.Observation)
+}
+
+// Explainer strategies report why they picked a route and the latency
+// estimate they picked it on. The load balancer reads it only from a strategy
+// that is also HealthAware.
+type Explainer interface {
+	Select(exclude map[routingdomain.RouteKey]struct{}) routingdomain.Selection
+}
+
+// Ejector strategies take failing routes out of the pool on their own, from
+// the call results their caller reports.
+type Ejector interface {
+	ObserveResult(route routingdomain.Route, result routingdomain.CallResult) latency.Transition
+	EjectedSince(route routingdomain.Route) (time.Time, bool)
+	AdmitCall(route routingdomain.Route, lastResort bool) (uint64, bool)
 }
 
 type StrategyInput struct {
