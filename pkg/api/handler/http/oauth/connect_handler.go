@@ -181,13 +181,13 @@ func (h *ConnectHandler) Start(c *fiber.Ctx) error {
 // not complete the connection: it hands the result to the origin the flow was
 // started from, whose cookie decides whether this browser may finish it.
 func (h *ConnectHandler) Callback(c *fiber.Ctx) error {
+	c.Set(fiber.HeaderCacheControl, "no-store")
 	provider, state := providerParam(c), c.Query("state")
 	code, errCode, errDesc := c.Query("code"), c.Query("error"), c.Query("error_description")
 	receipt, err := h.handoff.ReceiveCallback(c.UserContext(), provider, state, code, errCode, errDesc)
 	if err != nil {
 		return h.pageError(c, err)
 	}
-	c.Set(fiber.HeaderCacheControl, "no-store")
 	if receipt.Direct {
 		return h.complete(c, provider, state, code, errCode, errDesc)
 	}
@@ -396,6 +396,10 @@ func serverOnPage(page *appoauth.ConnectPage) bool {
 }
 
 func (h *ConnectHandler) pageError(c *fiber.Ctx, err error) error {
+	var oe *appoauth.OAuthError
+	if errors.As(err, &oe) && oe.Code == "invalid_request" {
+		return writeOAuthError(c, err)
+	}
 	if errors.Is(err, appoauth.ErrTicketNotFound) {
 		return fiber.NewError(fiber.StatusUnauthorized, err.Error())
 	}

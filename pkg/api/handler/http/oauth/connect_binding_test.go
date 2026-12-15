@@ -15,6 +15,8 @@
 package oauth
 
 import (
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -307,10 +309,43 @@ func TestConnectCallback_HandsTheResultToTheStartOriginWithoutCompletingIt(t *te
 	if len(res.Cookies()) != 0 {
 		t.Fatal("the callback must not touch cookies")
 	}
+}
 
-	unknown, _ := send(t, app, httptest.NewRequest(fiber.MethodGet, "/oauth/callback/github?state=nope&code=c", nil))
-	if unknown.StatusCode < 400 || unknown.Header.Get(fiber.HeaderLocation) != "" {
-		t.Fatalf("unknown state: status = %d, want an error page", unknown.StatusCode)
+func TestConnectCallback_InvalidState(t *testing.T) {
+	t.Parallel()
+	for name, query := range map[string]string{
+		"missing":            "?code=c",
+		"unknown or expired": "?state=nope&code=c",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stub := &stubConnectService{}
+			app := connectFlowApp(newTestConnectHandler(stub, nil, ""))
+			res, body := send(t, app, httptest.NewRequest(fiber.MethodGet, "/oauth/callback/github"+query, nil))
+			if res.StatusCode != fiber.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", res.StatusCode, body)
+			}
+			var problem appoauth.OAuthError
+			if err := json.Unmarshal([]byte(body), &problem); err != nil {
+				t.Fatal(err)
+			}
+			if problem.Code != "invalid_request" || problem.Description != "unknown or expired state" {
+				t.Fatalf("unexpected OAuth error: %s", body)
+			}
+			if res.Header.Get(fiber.HeaderCacheControl) != "no-store" || res.Header.Get(fiber.HeaderLocation) != "" || stub.callbacks != 0 {
+				t.Fatal("an invalid callback must not be cached, redirected or completed")
+			}
+		})
+	}
+}
+
+func TestConnectCallback_StateStoreFailure(t *testing.T) {
+	t.Parallel()
+	stub := &stubConnectService{receiveErr: errors.New("state store unavailable")}
+	app := connectFlowApp(newTestConnectHandler(stub, nil, ""))
+	res, _ := send(t, app, httptest.NewRequest(fiber.MethodGet, "/oauth/callback/github?state=the-state&code=c", nil))
+	if res.StatusCode != fiber.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", res.StatusCode)
 	}
 }
 

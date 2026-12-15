@@ -373,10 +373,14 @@ func (r *bedrockModelResolver) warn(parsed bedrocknative.BedrockARN, err error) 
 	if r.logger == nil {
 		return
 	}
+	permission := "bedrock:GetInferenceProfile"
+	if parsed.Kind == bedrocknative.KindProvisionedModel {
+		permission = "bedrock:GetProvisionedModelThroughput"
+	}
 	attrs := []any{
 		slog.String("kind", parsed.Kind),
 		slog.String("region", parsed.Region),
-		slog.String("hint", "grant bedrock:GetInferenceProfile or bedrock:GetProvisionedModelThroughput to the registry credentials; usage is recorded without a cost until then"),
+		slog.String("hint", "Check "+permission+" for the registry credentials. Cost may still be available through other pricing rules."),
 	}
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))

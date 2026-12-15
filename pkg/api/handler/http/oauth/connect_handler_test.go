@@ -41,6 +41,7 @@ type stubConnectService struct {
 	gotInstance string
 	gotBaseURL  string
 	startErr    error
+	receiveErr  error
 	callbackErr error
 	callbacks   int
 	gotOrigin   string
@@ -98,6 +99,9 @@ func (s *stubConnectService) StartOrigin(_ context.Context, _, origin, _ string)
 }
 
 func (s *stubConnectService) ReceiveCallback(_ context.Context, provider, state, code, errCode, errDesc string) (*appoauth.CallbackReceipt, error) {
+	if s.receiveErr != nil {
+		return nil, s.receiveErr
+	}
 	if state != "the-state" {
 		return nil, &appoauth.OAuthError{Code: "invalid_request", Description: "unknown or expired state"}
 	}
