@@ -230,16 +230,21 @@ func API(c *container.Container) error {
 		if !cfg.UserToken.Enabled() {
 			return mw, nil
 		}
-		userVerifier, err := usertoken.New(usertoken.Config{
+		tokenCfg := usertoken.Config{
 			Issuer:     cfg.UserToken.Issuer,
 			Audience:   cfg.UserToken.Audience,
 			JWKSURL:    cfg.UserToken.JWKSURL,
 			HTTPClient: &http.Client{Timeout: cfg.UserToken.JWKSTimeout},
-		})
+		}
+		userVerifier, err := usertoken.New(tokenCfg)
 		if err != nil {
 			return nil, fmt.Errorf("user token verifier: %w", err)
 		}
-		return mw.WithUserTokens(userVerifier), nil
+		serviceTokenVerifier, err := usertoken.NewService(tokenCfg)
+		if err != nil {
+			return nil, fmt.Errorf("service token verifier: %w", err)
+		}
+		return mw.WithUserTokens(userVerifier).WithServiceTokens(serviceTokenVerifier), nil
 	}); err != nil {
 		return err
 	}

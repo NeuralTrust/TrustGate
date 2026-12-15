@@ -92,7 +92,10 @@ The admin API accepts the console HS256 token and, when enabled, an ES256 user
 token (with a `kid`) signed by the auth service and published through a JWKS.
 The tenant of an ES256 caller is its `tenant_id` claim, and its `scope` claim
 (`gateways`, `llm-store`, `mcp`; `:read`, `:write`, `:admin`) is enforced per
-route. Settings:
+route. The same settings also accept an ES256 service token (`token_use`
+`service`, `aud` `<audience>:service`, `sub` `svc:<name>`): with a `tenant_id` it
+acts like a user token of that tenant, and without one it needs the
+`platform:admin` scope and acts as the platform. Settings:
 
 - `USER_TOKEN_ISSUER`: exact `iss` of the token. Leave empty with the JWKS URL to turn the path off; setting only one of the two fails startup.
 - `USER_TOKEN_JWKS_URL`: absolute http(s) URL of the key set.

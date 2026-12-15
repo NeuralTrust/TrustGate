@@ -48,12 +48,21 @@ type Verifier struct {
 }
 
 func New(cfg Config) (*Verifier, error) {
+	p, cache, err := build(cfg, cfg.Audience)
+	if err != nil {
+		return nil, err
+	}
+	return &Verifier{parser: p, cache: cache}, nil
+}
+
+// build validates cfg and returns a parser requiring aud, and the JWKS cache it uses.
+func build(cfg Config, aud string) (*jwt.Parser, *jwksCache, error) {
 	if cfg.Issuer == "" || cfg.Audience == "" || cfg.JWKSURL == "" {
-		return nil, errors.New("verify: Issuer, Audience and JWKSURL are required")
+		return nil, nil, errors.New("verify: Issuer, Audience and JWKSURL are required")
 	}
 	u, err := url.Parse(cfg.JWKSURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, errors.New("verify: JWKSURL must be an absolute http(s) URL")
+		return nil, nil, errors.New("verify: JWKSURL must be an absolute http(s) URL")
 	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 5 * time.Second}
@@ -74,18 +83,16 @@ func New(cfg Config) (*Verifier, error) {
 		minRefresh: cfg.MinRefreshInterval,
 		now:        time.Now,
 	}
-	return &Verifier{
-		parser: jwt.NewParser(
-			jwt.WithValidMethods([]string{algES256}),
-			jwt.WithIssuer(cfg.Issuer),
-			jwt.WithAudience(cfg.Audience),
-			jwt.WithExpirationRequired(),
-			jwt.WithIssuedAt(),
-			jwt.WithLeeway(cfg.Leeway),
-			jwt.WithTimeFunc(func() time.Time { return cache.now() }),
-		),
-		cache: cache,
-	}, nil
+	parser := jwt.NewParser(
+		jwt.WithValidMethods([]string{algES256}),
+		jwt.WithIssuer(cfg.Issuer),
+		jwt.WithAudience(aud),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
+		jwt.WithLeeway(cfg.Leeway),
+		jwt.WithTimeFunc(func() time.Time { return cache.now() }),
+	)
+	return parser, cache, nil
 }
 
 type tokenClaims struct {
@@ -93,6 +100,7 @@ type tokenClaims struct {
 	TenantID    string            `json:"tenant_id"`
 	Scope       string            `json:"scope"`
 	Email       string            `json:"email"`
+	TokenUse    string            `json:"token_use"`
 	Deployments *deploymentsClaim `json:"deployments"`
 }
 
@@ -112,6 +120,8 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
 	}
 
 	switch {
+	case tc.TokenUse != "" && tc.TokenUse != "user":
+		return nil, fmt.Errorf("%w: token_use", ErrInvalidToken)
 	case tc.Subject == "":
 		return nil, fmt.Errorf("%w: %w: sub", ErrInvalidToken, ErrMissingClaim)
 	case tc.TenantID == "":
@@ -165,6 +175,25 @@ func PeekHeader(raw string) (alg, kid string, err error) {
 		return "", "", fmt.Errorf("%w: header json", ErrInvalidToken)
 	}
 	return h.Alg, h.Kid, nil
+}
+
+// PeekTokenUse decodes the payload's token_use WITHOUT verifying; used for routing only.
+func PeekTokenUse(raw string) string {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	b, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var p struct {
+		TokenUse string `json:"token_use"`
+	}
+	if json.Unmarshal(b, &p) != nil {
+		return ""
+	}
+	return p.TokenUse
 }
 
 // IsNewToken reports whether the token is routed to the new verifier.
