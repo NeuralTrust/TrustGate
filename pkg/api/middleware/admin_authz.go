@@ -199,8 +199,8 @@ func (m *AdminAuthzMiddleware) RequireGatewayCollectionAccess() fiber.Handler {
 func (m *AdminAuthzMiddleware) RequireInteractiveIdentity() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
-		if identity.IsService() {
-			return m.forbidden(c, identity, "credential is limited to its gateway")
+		if identity.IsMachine() {
+			return m.forbidden(c, identity, "credential is not a person")
 		}
 		return c.Next()
 	}
@@ -216,8 +216,8 @@ func (m *AdminAuthzMiddleware) RequireInteractiveIdentity() fiber.Handler {
 func (m *AdminAuthzMiddleware) RequireCatalogRegistryAccess() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
-		if identity.IsService() {
-			return m.forbidden(c, identity, "credential is limited to its gateway")
+		if identity.IsMachine() {
+			return m.forbidden(c, identity, "credential is not a person")
 		}
 		if identity.Kind == AdminIdentityPlatform {
 			return c.Next()

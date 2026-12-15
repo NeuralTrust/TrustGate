@@ -40,11 +40,17 @@ type UserTokenVerifier interface {
 	Verify(ctx context.Context, raw string) (*usertoken.Claims, error)
 }
 
+// ServiceTokenVerifier verifies the ES256 service token (token_use service).
+type ServiceTokenVerifier interface {
+	Verify(ctx context.Context, raw string) (*usertoken.ServiceClaims, error)
+}
+
 type AdminAuthMiddleware struct {
 	logger                *slog.Logger
 	jwtManager            jwt.Manager
 	serviceVerifier       jwt.ServiceVerifier
 	userVerifier          UserTokenVerifier
+	serviceTokenVerifier  ServiceTokenVerifier
 	tokens                metric.Int64Counter
 	tokenAttrs            [algLabelCount][resultLabelCount]metric.AddOption
 	platformClaimRequired bool
@@ -85,6 +91,12 @@ func NewAdminAuthMiddleware(
 // to the service verifier like any other asymmetric token.
 func (m *AdminAuthMiddleware) WithUserTokens(v UserTokenVerifier) *AdminAuthMiddleware {
 	m.userVerifier = v
+	return m
+}
+
+// WithServiceTokens enables ES256 service tokens next to user tokens.
+func (m *AdminAuthMiddleware) WithServiceTokens(v ServiceTokenVerifier) *AdminAuthMiddleware {
+	m.serviceTokenVerifier = v
 	return m
 }
 
@@ -140,7 +152,17 @@ func (m *AdminAuthMiddleware) resolveIdentity(ctx context.Context, tokenString s
 	alg, kid, asymmetric := classifyToken(tokenString)
 	label := algLabel(alg)
 	if m.userVerifier != nil && alg == algES256 && kid != "" {
-		identity, fail := m.resolveUserIdentity(ctx, tokenString)
+		var (
+			identity AdminIdentity
+			fail     *authFailure
+		)
+		// The unverified token_use only picks the verifier; each one checks
+		// everything, and a rejection is never retried on the other.
+		if usertoken.PeekTokenUse(tokenString) == "service" {
+			identity, fail = m.resolveServiceTokenIdentity(ctx, tokenString)
+		} else {
+			identity, fail = m.resolveUserIdentity(ctx, tokenString)
+		}
 		m.countToken(ctx, label, userTokenResult(fail))
 		return identity, fail
 	}
@@ -179,6 +201,32 @@ func (m *AdminAuthMiddleware) resolveUserIdentity(ctx context.Context, tokenStri
 		Scopes:     claims.Scopes,
 		Issuer:     claims.Issuer,
 		UserScoped: true,
+	}, nil
+}
+
+// resolveServiceTokenIdentity maps an ES256 service token: with a tenant it is a
+// scoped tenant caller like a user token, without one it is the platform.
+func (m *AdminAuthMiddleware) resolveServiceTokenIdentity(ctx context.Context, tokenString string) (AdminIdentity, *authFailure) {
+	if m.serviceTokenVerifier == nil {
+		return AdminIdentity{}, &authFailure{message: "Token not valid for admin API"}
+	}
+	claims, err := m.serviceTokenVerifier.Verify(ctx, tokenString)
+	if err != nil {
+		if errors.Is(err, usertoken.ErrJWKSUnavailable) {
+			return AdminIdentity{}, &authFailure{message: "Authentication unavailable", cause: err, unavailable: true}
+		}
+		return AdminIdentity{}, &authFailure{message: "Invalid token", cause: err}
+	}
+	if claims.TenantID == "" {
+		return AdminIdentity{Kind: AdminIdentityPlatform, Subject: claims.Subject}, nil
+	}
+	return AdminIdentity{
+		Kind:         AdminIdentityHuman,
+		TenantID:     claims.TenantID,
+		Subject:      claims.Subject,
+		Scopes:       claims.Scopes,
+		UserScoped:   true,
+		ServiceToken: true,
 	}, nil
 }
 
