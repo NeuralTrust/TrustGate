@@ -24,6 +24,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -53,6 +54,7 @@ type jwksServer struct {
 	mu     sync.Mutex
 	keys   map[string]*ecdsa.PublicKey
 	status int
+	body   string
 	hits   atomic.Int32
 }
 
@@ -65,6 +67,12 @@ func newJWKSServer(t testing.TB, keys map[string]*ecdsa.PublicKey) *jwksServer {
 		defer s.mu.Unlock()
 		if s.status != http.StatusOK {
 			w.WriteHeader(s.status)
+			return
+		}
+		if s.body != "" {
+			if _, err := io.WriteString(w, s.body); err != nil {
+				t.Errorf("write JWKS response: %v", err)
+			}
 			return
 		}
 		// Unusable entries are always present: they must be skipped silently.
@@ -110,6 +118,12 @@ func (s *jwksServer) setKeys(keys map[string]*ecdsa.PublicKey) {
 func (s *jwksServer) setStatus(code int) {
 	s.mu.Lock()
 	s.status = code
+	s.mu.Unlock()
+}
+
+func (s *jwksServer) setBody(body string) {
+	s.mu.Lock()
+	s.body = body
 	s.mu.Unlock()
 }
 
@@ -457,6 +471,38 @@ func TestJWKSFailures(t *testing.T) {
 			t.Fatalf("err = %v, want ErrJWKSUnavailable", err)
 		}
 	})
+}
+
+func TestJWKSKeySetResponse(t *testing.T) {
+	t.Parallel()
+	key := genKey(t)
+	token := sign(t, key, "k1", baseClaims())
+	for _, tc := range []struct {
+		name, body string
+		cold, warm error
+	}{
+		{"missing keys", `{}`, ErrJWKSUnavailable, nil},
+		{"null keys", `{"keys":null}`, ErrJWKSUnavailable, nil},
+		{"all keys removed", `{"keys":[]}`, ErrUnknownKey, ErrUnknownKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newJWKSServer(t, map[string]*ecdsa.PublicKey{"k1": &key.PublicKey})
+			warm, clk := newTestVerifier(t, srv.URL)
+			if _, err := warm.Verify(t.Context(), token); err != nil {
+				t.Fatal(err)
+			}
+
+			srv.setBody(tc.body)
+			clk.Advance(11 * time.Minute)
+			if _, err := warm.Verify(t.Context(), token); !errors.Is(err, tc.warm) {
+				t.Errorf("warm cache: got %v, want %v", err, tc.warm)
+			}
+			cold, _ := newTestVerifier(t, srv.URL)
+			if _, err := cold.Verify(t.Context(), token); !errors.Is(err, tc.cold) {
+				t.Errorf("cold cache: got %v, want %v", err, tc.cold)
+			}
+		})
+	}
 }
 
 func TestUnknownKeyWhileJWKSIsDownIsUnavailable(t *testing.T) {

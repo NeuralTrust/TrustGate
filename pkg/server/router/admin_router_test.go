@@ -70,8 +70,6 @@ func TestAdminRouterRefusesServiceCredentialsOnThePersonalKey(t *testing.T) {
 		return credentials[token], nil
 	})
 	gateways := gatewaymocks.NewFinder(t)
-	gateways.EXPECT().FindByID(mock.Anything, gatewayID).
-		Return(&gatewaydomain.Gateway{ID: gatewayID, Metadata: gatewaydomain.WithTenantID(nil, "t1")}, nil)
 	app := fiber.New()
 	require.NoError(t, router.NewAdminRouter(router.AdminRouterDeps{
 		MiddlewareTransport: middleware.NewTransport(),

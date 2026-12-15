@@ -15,6 +15,8 @@
 package middleware_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -59,11 +61,9 @@ func serviceTokenApp(t *testing.T, f *jwksFixture) (*fiber.App, *userTokenApp) {
 	cfg := usertoken.Config{Issuer: userIssuer, Audience: userAudience, JWKSURL: f.srv.URL}
 	uv, err := usertoken.New(cfg)
 	require.NoError(t, err)
-	sv, err := usertoken.NewService(cfg)
-	require.NoError(t, err)
 	mgr := jwt.NewJwtManager(&config.ServerConfig{SecretKey: userSecret})
 	auth := middleware.NewAdminAuthMiddleware(slog.New(slog.NewTextHandler(io.Discard, nil)), mgr, nil, true).
-		WithUserTokens(uv).WithServiceTokens(sv)
+		WithUserTokens(uv).WithServiceTokens(uv.Service())
 
 	gateways := gatewaymocks.NewFinder(t)
 	gateways.EXPECT().FindByID(mock.Anything, mock.Anything).Maybe().Return(
@@ -190,19 +190,18 @@ func TestAdminAuth_ServiceToken_Identities(t *testing.T) {
 	cfg := usertoken.Config{Issuer: userIssuer, Audience: userAudience, JWKSURL: f.srv.URL}
 	uv, err := usertoken.New(cfg)
 	require.NoError(t, err)
-	sv, err := usertoken.NewService(cfg)
-	require.NoError(t, err)
+	sv := uv.Service()
 
 	for name, tc := range map[string]struct {
 		tenant, scope string
 		want          middleware.AdminIdentity
 	}{
 		"tenant": {"tenant-1", "gateways:read mcp:write", middleware.AdminIdentity{
-			Kind: middleware.AdminIdentityHuman, TenantID: "tenant-1", Subject: "svc:datacore",
+			Kind: middleware.AdminIdentityHuman, TenantID: "tenant-1", Subject: "svc:datacore", Issuer: userIssuer,
 			Scopes: []string{"gateways:read", "mcp:write"}, UserScoped: true, ServiceToken: true,
 		}},
 		"platform": {"", "platform:admin", middleware.AdminIdentity{
-			Kind: middleware.AdminIdentityPlatform, Subject: "svc:datacore",
+			Kind: middleware.AdminIdentityPlatform, Subject: "svc:datacore", Issuer: userIssuer, ServiceToken: true,
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -220,6 +219,60 @@ func TestAdminAuth_ServiceToken_Identities(t *testing.T) {
 			require.NoError(t, res.Body.Close())
 			require.Equal(t, http.StatusOK, res.StatusCode)
 			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestAdminAuth_ES256Audit(t *testing.T) {
+	t.Parallel()
+	f := newJWKSFixture(t)
+	uv, err := usertoken.New(usertoken.Config{Issuer: userIssuer, Audience: userAudience, JWKSURL: f.srv.URL})
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name, path, kind string
+		claims           golangjwt.MapClaims
+		status           int
+	}{
+		{"tenant service", "/gateways", "tenant_service", serviceTokenClaims("tenant-1", "gateways:read"), 200},
+		{"denied service", "/catalog", "tenant_service", serviceTokenClaims("tenant-1", "llm-store:read"), 403},
+		{"platform service", "/catalog", "platform_service", serviceTokenClaims("", "platform:admin"), 200},
+		{"user", "/catalog", "human", userClaims(), 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&output, nil))
+			auth := middleware.NewAdminAuthMiddleware(logger, nil, nil, true).WithUserTokens(uv).WithServiceTokens(uv.Service())
+			authz := middleware.NewAdminAuthzMiddleware(logger, nil)
+			app := fiber.New()
+			app.Use(middleware.NewAccessLogMiddleware(logger).Middleware(), auth.Middleware())
+			ok := func(c *fiber.Ctx) error { return c.SendStatus(http.StatusOK) }
+			app.Get("/gateways", authz.RequireGatewayCollectionAccess(), ok)
+			app.Get("/catalog", authz.RequireInteractiveIdentity(), authz.RequireCatalogRegistryAccess(), ok)
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+f.sign(t, userKID, tc.claims))
+			res, err := app.Test(req)
+			require.NoError(t, err)
+			require.NoError(t, res.Body.Close())
+			require.Equal(t, tc.status, res.StatusCode)
+
+			want := []string{"http access"}
+			if tc.status == http.StatusForbidden {
+				want = append(want, "admin authorization denied")
+			}
+			var messages []string
+			for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
+				var record struct {
+					Message string `json:"msg"`
+					Issuer  string `json:"token_issuer"`
+					Kind    string `json:"identity_kind"`
+				}
+				require.NoError(t, json.Unmarshal(line, &record))
+				require.Equal(t, userIssuer, record.Issuer)
+				require.Equal(t, tc.kind, record.Kind)
+				messages = append(messages, record.Message)
+			}
+			require.ElementsMatch(t, want, messages)
 		})
 	}
 }

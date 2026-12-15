@@ -218,12 +218,18 @@ func (m *AdminAuthMiddleware) resolveServiceTokenIdentity(ctx context.Context, t
 		return AdminIdentity{}, &authFailure{message: "Invalid token", cause: err}
 	}
 	if claims.TenantID == "" {
-		return AdminIdentity{Kind: AdminIdentityPlatform, Subject: claims.Subject}, nil
+		return AdminIdentity{
+			Kind:         AdminIdentityPlatform,
+			Subject:      claims.Subject,
+			Issuer:       claims.Issuer,
+			ServiceToken: true,
+		}, nil
 	}
 	return AdminIdentity{
 		Kind:         AdminIdentityHuman,
 		TenantID:     claims.TenantID,
 		Subject:      claims.Subject,
+		Issuer:       claims.Issuer,
 		Scopes:       claims.Scopes,
 		UserScoped:   true,
 		ServiceToken: true,

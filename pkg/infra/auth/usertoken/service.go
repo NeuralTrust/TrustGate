@@ -29,6 +29,7 @@ const serviceAudSuffix = ":service"
 
 // ServiceClaims are the claims of a service-to-service token.
 type ServiceClaims struct {
+	Issuer    string
 	Subject   string // "svc:<name>"
 	TenantID  string // empty only with platform:admin
 	TokenID   string // jti
@@ -98,6 +99,7 @@ func (sv *ServiceVerifier) Verify(ctx context.Context, raw string) (*ServiceClai
 		return nil, fmt.Errorf("%w: %w: tenant_id", ErrInvalidToken, ErrMissingClaim)
 	}
 	c := &ServiceClaims{
+		Issuer:    tc.Issuer,
 		Subject:   tc.Subject,
 		TenantID:  tc.TenantID,
 		TokenID:   tc.ID,

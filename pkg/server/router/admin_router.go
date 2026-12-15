@@ -287,6 +287,7 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	// registries access guard. Registered only when wired (full plane).
 	if r.deps.StoreRequests != nil || r.deps.StoreGrants != nil || r.deps.StorePolicies != nil || r.deps.StoreEveryone != nil || r.deps.StoreAgentAccess != nil || r.deps.StorePrincipal != nil || r.deps.StoreLLMKey != nil || r.deps.StoreLLMAvailability != nil {
 		store := gw.Group("/:gateway_id/store", r.deps.AdminAuthz.RequireStoreGatewayAccess())
+		interactive := r.deps.AdminAuthz.RequireInteractiveIdentity()
 		mcpStore := r.deps.AdminAuthz.RequireStoreScope(middleware.ScopeFamilyMCP)
 		llmStore := r.deps.AdminAuthz.RequireStoreScope(middleware.ScopeFamilyLLMStore)
 		if r.deps.StoreRequests != nil {
@@ -314,31 +315,29 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 		if r.deps.StorePrincipal != nil {
 			store.Get("/principal", mcpStore, r.deps.StorePrincipal.Get)
 			// These take the recipient and their groups from the body: the console's.
-			store.Post("/principal/installs", mcpStore, denyUserScoped, r.deps.StorePrincipal.Install)
-			store.Post("/principal/connect-link", mcpStore, denyUserScoped, r.deps.StorePrincipal.ConnectLink)
-			store.Post("/principal/configure-link", mcpStore, denyUserScoped, r.deps.StorePrincipal.ConfigureLink)
-			store.Delete("/principal/connections/:registry_id", mcpStore, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.StorePrincipal.Disconnect)
-			interactive := r.deps.AdminAuthz.RequireInteractiveIdentity()
-			store.Get("/principal/user-headers", mcpStore, interactive, r.deps.StorePrincipal.UserHeaders)
-			store.Put("/principal/user-headers/:registry_id", mcpStore, interactive, r.deps.StorePrincipal.SaveUserHeaders)
-			store.Delete("/principal/user-headers/:registry_id", mcpStore, interactive, r.deps.StorePrincipal.RemoveUserHeaders)
+			store.Post("/principal/installs", denyUserScoped, mcpStore, r.deps.StorePrincipal.Install)
+			store.Post("/principal/connect-link", denyUserScoped, mcpStore, r.deps.StorePrincipal.ConnectLink)
+			store.Post("/principal/configure-link", denyUserScoped, mcpStore, r.deps.StorePrincipal.ConfigureLink)
+			store.Delete("/principal/connections/:registry_id", interactive, mcpStore, r.deps.StorePrincipal.Disconnect)
+			store.Get("/principal/user-headers", interactive, mcpStore, r.deps.StorePrincipal.UserHeaders)
+			store.Put("/principal/user-headers/:registry_id", interactive, mcpStore, r.deps.StorePrincipal.SaveUserHeaders)
+			store.Delete("/principal/user-headers/:registry_id", interactive, mcpStore, r.deps.StorePrincipal.RemoveUserHeaders)
 		}
 		if r.deps.StoreLLMAvailability != nil {
 			store.Get("/llm-availability", llmStore, r.deps.StoreLLMAvailability.Get)
 		}
 		if r.deps.StoreLLMKey != nil {
-			interactive := r.deps.AdminAuthz.RequireInteractiveIdentity()
-			store.Get("/principal/llm-key", llmStore, interactive, r.deps.StoreLLMKey.Get)
-			store.Post("/principal/llm-key", llmStore, interactive, r.deps.StoreLLMKey.Create)
-			store.Post("/principal/llm-key/rotate", llmStore, interactive, r.deps.StoreLLMKey.Rotate)
-			store.Delete("/principal/llm-key", llmStore, interactive, r.deps.StoreLLMKey.Revoke)
+			store.Get("/principal/llm-key", interactive, llmStore, r.deps.StoreLLMKey.Get)
+			store.Post("/principal/llm-key", interactive, llmStore, r.deps.StoreLLMKey.Create)
+			store.Post("/principal/llm-key/rotate", interactive, llmStore, r.deps.StoreLLMKey.Rotate)
+			store.Delete("/principal/llm-key", interactive, llmStore, r.deps.StoreLLMKey.Revoke)
 			// Every key the caller holds, their personal key and their group
 			// keys, each addressed by id.
-			store.Get("/principal/llm-keys", llmStore, interactive, r.deps.StoreLLMKey.List)
-			store.Post("/principal/llm-keys/:auth_id/rotate", llmStore, interactive, r.deps.StoreLLMKey.RotateKey)
-			store.Delete("/principal/llm-keys/:auth_id", llmStore, interactive, r.deps.StoreLLMKey.RevokeKey)
+			store.Get("/principal/llm-keys", interactive, llmStore, r.deps.StoreLLMKey.List)
+			store.Post("/principal/llm-keys/:auth_id/rotate", interactive, llmStore, r.deps.StoreLLMKey.RotateKey)
+			store.Delete("/principal/llm-keys/:auth_id", interactive, llmStore, r.deps.StoreLLMKey.RevokeKey)
 			// An admin issuing a user's key for them: a person in the console, never a machine.
-			store.Post("/users/:user_id/llm-key", llmStore, denyUserScoped, interactive, r.deps.StoreLLMKey.CreateForUser)
+			store.Post("/users/:user_id/llm-key", denyUserScoped, interactive, llmStore, r.deps.StoreLLMKey.CreateForUser)
 		}
 	}
 
