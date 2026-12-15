@@ -1,13 +1,22 @@
 ---
 name: trustgate-pr-review
-description: "Trigger: review TrustGate PR, revisa la PR, code review TrustGate, /trustgate-pr-review <pr>. Five-axis PR review: bugs, races/leaks, TrustGate rules, corner cases, SOLID."
+description: "Review a TrustGate PR or branch with /trustgate-pr-review, review TrustGate PR, revisa la PR or code review TrustGate. Check correctness, races and leaks, project rules, edge cases and SOLID. Always review Go named constructors and functional options."
 license: Apache-2.0
 metadata:
   author: neuraltrust
-  version: "1.0"
+  version: "1.1"
 ---
 
-> **Host mapping.** Claude Code: delegation tool `Agent`, reviewers `model: opus`, agent `general-purpose` with the read-only clause from the prompt (`Explore` only locates code, it does not audit). Cursor: `Task`, `claude-opus-4-8-thinking-high`, `explore` (`readonly: true`).
+## Host mapping
+
+| Host | Read-only reviewers and verifier |
+|---|---|
+| Claude Code | Use `Agent` with `general-purpose`, `model: opus` and the read-only clause in the prompt. |
+| Cursor | Use `Task` with `explore`, `readonly: true` and `claude-opus-4-8-thinking-high`. |
+| Codex | Use `spawn_agent` with the inherited model and the read-only prompt. |
+| Antigravity and other agents | Use native delegation when available. Keep the same prompts, checklists and evidence requirements on every host. |
+
+Resolve all references and prompts relative to the directory containing this `SKILL.md`. Pass that directory to reviewers as `{skill_dir}`.
 
 ## Activation Contract
 
@@ -15,8 +24,9 @@ Review one TrustGate (`NeuralTrust/TrustGate`) pull request or local branch. Inp
 
 ## Hard Rules
 
+- **Always review Go named constructors and functional options at senior Go engineer level.** Apply the [axis 3 checklist](references/review-axes.md#go-named-constructors-and-functional-options) to renames, wiring changes and test-only diffs as well. Report both outcomes even when there are no findings.
 - Read-only. Never edit, commit, push, or post to GitHub/Linear unless the user asks; show the exact comment text and wait for a yes before posting.
-- Orchestrate, do not review inline: exactly **five** reviewer sub-agents, one per axis, launched in **one message**, then **one** verifier sub-agent.
+- Run all five axes unless the decision gates narrow the review. Launch one reviewer per active axis together, in batches if the host limits concurrency, followed by one verifier. If delegation is unavailable, perform separate passes for the same axes and a final verification pass. Disclose that fallback in the report.
 - Findings must anchor to lines the PR adds/changes, or to code whose behaviour the PR changes. Untouched pre-existing debt goes to `Pre-existing` (max 3, never blocking).
 - Every 🔴/🟡 needs a concrete failure scenario (input/state → wrong result). No scenario → downgrade to 🔵 or drop.
 - Skip generated files: `**/mocks/**`, `*.pb.go`, `*_gen.go`, `docs/swagger.*`, `docs/openapi.json`, `docs/docs.go`.
@@ -37,9 +47,9 @@ Review one TrustGate (`NeuralTrust/TrustGate`) pull request or local branch. Inp
 
 1. Resolve target, `git fetch origin <base>`, write `diff.patch`, `files.txt`, and PR title/body/Linear id to `<scratchpad>/tg-review-<id>/`.
 2. In the reviewed tree, run cheap evidence (record output, never block on missing tools): `go build ./...`, `go vet ./...`, `go vet -tags functional ./tests/functional/...`, `go test -race -count=1` on changed packages, `golangci-lint run` on changed packages if installed.
-3. Launch the five reviewers with [assets/reviewer-prompt.md](assets/reviewer-prompt.md), one axis each from [references/review-axes.md](references/review-axes.md); axis 3 also gets [references/trustgate-rules.md](references/trustgate-rules.md).
-4. Launch the verifier with all findings (same asset, verifier section): dedupe, try to disprove each, mark `CONFIRMED` / `PLAUSIBLE` / `REJECTED`.
-5. Drop `REJECTED`, render the report, remove any worktree you created.
+3. Give each active reviewer [the reviewer prompt](assets/reviewer-prompt.md) and their section of [the review axes](references/review-axes.md). Give axis 3 [the project rules](references/trustgate-rules.md) as well.
+4. Give the verifier the reviewer schema, the diff, the skill directory and all findings, even when the list is empty. Use the verifier prompt to deduplicate findings, try to disprove each and mark it `CONFIRMED`, `PLAUSIBLE` or `REJECTED`.
+5. Drop `REJECTED`. Check the changed construction paths in the reviewed tree to fill both Go evidence rows. An empty findings list alone cannot establish that either check passed. Render the report and remove any worktree you created.
 
 ## Output Contract
 
