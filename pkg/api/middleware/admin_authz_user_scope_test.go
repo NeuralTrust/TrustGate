@@ -112,13 +112,14 @@ func TestUserScope_SecretStoreTestIsARead(t *testing.T) {
 		middleware.StoreAdminIdentity(c, userIdentity("gateways:read"))
 		return c.Next()
 	}
-	stores := app.Group("/gw/:gateway_id/secret-stores", login, authz.RequireGatewayAccess(middleware.ResourceSecretStores))
+	stores := app.Group("/gw/:gateway_id/secret-stores", login)
 	ok := func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
-	stores.Post("/:name/test", ok)
-	stores.Post("/:name/other", ok)
+	stores.Post("/:name/test", authz.RequireReadAccess(middleware.ResourceSecretStores), ok)
+	stores.Post("/:name/other", authz.RequireGatewayAccess(middleware.ResourceSecretStores), ok)
 
 	base := "/gw/" + gatewayID.String() + "/secret-stores/vault"
 	require.Equal(t, 200, call(t, app, http.MethodPost, base+"/test"))
+	require.Equal(t, 200, call(t, app, http.MethodPost, base+"/test/"))
 	require.Equal(t, 403, call(t, app, http.MethodPost, base+"/other"))
 }
 
