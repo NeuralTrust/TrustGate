@@ -66,8 +66,8 @@ var _ appplugins.Plugin = (*GroupBudget)(nil)
 // rules for a counter store that cannot be reached and for a model with no
 // price are the same, with the budget's action in place of the policy's mode:
 // a blocking budget fails closed (503 budget_unavailable) and refuses an
-// unpriced model (403 model_unpriced); an alerting one lets the request
-// through and records it.
+// unpriced model (403 model_unpriced), the client's or the one a group member
+// would send; an alerting one lets the request through and records it.
 type GroupBudget struct {
 	base     *Plugin
 	notifier keygroupdomain.Notifier
@@ -135,6 +135,10 @@ type KeyGroupBudgetData struct {
 	CostMicroUSD     int64  `json:"cost_micro_usd,omitempty"`
 	LimitExceeded    bool   `json:"limit_exceeded"`
 	Unpriced         bool   `json:"unpriced,omitempty"`
+	// MemberUnpriced marks a group member's call whose own model has no
+	// price at charge time, charged at the price of another model name of the request (the
+	// client's or the one the provider reported).
+	MemberUnpriced bool `json:"member_unpriced,omitempty"`
 	// FailureReason, FailureDetail and FailureErrorClass are set only when the
 	// counter store could not be read or written, as on token_rate_limiter.
 	FailureReason     string `json:"failure_reason,omitempty"`
@@ -252,6 +256,9 @@ func (g *GroupBudget) gate(ctx context.Context, run groupRun, req *infracontext.
 			return nil, groupUnpricedError(model)
 		}
 	}
+	if appplugins.Blocks(mode) {
+		req.MemberPriceGuards.Add(g.memberPriced)
+	}
 
 	consumed := make([]int64, len(run.windows))
 	reached := -1
@@ -307,7 +314,7 @@ func (g *GroupBudget) charge(ctx context.Context, run groupRun, req *infracontex
 	model := chargedModel(req, true)
 	data := run.data(policy.StagePostResponse, req, model)
 	usage, servedModel := g.base.extractUsageAndModel(req, resp)
-	rates, found := g.rates(ctx, req, model, servedModel)
+	rates, found, memberUnpriced := g.rates(ctx, req, model, servedModel)
 	if !found {
 		g.logger.WarnContext(ctx, "key_group_budget: unpriced model, accruing zero",
 			slog.String("provider", data.Provider),
@@ -326,6 +333,10 @@ func (g *GroupBudget) charge(ctx context.Context, run groupRun, req *infracontex
 		return &appplugins.Result{}, nil
 	}
 	data.CostMicroUSD = micros
+	if memberUnpriced {
+		g.base.unpriced.note(ctx, g.logger, GroupBudgetPluginName, req, g.base.now())
+		data.MemberUnpriced = true
+	}
 
 	for i, w := range run.windows {
 		total, err := recordScript.Run(ctx, g.base.redis, []string{w.key}, micros, run.ttl).Int64()
@@ -343,19 +354,28 @@ func (g *GroupBudget) charge(ctx context.Context, run groupRun, req *infracontex
 	return &appplugins.Result{StatusCode: http.StatusOK}, nil
 }
 
+// memberPriced refuses, under a blocking budget, a call whose group member
+// sends a model with no price, as the gate refuses the client's own.
+func (g *GroupBudget) memberPriced(ctx context.Context, req *infracontext.RequestContext) error {
+	if _, _, memberUnpriced := g.rates(ctx, req, chargedModel(req, true)); memberUnpriced {
+		return groupUnpricedError(req.UpstreamModel)
+	}
+	return nil
+}
+
 func (g *GroupBudget) priced(ctx context.Context, req *infracontext.RequestContext, model string) bool {
-	_, found := g.rates(ctx, req, model)
+	_, found, _ := g.rates(ctx, req, model)
 	return found
 }
 
-func (g *GroupBudget) rates(ctx context.Context, req *infracontext.RequestContext, models ...string) (llmcost.Rates, bool) {
+func (g *GroupBudget) rates(ctx context.Context, req *infracontext.RequestContext, models ...string) (rates llmcost.Rates, found, memberUnpriced bool) {
 	provider, requested := "", ""
 	var overlay *llmcost.RegistryRates
 	if req != nil {
 		provider, requested = req.Provider, req.RequestedModel
 		overlay = llmcost.RatesFromDomain(req.RegistryPricing)
 	}
-	return llmcost.Resolve(ctx, g.base.pricing, nil, overlay, provider, append(models, requested, resolvedModel(req))...)
+	return resolveRates(ctx, g.base.pricing, nil, overlay, provider, req, append(models, requested, resolvedModel(req))...)
 }
 
 // counterFailed follows token_rate_limiter's key-partitioned rule: a blocking

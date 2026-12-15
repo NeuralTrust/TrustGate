@@ -128,14 +128,19 @@ func (t fallbackTriggers) allowsFallback(kind failureKind) bool {
 	}
 }
 
+// requestRejectedByGateway reports an error the gateway raised about the
+// request itself, before or instead of calling the provider.
+func requestRejectedByGateway(err error) bool {
+	return errors.Is(err, ErrModelNotAllowed) ||
+		errors.Is(err, ErrInvalidRequestPayload) ||
+		errors.Is(err, ErrCapabilityNotSupported) ||
+		errors.Is(err, ErrModelNotChatCapable) ||
+		errors.Is(err, ErrContextWindowExceeded)
+}
+
 func classifyOutcome(resp *ProviderResponse, err error, triggers fallbackTriggers) Outcome {
 	if err != nil {
-		if errors.Is(err, ErrModelNotAllowed) ||
-			errors.Is(err, ErrInvalidRequestPayload) ||
-			errors.Is(err, ErrCapabilityNotSupported) ||
-			errors.Is(err, ErrModelNotChatCapable) ||
-			errors.Is(err, ErrContextWindowExceeded) ||
-			errors.Is(err, registrydomain.ErrCredentialAcquisition) {
+		if requestRejectedByGateway(err) || errors.Is(err, registrydomain.ErrCredentialAcquisition) {
 			return OutcomeTerminal
 		}
 		return OutcomeRetryable

@@ -691,6 +691,13 @@ definitions:
         $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.EmbeddingConfigRequest'
       enabled:
         type: boolean
+      latency:
+        allOf:
+        - $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBLatencyRequest'
+        description: |-
+          Latency tunes the lowest-latency algorithm. Omitted fields take their
+          defaults. An omitted block takes the defaults on create and keeps the
+          stored settings on update.
       members:
         items:
           $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBPoolMemberRequest'
@@ -700,8 +707,73 @@ definitions:
       smart_routing:
         $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.SmartRoutingConfigRequest'
     type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBLatencyRequest:
+    properties:
+      exploration_pct:
+        description: |-
+          ExplorationPct is the share of requests sent to routes outside the band
+          or with stale data, so they are measured again. Defaults to 2.
+        example: 2
+        maximum: 50
+        minimum: 0
+        type: number
+      expose_route_header:
+        description: |-
+          ExposeRouteHeader returns the provider, model and selection reason in
+          response headers (X-Selected-Provider, X-Selected-Model,
+          X-Selected-Reason). Defaults to true. Anyone holding the Application's
+          key can read them, and the reasons retry and last_resort tell that the
+          pool's routes are failing; set it to false to hide all three.
+        example: true
+        type: boolean
+      metric:
+        description: |-
+          Metric compares routes by e2e (whole request), ttfb (first streamed byte)
+          or tpot (time per output token). Defaults to e2e.
+        enum:
+        - e2e
+        - ttfb
+        - tpot
+        example: e2e
+        type: string
+      prefer_cheaper:
+        description: |-
+          PreferCheaper gives cheaper routes more weight inside the band. Defaults
+          to false.
+        example: false
+        type: boolean
+      tolerance_pct:
+        description: |-
+          TolerancePct is how far behind the fastest route a route may be and still
+          share traffic. Defaults to 20.
+        example: 20
+        maximum: 1000
+        minimum: 0
+        type: number
+      window_seconds:
+        description: WindowSeconds is the half-life of the moving average. Defaults
+          to 300.
+        example: 300
+        maximum: 3600
+        minimum: 10
+        type: integer
+    type: object
   github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_request.LBPoolMemberRequest:
     properties:
+      group:
+        description: |-
+          Group declares this member equivalent to the other members with the same
+          label: the same underlying model, for example on another registry or
+          region. Only valid with the lowest-latency algorithm, and it requires model.
+          A label is up to 64 letters, digits, '.', '-' or '_', starts with a letter
+          or digit, and is case-sensitive. A model belongs to at most one group, and
+          every member pinned to a grouped model must carry that group. When a
+          grouped member's model is a Bedrock ARN and its registry is a Bedrock
+          registry with an AWS region, the ARN must be in that region; this is
+          checked when the pool is written.
+        example: claude-sonnet
+        maxLength: 64
+        type: string
       model:
         description: |-
           Model pins this pool entry to a single model, which is what allows the same
@@ -1056,6 +1128,8 @@ definitions:
         $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.EmbeddingConfigResponse'
       enabled:
         type: boolean
+      latency:
+        $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBLatencyResponse'
       members:
         items:
           $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBPoolMemberResponse'
@@ -1065,8 +1139,36 @@ definitions:
       smart_routing:
         $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.SmartRoutingConfigResponse'
     type: object
+  github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBLatencyResponse:
+    properties:
+      exploration_pct:
+        example: 2
+        type: number
+      expose_route_header:
+        example: true
+        type: boolean
+      metric:
+        enum:
+        - e2e
+        - ttfb
+        - tpot
+        example: e2e
+        type: string
+      prefer_cheaper:
+        example: false
+        type: boolean
+      tolerance_pct:
+        example: 20
+        type: number
+      window_seconds:
+        example: 300
+        type: integer
+    type: object
   github_com_NeuralTrust_TrustGate_pkg_api_handler_http_consumer_response.LBPoolMemberResponse:
     properties:
+      group:
+        example: claude-sonnet
+        type: string
       model:
         type: string
       models:
@@ -4071,6 +4173,19 @@ definitions:
     properties:
       attempt:
         type: integer
+      estimate:
+        description: |-
+          Estimate is the chosen route's latency average when the balancer picked
+          it, exploration included, in the units of EstimateMetric, to one decimal
+          place. It and EstimateMetric are present together: both are omitted for a
+          route with no data, a retry, a last resort and an average that rounds to
+          zero.
+        type: number
+      estimate_metric:
+        description: |-
+          EstimateMetric is the metric Estimate measures: e2e and ttfb are in
+          milliseconds, tpot in milliseconds per output token.
+        type: string
       fallback:
         type: boolean
       latency_ms:
@@ -4091,6 +4206,28 @@ definitions:
           used. It is empty when the route deferred to the registry default, and it
           is what tells two attempts on the same registry apart.
         type: string
+      selection:
+        description: |-
+          Selection is why the load balancer sent this attempt to its route, set
+          only for a strategy that explains its choices (lowest-latency): fastest,
+          exploration, warmup, half_open (the probe sent to a route the circuit
+          breaker ejected), retry or last_resort. The set may grow; readers show an
+          unknown value as it is. A consumer-fallback attempt has
+          none, since Fallback already says why.
+        type: string
+      sent_model:
+        description: |-
+          SentModel is the model this attempt sent upstream, on a lowest-latency
+          pool: the pinned or chained model, the pool route's model, a group
+          member's own identifier, or the client's when the route deferred to it.
+          It is empty when the attempt failed before any answer came back.
+        type: string
+      served:
+        description: |-
+          Served marks the one attempt whose upstream answer the client got, on a
+          lowest-latency pool. No attempt carries it when the client got an answer
+          the gateway made itself, or none.
+        type: boolean
       status_code:
         type: integer
     type: object

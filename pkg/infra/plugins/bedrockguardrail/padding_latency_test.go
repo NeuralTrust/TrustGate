@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,7 +26,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/time/rate"
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
@@ -69,16 +69,26 @@ func (g *latencyGuardrail) ApplyGuardrail(
 	return allowOutput(), nil
 }
 
-// quotaGuardrail enforces the documented floor of the smallest-quota regions the
-// way AWS does: 25 text units a second with a burst of 25, throttling any call
-// that finds fewer units available.
-const quotaArrivalSlack = 100 * time.Millisecond
-
+// quotaGuardrail records each call against the documented floor of the
+// smallest-quota regions, 25 text units a second with a burst of 25, and
+// overQuota checks them once the request is done.
+//
+// It does not throttle a call as it arrives. The spacer releases a call the
+// moment its units have refilled, and the call reaches the guardrail some time
+// later; a bucket charged at arrival moves its clock to a late call, then sees
+// the next, punctual one as early. Counting every call's units from a moment
+// before the request started has no such skew: a late arrival only has more
+// refill behind it, and a spacer that sends a chunk before its units refill
+// still shows.
 type quotaGuardrail struct {
 	latencyGuardrail
-	bucket *rate.Limiter
-	denied atomic.Int32
-	err    error
+	mu       sync.Mutex
+	arrivals []quotaArrival
+}
+
+type quotaArrival struct {
+	at    time.Time
+	units int
 }
 
 func (g *quotaGuardrail) ApplyGuardrail(
@@ -86,24 +96,31 @@ func (g *quotaGuardrail) ApplyGuardrail(
 	in *bedrockruntime.ApplyGuardrailInput,
 	opts ...func(*bedrockruntime.Options),
 ) (*bedrockruntime.ApplyGuardrailOutput, error) {
-	// The spacer and this bucket are separate limiters on the same rate. A wait
-	// is an integer number of nanoseconds, so it can end a few microseconds
-	// before this bucket has the token, and AllowN counts that as a throttle.
-	// The spacer also charges a call when it releases it and this bucket when
-	// it arrives, and the first call arrives last: it builds the cached client
-	// on the way. From then on this bucket runs that much behind the spacer,
-	// which a loaded runner under -race stretches past a millisecond. One text
-	// unit at this floor takes 40ms, so 100ms of slack still cannot hide a call
-	// the spacer failed to hold.
-	//
-	// The tests that use this guardrail run serially: concurrent test work can
-	// delay the first bucket charge after the spacer reserves its tokens.
-	units := (len(textOf(in)) + 999) / 1000
-	if !g.bucket.AllowN(time.Now().Add(quotaArrivalSlack), units) {
-		g.denied.Add(1)
-		return nil, g.err
-	}
+	g.mu.Lock()
+	g.arrivals = append(g.arrivals, quotaArrival{at: time.Now(), units: min(textUnits(len(textOf(in))), defaultFloor.burst)})
+	g.mu.Unlock()
 	return g.latencyGuardrail.ApplyGuardrail(ctx, in, opts...)
+}
+
+// quotaClockSlack covers the spacer's waits, which are whole nanoseconds and can
+// end a hair before the units are back.
+const quotaClockSlack = time.Millisecond
+
+// overQuota returns the calls that arrived before the floor, full at start, had
+// refilled the units they and every earlier call used.
+func (g *quotaGuardrail) overQuota(start time.Time) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var over []string
+	used := 0
+	for i, a := range g.arrivals {
+		used += a.units
+		allowed := float64(defaultFloor.burst) + a.at.Sub(start).Seconds()*float64(defaultFloor.unitsPerSecond) + quotaClockSlack.Seconds()*float64(defaultFloor.unitsPerSecond)
+		if float64(used) > allowed {
+			over = append(over, fmt.Sprintf("call %d at %v: %d units used, %.1f available", i+1, a.at.Sub(start), used, allowed))
+		}
+	}
+	return over
 }
 
 func pluginOver(g guardrailClient) *Plugin {
@@ -118,11 +135,7 @@ func pluginOver(g guardrailClient) *Plugin {
 // sent one chunk at a time, spaced under the floor, and is judged: it is never
 // refused as oversize and its own calls never throttle it.
 func TestALegitimateLongMessageInASmallQuotaRegionPasses(t *testing.T) {
-	g := &quotaGuardrail{
-		latencyGuardrail: latencyGuardrail{delay: 500 * time.Millisecond},
-		bucket:           rate.NewLimiter(25, 25),
-		err:              throttlingError(t),
-	}
+	g := &quotaGuardrail{latencyGuardrail: latencyGuardrail{delay: 500 * time.Millisecond}}
 	p := pluginOver(g)
 	event, span := eventFor(t)
 	in := execInput(policy.StagePreRequest, policy.ModeEnforce, settingsIn("eu-west-3"), chatRequestOf(t, benignWords(60000)), nil)
@@ -135,7 +148,7 @@ func TestALegitimateLongMessageInASmallQuotaRegionPasses(t *testing.T) {
 	extras, ok := span.PluginAttrsCopy().Extras.(*Data)
 	require.True(t, ok)
 	assert.Equal(t, "allowed", extras.Decision)
-	assert.Zero(t, g.denied.Load(), "the request's own calls never exceed the floor")
+	assert.Empty(t, g.overQuota(started), "the request's own calls never exceed the floor")
 	assert.Greater(t, extras.ChunkCount, 1)
 	assert.Equal(t, extras.ChunkCount, int(g.calls.Load()))
 	assert.Less(t, time.Since(started), p.evaluationBudget())
@@ -350,24 +363,21 @@ func TestAHangOnTheThirdChunkOfAnAdmittedRequestFailsOpen(t *testing.T) {
 func TestLongLegitimateMessagesInASmallQuotaRegionPassInEnforce(t *testing.T) {
 	for _, size := range []int{84000, 100000} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
-			g := &quotaGuardrail{
-				latencyGuardrail: latencyGuardrail{delay: 100 * time.Millisecond},
-				bucket:           rate.NewLimiter(25, 25),
-				err:              throttlingError(t),
-			}
+			g := &quotaGuardrail{latencyGuardrail: latencyGuardrail{delay: 100 * time.Millisecond}}
 			p := pluginOver(g)
 			p.budget = time.Minute
 			event, span := eventFor(t)
 			in := execInput(policy.StagePreRequest, policy.ModeEnforce, settingsIn("eu-west-3"), chatRequestOf(t, benignWords(size)), nil)
 			in.Event = event
 
+			started := time.Now()
 			res, err := p.Execute(context.Background(), in)
 
 			assertPassThrough(t, res, err)
 			extras, ok := span.PluginAttrsCopy().Extras.(*Data)
 			require.True(t, ok)
 			assert.Equal(t, "allowed", extras.Decision)
-			assert.Zero(t, g.denied.Load())
+			assert.Empty(t, g.overQuota(started))
 			assert.Equal(t, extras.ChunkCount, int(g.calls.Load()))
 		})
 	}

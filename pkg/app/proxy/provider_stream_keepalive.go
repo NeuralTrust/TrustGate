@@ -46,6 +46,7 @@ type streamOptions struct {
 	includeUsage    bool
 	model           string
 	signedReasoning bool
+	ending          *streamEnding
 }
 
 type streamOption func(*streamOptions)

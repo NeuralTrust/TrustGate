@@ -211,6 +211,7 @@ func adaptStream(
 	if !crossFormat {
 		ends = newPassthroughEnd(target)
 	}
+	options.ending.track(target)
 	usage := newUsageOnce(registry, source, target, crossFormat, logger)
 	// On the cross-format path the adapter re-encodes payload chunks but never
 	// produces the terminating "data: [DONE]" sentinel. OpenAI-wire clients
@@ -254,10 +255,11 @@ func adaptStream(
 
 			if !crossFormat {
 				var chunk *adapter.CanonicalStreamChunk
-				if payload, ok := dataPayload(line); ok && (onChunk != nil || ends.pending()) {
+				if payload, ok := dataPayload(line); ok && (onChunk != nil || ends.pending() || options.ending.open()) {
 					chunk = decodeChunk(registry, payload, target)
 				}
 				ends.observe(line, chunk)
+				options.ending.see(line, chunk)
 				reportChunk(chunk, onChunk)
 				return yield(line, nil)
 			}
@@ -267,6 +269,7 @@ func adaptStream(
 			}
 
 			if isSSEDone(line) {
+				options.ending.see(line, nil)
 				if deferred != nil && !deferred.done(emit, registry, source, logger) {
 					return false
 				}
@@ -289,7 +292,11 @@ func adaptStream(
 			if !ok {
 				return true
 			}
-			observeChunk(registry, payload, target, onChunk)
+			if onChunk != nil || options.ending.open() {
+				chunk := decodeChunk(registry, payload, target)
+				options.ending.see(line, chunk)
+				reportChunk(chunk, onChunk)
+			}
 
 			if deferred != nil {
 				ok, upstreamErr := emitDeferred(emit, registry, payload, source, target, deferred, logger)
@@ -341,6 +348,7 @@ func adaptStream(
 				}
 			}
 		}
+		options.ending.closed()
 		if ends.pending() {
 			logger.Warn("upstream stream ended before its terminal event; ended the client stream with an error event",
 				slog.String("target", string(target)),

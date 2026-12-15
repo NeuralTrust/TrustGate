@@ -15,9 +15,11 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -242,4 +244,171 @@ func TestUnavailableConnectAnswer_SaysWhoCanChangeIt(t *testing.T) {
 			t.Errorf("%s: answer = %+v", tc.cause, answer)
 		}
 	}
+}
+
+// The grant is kept, so setting the server's client back restores it.
+func TestCredentialResolver_AGrantFromAnotherClientAsksToReconnect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		registration registrydomain.MCPClientRegistration
+		issuedTo     string
+		wantCause    string
+	}{
+		{name: "issued to another client", issuedTo: "previous", wantCause: ConsentCauseGrantClientChanged},
+		{name: "issued to the current client", issuedTo: "id"},
+		{name: "issued before the client was recorded", issuedTo: ""},
+		{name: "dynamic client", registration: registrydomain.RegistrationAuto, issuedTo: "previous"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newClientChangeEnv(t, tc.registration, tc.issuedTo, nil)
+
+			err := env.apply()
+			var consent *ConsentRequiredError
+			var rejected *OAuthClientRejectedError
+			if tc.wantCause == "" {
+				if errors.As(err, &consent) && consent.Cause == ConsentCauseGrantClientChanged {
+					t.Fatalf("Apply = %v, want no reconnect for a grant of this client", err)
+				}
+				if tc.registration != registrydomain.RegistrationAuto && !errors.As(err, &rejected) {
+					t.Fatalf("Apply = %v, want the server's OAuth client named as rejected", err)
+				}
+				return
+			}
+			if !errors.As(err, &consent) || consent.Cause != tc.wantCause || consent.Ticket != "reconnect" {
+				t.Fatalf("Apply = %v, want a connect link with cause %q", err, tc.wantCause)
+			}
+			if errors.As(err, &rejected) {
+				t.Fatalf("Apply = %v, the administrator was blamed", err)
+			}
+			stored, _ := env.vault.Find(context.Background(), env.gw, "ana", env.vaultProvider)
+			if stored.RefreshToken != "refresh" || stored.OAuthClientID != tc.issuedTo {
+				t.Fatalf("stored credential = %+v, want the grant kept for the client that issued it", stored)
+			}
+
+			if err := env.apply(); !errors.As(err, &consent) || consent.Cause != tc.wantCause {
+				t.Fatalf("second Apply = %v, want the same cause without asking the provider", err)
+			}
+			if got := env.calls.Load(); got != 1 {
+				t.Fatalf("token endpoint called %d times, want 1", got)
+			}
+		})
+	}
+}
+
+// A replica that marked the grant must not keep refusing it once the server's
+// client is set back to the one that issued it.
+func TestCredentialResolver_RevertingTheClientRestoresTheGrant(t *testing.T) {
+	t.Parallel()
+	env := newClientChangeEnv(t, "", "previous", nil)
+	var consent *ConsentRequiredError
+	if err := env.apply(); !errors.As(err, &consent) || consent.Cause != ConsentCauseGrantClientChanged {
+		t.Fatalf("Apply = %v, want cause %q", err, ConsentCauseGrantClientChanged)
+	}
+
+	env.reg.MCPTarget.Auth.ClientID = "previous"
+	env.connect.refreshCfg.ClientID = "previous"
+	env.accept.Store(true)
+
+	target := Target{}
+	if err := env.r.Apply(principalCtx(&identity.Principal{Subject: "ana"}), mcpConsumer(env.gw), env.reg, &target); err != nil {
+		t.Fatalf("Apply after the client was set back = %v, want the kept grant refreshed", err)
+	}
+	if got := env.calls.Load(); got != 2 {
+		t.Fatalf("token endpoint called %d times, want the provider asked again", got)
+	}
+}
+
+// A mistyped new client ID refuses every older grant as a client change, and
+// a reconnect can stop on the provider's page: the administrator still hears
+// of it, once per server and client.
+func TestCredentialResolver_AClientChangeIsReportedOncePerClient(t *testing.T) {
+	t.Parallel()
+	var logged bytes.Buffer
+	env := newClientChangeEnv(t, "", "previous", slog.New(slog.NewJSONHandler(&logged, nil)))
+	bob, err := vaultdomain.NewCredential(env.gw, "bob", env.vaultProvider, "bob@acme.test", "old", "refresh-bob", nil, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob.OAuthClientID = "previous"
+	_ = env.vault.Upsert(context.Background(), bob)
+
+	for _, sub := range []string{"ana", "bob", "ana"} {
+		_ = env.r.Apply(principalCtx(&identity.Principal{Subject: sub}), mcpConsumer(env.gw), env.reg, &Target{})
+	}
+	if got := strings.Count(logged.String(), "OAuth client was rejected"); got != 1 {
+		t.Fatalf("administrator ERROR logged %d times, want once for the server's client:\n%s", got, logged.String())
+	}
+	if !strings.Contains(logged.String(), `"level":"ERROR"`) || !strings.Contains(logged.String(), `"registry":"Gmail"`) ||
+		!strings.Contains(logged.String(), `"cause":"grant_client_changed"`) {
+		t.Fatalf("log = %s, want an ERROR naming the server", logged.String())
+	}
+
+	env.reg.MCPTarget.Auth.ClientID = "other"
+	env.connect.refreshCfg.ClientID = "other"
+	_ = env.apply()
+	if got := strings.Count(logged.String(), "OAuth client was rejected"); got != 2 {
+		t.Fatalf("administrator ERROR logged %d times, want once more for a new client", got)
+	}
+}
+
+type clientChangeEnv struct {
+	gw            ids.GatewayID
+	reg           *registrydomain.Registry
+	vault         reconnectVault
+	vaultProvider string
+	connect       *stubConnect
+	r             *credentialResolver
+	calls         atomic.Int64
+	accept        atomic.Bool
+}
+
+func (e *clientChangeEnv) apply() error {
+	return e.r.Apply(principalCtx(&identity.Principal{Subject: "ana"}), mcpConsumer(e.gw), e.reg, &Target{})
+}
+
+// newClientChangeEnv stores a grant issued to issuedTo on a Gmail server whose
+// client is "id", behind a token endpoint that refuses it until accept is set.
+func newClientChangeEnv(t *testing.T, registration registrydomain.MCPClientRegistration, issuedTo string, logger *slog.Logger) *clientChangeEnv {
+	t.Helper()
+	env := &clientChangeEnv{gw: ids.New[ids.GatewayKind]()}
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		env.calls.Add(1)
+		if env.accept.Load() {
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fresh", "refresh_token": "refresh", "expires_in": 3600})
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "unauthorized_client", "error_description": "Unauthorized"})
+	}))
+	t.Cleanup(idp.Close)
+
+	auth := &registrydomain.MCPAuth{
+		Mode: registrydomain.MCPAuthModeForwarded, Provider: "com.google.workspace/gmail", ClientID: "id",
+		AuthorizeURL: "https://accounts.google.com/a", TokenURL: idp.URL,
+	}
+	if registration == registrydomain.RegistrationAuto {
+		auth = &registrydomain.MCPAuth{Mode: registrydomain.MCPAuthModeForwarded, Provider: "com.google.workspace/gmail", Registration: registration}
+	}
+	env.reg = regWithAuth(env.gw, auth)
+	env.reg.Name = "Gmail"
+	env.vaultProvider = registrydomain.ForwardedVaultProvider(env.reg)
+	env.vault = reconnectVault{&memVault{}}
+	cred, err := vaultdomain.NewCredential(env.gw, "ana", env.vaultProvider, "ana@acme.test", "old", "refresh", nil, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred.OAuthClientID = issuedTo
+	_ = env.vault.Upsert(context.Background(), cred)
+	env.connect = &stubConnect{ticket: "reconnect", refreshCfg: &registrydomain.MCPAuth{Provider: "com.google.workspace/gmail", ClientID: "id", ClientSecret: "current", TokenURL: idp.URL}}
+	if logger == nil {
+		logger = discardLogger()
+	}
+	r, ok := NewCredentialResolver(nil, env.vault, env.connect, infraoauth.NewProviderClient(nil), logger).(*credentialResolver)
+	if !ok {
+		t.Fatal("NewCredentialResolver did not return *credentialResolver")
+	}
+	env.r = r
+	return env
 }

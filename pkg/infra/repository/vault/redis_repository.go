@@ -114,8 +114,9 @@ type storedCredential struct {
 	PrincipalSub string        `json:"principal_sub"`
 	Provider     string        `json:"provider"`
 	AccountRef   string        `json:"account_ref"`
-	// OAuthClientID is the dynamic client the grant was issued to. Empty means
-	// it was issued before the id was stored. A gateway replica that predates
+	// OAuthClientID is the client the grant was issued to, dynamic or entered
+	// by an administrator. Empty means it was issued before the id was stored.
+	// A gateway replica that predates
 	// this field drops it when it re-marshals the JSON. That absence must not
 	// grow a fallback that picks a different client: refresh keeps the client
 	// the slot already selected. Every replica has to run this version before

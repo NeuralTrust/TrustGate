@@ -1,2 +1,0 @@
-// Reserved for B.x use-cases (creators, updaters, queries) consuming pkg/domain.
-// See .agents/AGENTS.md for the hexagonal layer responsibilities.

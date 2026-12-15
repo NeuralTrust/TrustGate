@@ -4,9 +4,8 @@ Back to the [README](../README.md).
 
 ## Create a gateway, a provider and an application
 
-These are the steps that [`first-request.sh`](../examples/curl-first-request/first-request.sh)
-automates, run one at a time. They need `curl`, `jq` and Python with PyJWT
-(`pip install pyjwt`), and `OPENAI_API_KEY` exported in your shell.
+The steps [`first-request.sh`](../examples/curl-first-request/first-request.sh)
+automates. Needs `curl`, `jq`, Python with PyJWT (`pip install pyjwt`) and `OPENAI_API_KEY` exported.
 
 ```bash
 make up
@@ -69,5 +68,4 @@ PY
 )
 ```
 
-The full reference is the [Admin API documentation](https://docs.neuraltrust.ai/trustgate/api)
-and the generated spec in [`openapi.json`](openapi.json).
+Full reference: [Admin API documentation](https://docs.neuraltrust.ai/trustgate/api), [`openapi.json`](openapi.json).
