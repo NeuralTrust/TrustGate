@@ -51,17 +51,19 @@ type ServiceVerifier struct {
 	v *Verifier
 }
 
-// NewService builds a verifier for service tokens. cfg.Audience is the service name:
-// the token must carry the single audience "<Audience>:service".
+// Service returns the service-token verifier that shares v's JWKS cache. The token must
+// carry the single audience "<Audience>:service".
+func (v *Verifier) Service() *ServiceVerifier {
+	return &ServiceVerifier{v: &Verifier{parser: v.svc, cache: v.cache}}
+}
+
+// NewService builds a service-token verifier with its own JWKS cache; prefer Verifier.Service.
 func NewService(cfg Config) (*ServiceVerifier, error) {
-	if cfg.Audience == "" {
-		return nil, errors.New("verify: Issuer, Audience and JWKSURL are required")
-	}
-	p, cache, err := build(cfg, cfg.Audience+serviceAudSuffix)
+	v, err := New(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &ServiceVerifier{v: &Verifier{parser: p, cache: cache}}, nil
+	return v.Service(), nil
 }
 
 type serviceTokenClaims struct {

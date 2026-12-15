@@ -104,3 +104,21 @@ func TestPeekTokenUse(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceSharesCache(t *testing.T) {
+	key := genKey(t)
+	srv := newJWKSServer(t, map[string]*ecdsa.PublicKey{"k1": &key.PublicKey})
+	uv, err := New(Config{Issuer: testIssuer, Audience: "trustgate", JWKSURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uv.Verify(context.Background(), sign(t, key, "k1", baseClaims())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uv.Service().Verify(context.Background(), sign(t, key, "k1", serviceClaims())); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.hits.Load(); got != 1 {
+		t.Fatalf("hits = %d, want 1", got)
+	}
+}

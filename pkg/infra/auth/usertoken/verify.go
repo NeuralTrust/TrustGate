@@ -44,25 +44,26 @@ type Config struct {
 
 type Verifier struct {
 	parser *jwt.Parser
+	svc    *jwt.Parser // service tokens; same cache
 	cache  *jwksCache
 }
 
 func New(cfg Config) (*Verifier, error) {
-	p, cache, err := build(cfg, cfg.Audience)
+	p, svc, cache, err := build(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &Verifier{parser: p, cache: cache}, nil
+	return &Verifier{parser: p, svc: svc, cache: cache}, nil
 }
 
-// build validates cfg and returns a parser requiring aud, and the JWKS cache it uses.
-func build(cfg Config, aud string) (*jwt.Parser, *jwksCache, error) {
+// build validates cfg and returns the user and service parsers and the JWKS cache they share.
+func build(cfg Config) (*jwt.Parser, *jwt.Parser, *jwksCache, error) {
 	if cfg.Issuer == "" || cfg.Audience == "" || cfg.JWKSURL == "" {
-		return nil, nil, errors.New("verify: Issuer, Audience and JWKSURL are required")
+		return nil, nil, nil, errors.New("verify: Issuer, Audience and JWKSURL are required")
 	}
 	u, err := url.Parse(cfg.JWKSURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, nil, errors.New("verify: JWKSURL must be an absolute http(s) URL")
+		return nil, nil, nil, errors.New("verify: JWKSURL must be an absolute http(s) URL")
 	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 5 * time.Second}
@@ -83,16 +84,18 @@ func build(cfg Config, aud string) (*jwt.Parser, *jwksCache, error) {
 		minRefresh: cfg.MinRefreshInterval,
 		now:        time.Now,
 	}
-	parser := jwt.NewParser(
-		jwt.WithValidMethods([]string{algES256}),
-		jwt.WithIssuer(cfg.Issuer),
-		jwt.WithAudience(aud),
-		jwt.WithExpirationRequired(),
-		jwt.WithIssuedAt(),
-		jwt.WithLeeway(cfg.Leeway),
-		jwt.WithTimeFunc(func() time.Time { return cache.now() }),
-	)
-	return parser, cache, nil
+	parser := func(aud string) *jwt.Parser {
+		return jwt.NewParser(
+			jwt.WithValidMethods([]string{algES256}),
+			jwt.WithIssuer(cfg.Issuer),
+			jwt.WithAudience(aud),
+			jwt.WithExpirationRequired(),
+			jwt.WithIssuedAt(),
+			jwt.WithLeeway(cfg.Leeway),
+			jwt.WithTimeFunc(func() time.Time { return cache.now() }),
+		)
+	}
+	return parser(cfg.Audience), parser(cfg.Audience + serviceAudSuffix), cache, nil
 }
 
 type tokenClaims struct {

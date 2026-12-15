@@ -240,11 +240,7 @@ func API(c *container.Container) error {
 		if err != nil {
 			return nil, fmt.Errorf("user token verifier: %w", err)
 		}
-		serviceTokenVerifier, err := usertoken.NewService(tokenCfg)
-		if err != nil {
-			return nil, fmt.Errorf("service token verifier: %w", err)
-		}
-		return mw.WithUserTokens(userVerifier).WithServiceTokens(serviceTokenVerifier), nil
+		return mw.WithUserTokens(userVerifier).WithServiceTokens(userVerifier.Service()), nil
 	}); err != nil {
 		return err
 	}
