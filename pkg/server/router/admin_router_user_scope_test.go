@@ -103,6 +103,33 @@ func TestAdminRouterUserTokenWithoutScopesIsDeniedEverywhere(t *testing.T) {
 	require.Greater(t, guarded, 40, "the walk must reach the admin routes")
 }
 
+// Every route on a gateway checks the gateway's tenant: a user token with every
+// scope from another tenant must not get past it on any of them.
+func TestAdminRouterUserTokenFromAnotherTenantIsDeniedOnEveryGatewayRoute(t *testing.T) {
+	all := []string{"gateways:write", "llm-store:write", "mcp:write", "activity:read", "analytics:read"}
+	app := userScopeApp(t, all, false)
+	checked := 0
+	for _, r := range app.GetRoutes(true) {
+		if !strings.Contains(r.Path, ":gateway_id") {
+			continue
+		}
+		switch r.Method {
+		case fiber.MethodGet, fiber.MethodPost, fiber.MethodPut, fiber.MethodDelete, fiber.MethodPatch:
+		default:
+			continue
+		}
+		path := concretePath(r.Path)
+		if status(t, app, r.Method, path, "") != http.StatusUnauthorized {
+			continue // not behind the admin auth
+		}
+		checked++
+		t.Run(r.Method+" "+r.Path, func(t *testing.T) {
+			require.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, status(t, app, r.Method, path, es256Token))
+		})
+	}
+	require.Greater(t, checked, 40, "the walk must reach the gateway routes")
+}
+
 // Routes that act on another person refuse a user token whatever its scopes.
 func TestAdminRouterUserTokenCannotActOnAnotherPerson(t *testing.T) {
 	app := userScopeApp(t, []string{"gateways:admin", "llm-store:admin", "mcp:admin"}, true)

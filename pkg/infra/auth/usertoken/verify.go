@@ -134,6 +134,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
 	}
 
 	c := &Claims{
+		Issuer:         tc.Issuer,
 		Subject:        tc.Subject,
 		Email:          tc.Email,
 		TenantID:       tc.TenantID,

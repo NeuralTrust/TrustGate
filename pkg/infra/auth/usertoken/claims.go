@@ -39,6 +39,7 @@ type Deployment struct {
 }
 
 type Claims struct {
+	Issuer         string // verified iss
 	Subject        string
 	Email          string
 	TenantID       string

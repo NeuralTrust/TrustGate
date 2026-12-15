@@ -66,6 +66,10 @@ func NewBaseServer(name, addr string, cfg config.ServerConfig, logger *slog.Logg
 
 	r.Server().MaxConnsPerIP = 1024
 	r.Server().ReadBufferSize = 8192
+	if name == "admin" {
+		// Headroom over the 8 KiB user token so it still reaches the verifier.
+		r.Server().ReadBufferSize = 16 * 1024
+	}
 	r.Server().WriteBufferSize = 8192
 	r.Server().GetOnly = false
 	r.Server().NoDefaultServerHeader = true

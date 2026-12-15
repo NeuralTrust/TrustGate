@@ -42,15 +42,32 @@ func NewAdminAuthzMiddleware(logger *slog.Logger, gateways appgateway.Finder) *A
 // enforces, in order: the service credential's gateway binding, the scope for
 // the resource and method, and the tenant that owns the gateway.
 func (m *AdminAuthzMiddleware) RequireGatewayAccess(resource AdminResource) fiber.Handler {
-	return m.requireGatewayAccess(resource, userScopeFamilies[resource])
+	return m.guard(resource, "", true, userScopeFamilies[resource])
 }
 
 // RequireStoreGatewayAccess is RequireGatewayAccess for the MCP Store group. A
 // service credential is checked on registries; a scoped user token needs mcp or
 // llm-store here, and each route then asks for its own family through
-// RequireUserScope.
+// RequireStoreScope, which also checks the tenant.
 func (m *AdminAuthzMiddleware) RequireStoreGatewayAccess() fiber.Handler {
-	return m.requireGatewayAccess(ResourceRegistries, ScopeFamilyMCP, ScopeFamilyLLMStore)
+	return m.guard(ResourceRegistries, "", false, ScopeFamilyMCP, ScopeFamilyLLMStore)
+}
+
+// RequireStoreScope ends the Store guard on every Store route: the family's
+// exact scope first, so a token without it is refused before any lookup, then
+// the gateway's tenant.
+func (m *AdminAuthzMiddleware) RequireStoreScope(family string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.UserScoped && !identity.AllowsScope(userScope(family, c.Method())) {
+			return m.forbidden(c, identity, "missing scope "+userScope(family, c.Method()))
+		}
+		gatewayID, err := httpio.ParseGatewayID(c)
+		if err != nil {
+			return httpio.WriteError(c, err)
+		}
+		return m.requireOwnership(c, identity, gatewayID)
+	}
 }
 
 // RequireUserScope guards a route for scoped user tokens only: it needs the
@@ -92,7 +109,15 @@ func userScopeAllowed(identity AdminIdentity, method string, families ...string)
 	return false
 }
 
-func (m *AdminAuthzMiddleware) requireGatewayAccess(resource AdminResource, families ...string) fiber.Handler {
+// RequireReadAccess is RequireGatewayAccess for a POST that only reads, such as
+// testing a secret: the route declares the read, whatever the method or path.
+func (m *AdminAuthzMiddleware) RequireReadAccess(resource AdminResource) fiber.Handler {
+	return m.guard(resource, fiber.MethodGet, true, userScopeFamilies[resource])
+}
+
+// guard runs the checks that need no lookup, then tenant ownership when owned
+// is set. userMethod overrides the method a scoped user token is checked as.
+func (m *AdminAuthzMiddleware) guard(resource AdminResource, userMethod string, owned bool, families ...string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
 		gatewayID, err := httpio.ParseGatewayID(c)
@@ -109,25 +134,28 @@ func (m *AdminAuthzMiddleware) requireGatewayAccess(resource AdminResource, fami
 			}
 		}
 
-		if !userScopeAllowed(identity, userMethod(c, resource), families...) {
+		method := userMethod
+		if method == "" {
+			method = c.Method()
+		}
+		if !userScopeAllowed(identity, method, families...) {
 			return m.forbidden(c, identity, "missing user scope for "+string(resource))
 		}
 
-		if identity.Kind == AdminIdentityPlatform {
+		if !owned {
 			return c.Next()
 		}
-
-		return m.requireOwnedGateway(c, identity, gatewayID)
+		return m.requireOwnership(c, identity, gatewayID)
 	}
 }
 
-// userMethod is the method a scoped user token is checked as: testing a secret
-// is a POST that only reads.
-func userMethod(c *fiber.Ctx, resource AdminResource) string {
-	if resource == ResourceSecretStores && c.Method() == fiber.MethodPost && strings.HasSuffix(c.Path(), "/test") {
-		return fiber.MethodGet
+// requireOwnership lets a platform identity through and checks the tenant of
+// everyone else.
+func (m *AdminAuthzMiddleware) requireOwnership(c *fiber.Ctx, identity AdminIdentity, gatewayID ids.GatewayID) error {
+	if identity.Kind == AdminIdentityPlatform {
+		return c.Next()
 	}
-	return c.Method()
+	return m.requireOwnedGateway(c, identity, gatewayID)
 }
 
 // RequireGatewayCollectionAccess guards the /v1/gateways collection and the
