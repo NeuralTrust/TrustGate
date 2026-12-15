@@ -177,6 +177,7 @@ func TestAdminAuth_UserToken_ValidBuildsHumanIdentity(t *testing.T) {
 	require.Equal(t, middleware.AdminIdentityHuman, a.gotID.Kind)
 	require.Equal(t, "tenant-1", a.gotID.TenantID)
 	require.Equal(t, "user-1", a.gotID.Subject)
+	require.Equal(t, userIssuer, a.gotID.Issuer)
 	require.Equal(t, "u@example.com", a.gotID.Email)
 	require.Equal(t, []string{"gateways:read", "llm-store:read"}, a.gotID.Scopes)
 	require.True(t, a.gotID.UserScoped)
