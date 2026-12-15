@@ -19,12 +19,12 @@ import (
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/database"
-	_ "github.com/NeuralTrust/TrustGate/pkg/infra/database/migrations"
 	authrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/auth"
 	repo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/consumer"
 	gatewayrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/gateway"
 	outboxrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/outbox"
 	registryrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/registry"
+	"github.com/NeuralTrust/TrustGate/tests/functional/repositories/internal/pgtest"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -76,8 +76,7 @@ func setupRepoInTimeZone(t *testing.T, timeZone string) fixture {
 	}
 
 	conn := &database.Connection{Pool: pool}
-	manager := database.NewMigrationsManager(pool)
-	if err := manager.ApplyPending(ctx); err != nil {
+	if err := pgtest.ApplyMigrations(pool); err != nil {
 		pool.Close()
 		t.Fatalf("apply migrations: %v", err)
 	}
