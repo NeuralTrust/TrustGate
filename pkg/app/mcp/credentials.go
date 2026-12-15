@@ -416,9 +416,9 @@ func (r *credentialResolver) reportClientChange(reg *registrydomain.Registry, ga
 	if _, seen := r.clientChanges.LoadOrStore(reg.ID.String()+"|"+clientID, struct{}{}); seen {
 		return
 	}
-	r.logger.Error("mcp credentials: the server's OAuth client was rejected for a grant issued to its previous client; people reconnect, and an administrator checks the client ID if reconnecting fails",
+	r.logger.Error("mcp credentials: the server's OAuth client was rejected; an administrator must update its client ID or secret",
 		"registry", reg.Name, "registry_id", reg.ID.String(), "gateway_id", gatewayID.String(),
-		"provider", provider, "oauth_error", invalidClientCode(err))
+		"provider", provider, "oauth_error", invalidClientCode(err), "cause", ConsentCauseGrantClientChanged)
 }
 
 func (r *credentialResolver) forgetRejectedDynamicClient(

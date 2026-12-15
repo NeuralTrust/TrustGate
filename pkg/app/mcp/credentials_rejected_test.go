@@ -340,7 +340,8 @@ func TestCredentialResolver_AClientChangeIsReportedOncePerClient(t *testing.T) {
 	if got := strings.Count(logged.String(), "OAuth client was rejected"); got != 1 {
 		t.Fatalf("administrator ERROR logged %d times, want once for the server's client:\n%s", got, logged.String())
 	}
-	if !strings.Contains(logged.String(), `"level":"ERROR"`) || !strings.Contains(logged.String(), `"registry":"Gmail"`) {
+	if !strings.Contains(logged.String(), `"level":"ERROR"`) || !strings.Contains(logged.String(), `"registry":"Gmail"`) ||
+		!strings.Contains(logged.String(), `"cause":"grant_client_changed"`) {
 		t.Fatalf("log = %s, want an ERROR naming the server", logged.String())
 	}
 
