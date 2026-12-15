@@ -39,6 +39,18 @@ for another axis, add it with `axis_hint` and keep going — do not expand on it
 
 Use `trustgate-rules.md`. Flag only violations introduced by the diff. Each finding cites the rule source.
 
+For TrustGate app use cases, preserve the `New<Iface>` constructor returning the interface as specified in `AGENTS.md`. A `dig.Name` label selects a provider instance and does not establish a named constructor.
+
+### Go named constructors and functional options
+
+This is a mandatory review convention for Go. Trace every affected service, use case, handler, plugin and worker from its constructor through DI providers, registries and production and test callers. Check changes to calls even when the constructor itself is unchanged.
+
+- **Named constructors.** Require a specific `New<ServiceName>` or `New<InterfaceName>` such as `NewQuotaService`. Flag generic `New` or `NewService`, direct service literals that bypass initialization and anonymous factories that hide construction. Use a named adapter when a registry or DI framework needs a different signature. Preserve the package's return contract.
+- **Functional options.** Keep required dependencies explicit. Require `opts ...Option` and meaningful `WithX` functions for optional configuration. Look for positional `nil`, boolean switches, long optional argument lists, chained setters and private field writes after construction. Do not invent options for a service with no optional behavior.
+- **Initialization and ownership.** Trace defaults, then option application, then validation before publication or starting goroutines. Check that providers actually forward options, constructor errors reach the caller, and one instance cannot mutate another's configuration. Check nil, repeated or conflicting options where supported.
+- **Behavioral tests.** Verify the default path, overrides, invalid inputs and independent instances where applicable. For example, replace `p.now = fakeNow` with `NewQuotaService(store, WithClock(fakeNow))` and test observable expiry. Check production and test wiring against the same constructor.
+- **Findings.** Cite the changed call or definition and the actual constructor. Give a concrete replacement signature and call site. Group repeated uses of one root cause. Report convention gaps even without a runtime failure as 🔵. Apply the normal severity rules to demonstrated failures and separate untouched debt.
+
 ## 4. Corner cases
 
 Enumerate inputs the author probably did not test and trace them through the changed code:

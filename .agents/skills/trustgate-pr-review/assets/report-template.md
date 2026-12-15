@@ -11,6 +11,8 @@ Base `{base}` · {n_files} files · +{added}/−{removed} (non-generated)
 ### Evidence
 | Check | Result |
 |---|---|
+| Go named constructors | Pass / finding / out of scope / unverified. Cite a constructor or changed caller, or explain why the check could not apply or run. |
+| Go functional options | Pass / finding / out of scope / unverified. Cite the optional behavior and how callers configure it, or explain why the check could not apply or run. |
 | go build | ✅ / ❌ {first error} |
 | go vet (+ functional tag) | … |
 | go test -race (changed pkgs) | … |
@@ -26,7 +28,7 @@ Base `{base}` · {n_files} files · +{added}/−{removed} (non-generated)
 …same shape…
 
 ### 🔵 Nits
-- [{file}:{line}]({file}:{line}) — {summary}
+- [{file}:{line}]({file}:{line}) — {summary}. {fix}
 
 ### Pre-existing (not blocking)
 - …
@@ -40,5 +42,7 @@ Base `{base}` · {n_files} files · +{added}/−{removed} (non-generated)
 | 4 Corner cases | … |
 | 5 Anti-patterns & SOLID | … |
 ```
+
+Always include both Go evidence rows, even when the review finds no issues. For Go construction findings at any severity, include the proposed constructor signature and a representative call. Keep naming and options outcomes separate even if they share one fix.
 
 Verdict rule: any CONFIRMED 🔴 → REQUEST CHANGES; only 🟡 or PLAUSIBLE 🔴 → APPROVE WITH FIXES; otherwise APPROVE.
