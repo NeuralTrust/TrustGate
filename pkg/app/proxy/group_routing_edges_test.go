@@ -119,10 +119,11 @@ func TestForward_PluginModelRewriteFailsOverOnTheRegistryChain(t *testing.T) {
 
 func TestForward_ResponsesCallsAreGroupedOnlyWhenStateless(t *testing.T) {
 	tests := []struct {
-		name    string
-		body    string
-		session string
-		want    servedCall
+		name      string
+		body      string
+		session   string
+		generated bool
+		want      servedCall
 	}{
 		{name: "store omitted is stored upstream", body: `{"model":"` + groupModelWest + `","input":"hi"}`,
 			want: servedCall{registry: "west", upstream: ""}},
@@ -132,6 +133,8 @@ func TestForward_ResponsesCallsAreGroupedOnlyWhenStateless(t *testing.T) {
 			want: servedCall{registry: "west", upstream: ""}},
 		{name: "gateway session", body: `{"model":"` + groupModelWest + `","input":"hi","store":false}`, session: "s-1",
 			want: servedCall{registry: "west", upstream: ""}},
+		{name: "session the gateway generated", body: `{"model":"` + groupModelWest + `","input":"hi","store":false}`, session: "s-1", generated: true,
+			want: servedCall{registry: "central", upstream: groupModelCentral}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,9 +148,10 @@ func TestForward_ResponsesCallsAreGroupedOnlyWhenStateless(t *testing.T) {
 				Run(log.record(f)).Return(okResponse(), nil).Once()
 
 			req := &infracontext.RequestContext{
-				Body:         []byte(tc.body),
-				SourceFormat: string(adapter.FormatOpenAIResponses),
-				SessionID:    tc.session,
+				Body:             []byte(tc.body),
+				SourceFormat:     string(adapter.FormatOpenAIResponses),
+				SessionID:        tc.session,
+				SessionGenerated: tc.generated,
 			}
 			_, err := setup.forwarder(invoker).Forward(context.Background(), appproxy.ForwardInput{
 				GatewayID: f.gatewayID, Consumer: f.rc, Request: req,

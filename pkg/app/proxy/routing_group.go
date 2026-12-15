@@ -220,7 +220,7 @@ func requestGroup(
 		return ""
 	}
 	group := rc.Consumer.LBConfig.GroupOf(intent.Model)
-	if group == "" || req.SessionID != "" || req.PreviousResponseID != "" {
+	if group == "" || pinnedSession(req) || req.PreviousResponseID != "" {
 		return ""
 	}
 	if req.IsBedrockNative() {
@@ -233,6 +233,13 @@ func requestGroup(
 		return ""
 	}
 	return group
+}
+
+// pinnedSession reports a request that continues a conversation the client
+// named, which stays on one registry. An id the gateway generated names none:
+// a Responses call's state is read from its body instead.
+func pinnedSession(req *infracontext.RequestContext) bool {
+	return req.SessionID != "" && !req.SessionGenerated
 }
 
 // memberModelRefused reports an attempt on a group member refused for the

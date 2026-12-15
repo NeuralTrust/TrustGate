@@ -174,11 +174,15 @@ type RequestContext struct {
 	ProcessAt           *time.Time
 	IP                  string
 	SessionID           string
-	PreviousResponseID  string
-	Provider            string
-	SourceFormat        string
-	TargetFormat        string
-	ProxyCapability     string
+	// SessionGenerated is true when the gateway minted SessionID for a request
+	// that named no conversation, as it does for every Responses call. Such a
+	// request is not pinned to the registry of an earlier turn.
+	SessionGenerated   bool
+	PreviousResponseID string
+	Provider           string
+	SourceFormat       string
+	TargetFormat       string
+	ProxyCapability    string
 	// BedrockNative is set when the client called a Bedrock Runtime operation
 	// directly; the body is then relayed to Bedrock as received.
 	BedrockNative *BedrockNativeTarget
