@@ -108,6 +108,7 @@ so the vault stores a **refresh_token**; without it the access token dies in
 | Works once, fails ~1h later / "reconnect" | Grant has no `refresh_token` (pre-offline build); **Reconnect** once so Google re-issues offline access |
 | Connect page `invalid_client` / "The provided client secret is invalid" | The registry's client ID and secret are not an active pair in Google Cloud (rotated or deleted secret, secret from another client, stray space). The log line is `the server's OAuth client was rejected` with the registry's name; the page and `trustgate_access` say an administrator must update it. Each gateway has its own registry: update every one that uses this client |
 | Google answers 401 to a just-refreshed token | The grant no longer opens the server (scopes changed or access revoked). TrustGate marks the account for reconnect (`credential_rejected`; the Store and the agent show the server as waiting on the person); `trustgate_access` with `connect` gives the link |
+| Reconnect asked after the server's client ID changed (`grant_client_changed`) | The grant was issued to the previous client and Google refuses it to the new one (`invalid_client` / `unauthorized_client`). The grant is kept: the person reconnects, or setting the previous client ID back restores it. Each replica logs `the server's OAuth client was rejected` with `cause=grant_client_changed` once per server and client ID; if reconnecting then stops on Google's own error page, check that the new client ID exists in Google Cloud |
 
 ### Rotating the client secret
 
