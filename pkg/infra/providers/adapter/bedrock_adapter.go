@@ -1015,12 +1015,12 @@ func (a *BedrockAdapter) DecodeStreamChunk(chunk []byte) (*CanonicalStreamChunk,
 	if !valid || len(fields) == 0 {
 		return invalidStreamEvent("Bedrock"), nil
 	}
-	if decodeStreamError(fields["error"]) != nil {
-		return failedStreamEvent("Bedrock"), nil
+	if e := decodeStreamError(fields["error"]); e != nil {
+		return failedStreamEvent("Bedrock", e.Cause), nil
 	}
 	for _, key := range []string{"internalServerException", "modelStreamErrorException", "validationException", "throttlingException", "serviceUnavailableException", "modelTimeoutException"} {
 		if _, exists := fields[key]; exists {
-			return failedStreamEvent("Bedrock"), nil
+			return failedStreamEvent("Bedrock", key), nil
 		}
 	}
 	if !validBedrockStreamFields(fields) {

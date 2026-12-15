@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"time"
 
+	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
@@ -200,6 +201,42 @@ func countedTokens(cfg *config, usage *adapter.CanonicalUsage) int {
 	}
 }
 
+// resolveRates prices a call. When the attempt sent a model other than the
+// client's (a group member), that model, and what it resolves to, are priced
+// through every tier (custom pricing, registry override, catalog) first; the
+// request's other names (the client's, the served one) are tried only when it
+// has no price. memberUnpriced reports that the member's own model had no
+// price at charge time, including an ARN whose lookup had not resolved yet.
+func resolveRates(
+	ctx context.Context,
+	resolver appcatalog.PricingResolver,
+	custom map[string]llmcost.CustomPrice,
+	overlay *llmcost.RegistryRates,
+	provider string,
+	req *infracontext.RequestContext,
+	models ...string,
+) (rates llmcost.Rates, found, memberUnpriced bool) {
+	if req != nil && req.UpstreamModel != "" {
+		if rates, ok := llmcost.Resolve(ctx, resolver, custom, overlay, provider, req.UpstreamModel, req.ResolvedModel); ok {
+			return rates, true, false
+		}
+		memberUnpriced = true
+	}
+	rates, found = llmcost.Resolve(ctx, resolver, custom, overlay, provider, models...)
+	return rates, found, memberUnpriced
+}
+
+// memberPriced refuses, under a blocking dollar budget, a call whose group
+// member sends a model with no price, as the gate refuses the client's own.
+func (p *Plugin) memberPriced(ctx context.Context, cfg *config, req *infracontext.RequestContext, model string) error {
+	_, _, memberUnpriced := resolveRates(ctx, p.pricing, cfg.CustomPricing, llmcost.RatesFromDomain(req.RegistryPricing), req.Provider, req,
+		model, req.RequestedModel, resolvedModel(req))
+	if memberUnpriced {
+		return modelUnpricedError(req.UpstreamModel)
+	}
+	return nil
+}
+
 func resolvedModel(req *infracontext.RequestContext) string {
 	if req == nil {
 		return ""
@@ -285,6 +322,11 @@ func (p *Plugin) budgetGate(
 			setTokenExtras(event, data)
 			return nil, modelUnpricedError(model)
 		}
+	}
+	if cfg.refusesUnpriced() && appplugins.Blocks(mode) && req != nil {
+		req.MemberPriceGuards.Add(func(ctx context.Context, r *infracontext.RequestContext) error {
+			return p.memberPriced(ctx, cfg, r, model)
+		})
 	}
 
 	failsClosed := cfg.keyPartitioned() && appplugins.Blocks(mode)
@@ -566,7 +608,8 @@ func (p *Plugin) accrueDollars(
 	if req != nil {
 		overlay = llmcost.RatesFromDomain(req.RegistryPricing)
 	}
-	rates, found := llmcost.Resolve(ctx, p.pricing, cfg.CustomPricing, overlay, provider, model, servedModel, requested, resolvedModel(req))
+	rates, found, memberUnpriced := resolveRates(ctx, p.pricing, cfg.CustomPricing, overlay, provider, req,
+		model, servedModel, requested, resolvedModel(req))
 	if !found {
 		slog.Warn("token_rate_limiter: unpriced model in dollar budget, accruing zero",
 			slog.String("provider", provider),
@@ -596,6 +639,9 @@ func (p *Plugin) accrueDollars(
 	if len(windows) == 0 {
 		return &appplugins.Result{}, nil
 	}
+	if memberUnpriced {
+		p.unpriced.note(ctx, slog.Default(), PluginName, req, p.now())
+	}
 	primary := windows[primaryWindowIndex(windows)]
 
 	var primaryTotal int64
@@ -603,10 +649,11 @@ func (p *Plugin) accrueDollars(
 		total, err := recordScript.Run(ctx, p.redis, []string{w.key}, micros, w.windowSec).Int64()
 		if err != nil {
 			failData := TokenRateLimiterData{
-				Provider:     provider,
-				Model:        model,
-				Unit:         unitDollars,
-				CostMicroUSD: micros,
+				Provider:       provider,
+				Model:          model,
+				Unit:           unitDollars,
+				CostMicroUSD:   micros,
+				MemberUnpriced: memberUnpriced,
 			}
 			return p.counterUnavailable(ctx, policy.StagePostResponse, mode, event, failData, "record_cost", err)
 		}
@@ -624,6 +671,7 @@ func (p *Plugin) accrueDollars(
 		Unit:             unitDollars,
 		CostMicroUSD:     micros,
 		ConsumedMicroUSD: primaryTotal,
+		MemberUnpriced:   memberUnpriced,
 	})
 	return &appplugins.Result{StatusCode: http.StatusOK}, nil
 }

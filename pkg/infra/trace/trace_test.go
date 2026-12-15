@@ -343,3 +343,41 @@ func TestSpan_MCPPolicyScopeAbsentUntilStamped(t *testing.T) {
 	assert.Equal(t, trace.MCPPolicyScope{}, *attrs.PolicyScope,
 		"an empty decision is still a decision: zero scoped policies were evaluated")
 }
+
+func TestRequestTrace_ObserversWriteTheServedAttempt(t *testing.T) {
+	rt := trace.New("t", trace.Metadata{})
+	relayed := rt.StartSpan(trace.SpanLLM, "west")
+	relayed.LLM.RegistryID = "west"
+	relayed.MarkRelayed()
+	later := rt.StartSpan(trace.SpanLLM, "central")
+	later.LLM.RegistryID = "central"
+
+	rt.ObserveLLMUsage(&adapter.CanonicalUsage{TotalTokens: 7})
+	rt.ObserveLLMResult("model-west", "stop")
+	rt.ObserveLLMTurnID("turn-1")
+
+	served, ok := rt.ServedLLMAttrs()
+	require.True(t, ok)
+	assert.Equal(t, "west", served.RegistryID)
+	require.NotNil(t, served.Usage)
+	assert.Equal(t, 7, served.Usage.TotalTokens)
+	assert.Equal(t, "model-west", served.Model)
+	assert.Equal(t, "stop", served.FinishReason)
+	assert.Equal(t, "turn-1", served.TurnID)
+
+	untouched, _ := later.LLMAttrsCopy()
+	assert.Nil(t, untouched.Usage, "the later attempt is not the one reported")
+	assert.Empty(t, untouched.TurnID)
+}
+
+func TestRequestTrace_ObserversWriteTheLastAttemptWithoutARelay(t *testing.T) {
+	rt := trace.New("t", trace.Metadata{})
+	rt.StartSpan(trace.SpanLLM, "first").LLM.RegistryID = "first"
+	rt.StartSpan(trace.SpanLLM, "last").LLM.RegistryID = "last"
+	rt.ObserveLLMTurnID("turn-1")
+
+	served, ok := rt.ServedLLMAttrs()
+	require.True(t, ok)
+	assert.Equal(t, "last", served.RegistryID)
+	assert.Equal(t, "turn-1", served.TurnID)
+}

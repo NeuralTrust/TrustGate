@@ -93,6 +93,10 @@ const (
 	// ConsentCauseCredentialRejected: the upstream refused an access token
 	// right after it was refreshed, so the grant itself no longer opens it.
 	ConsentCauseCredentialRejected = "credential_rejected" // #nosec G101 -- OAuth cause code, not a secret
+	// ConsentCauseGrantClientChanged: the grant was issued to another OAuth
+	// client than the one the server presents now, and the provider refuses
+	// to refresh it with the new one.
+	ConsentCauseGrantClientChanged = "grant_client_changed"
 )
 
 func (e *ConsentRequiredError) Error() string {
@@ -131,11 +135,18 @@ type credentialResolver struct {
 	ccFlight  singleflight.Group
 	ccCache   sync.Map // key → *ccCacheEntry
 	dead      sync.Map // gateway|subject|provider → deadGrant
+	// clientChanges holds the servers and clients a client-change refusal
+	// was already reported for at ERROR on this replica.
+	clientChanges sync.Map // registry id|client id → struct{}
 }
 
 type deadGrant struct {
 	fingerprint string
 	at          time.Time
+	// clientChanged marks a grant refused because it was issued to another
+	// client than clientID, the server's client at the time.
+	clientChanged bool
+	clientID      string
 }
 
 type ccCacheEntry struct {
@@ -367,15 +378,47 @@ func (r *credentialResolver) rejectedClient(reg *registrydomain.Registry, gatewa
 		reg.MCPTarget.Auth.Registration == registrydomain.RegistrationAuto {
 		return nil
 	}
-	code := "invalid_client"
-	var invalid *appoauth.InvalidClientError
-	if errors.As(err, &invalid) && invalid.Code != "" {
-		code = invalid.Code
-	}
+	code := invalidClientCode(err)
 	r.logger.Error("mcp credentials: the server's OAuth client was rejected; an administrator must update its client ID or secret",
 		"registry", reg.Name, "registry_id", reg.ID.String(), "gateway_id", gatewayID.String(),
 		"provider", provider, "oauth_error", code)
 	return &OAuthClientRejectedError{Server: inventoryServerName(reg), Code: code, Err: err}
+}
+
+func invalidClientCode(err error) string {
+	var invalid *appoauth.InvalidClientError
+	if errors.As(err, &invalid) && invalid.Code != "" {
+		return invalid.Code
+	}
+	return "invalid_client"
+}
+
+// grantIssuedToAnotherClient reports a refresh the provider refused for its
+// client when the grant names a different administrator-entered client than
+// the one presented. A grant that names no client predates the field and is
+// not judged: the refusal stays the administrator's.
+func grantIssuedToAnotherClient(reg *registrydomain.Registry, cred *vaultdomain.Credential, presented *registrydomain.MCPAuth, err error) bool {
+	if !errors.Is(err, appoauth.ErrInvalidClient) || cred == nil || presented == nil || cred.OAuthClientID == "" {
+		return false
+	}
+	auth := reg.ForwardedAuth()
+	if auth == nil || auth.Registration == registrydomain.RegistrationAuto {
+		return false
+	}
+	return cred.OAuthClientID != presented.ClientID
+}
+
+// reportClientChange logs the administrator ERROR once per server and client
+// on this replica. A mistyped new client ID refuses every older grant this
+// way, and a reconnect can stop on the provider's own page before any callback
+// would report it.
+func (r *credentialResolver) reportClientChange(reg *registrydomain.Registry, gatewayID ids.GatewayID, provider, clientID string, err error) {
+	if _, seen := r.clientChanges.LoadOrStore(reg.ID.String()+"|"+clientID, struct{}{}); seen {
+		return
+	}
+	r.logger.Error("mcp credentials: the server's OAuth client was rejected; an administrator must update its client ID or secret",
+		"registry", reg.Name, "registry_id", reg.ID.String(), "gateway_id", gatewayID.String(),
+		"provider", provider, "oauth_error", invalidClientCode(err), "cause", ConsentCauseGrantClientChanged)
 }
 
 func (r *credentialResolver) forgetRejectedDynamicClient(
@@ -458,8 +501,8 @@ func (r *credentialResolver) refreshCredential(
 			}
 		}
 		// A rejected grant recovers on reconnect, never on retry; replaying it only amplifies.
-		if r.grantIsDead(key, cred.RefreshToken) {
-			return nil, errGrantRejected
+		if refused := r.deadGrantRefusal(key, cred.RefreshToken, reg); refused != nil {
+			return nil, refused
 		}
 		refreshCfg, err := r.connect.RefreshAuth(ctx, gatewayID, reg)
 		if err != nil {
@@ -471,6 +514,18 @@ func (r *credentialResolver) refreshCredential(
 		fresh, err := r.provider.Refresh(ctx, refreshCfg, cred.RefreshToken)
 		if err != nil {
 			r.forgetRejectedDynamicClient(ctx, gatewayID, reg, refreshCfg.ClientID, refreshCfg.ClientSlot, err)
+			// The grant is kept: it works again if the server's client is set
+			// back to the one that issued it.
+			if grantIssuedToAnotherClient(reg, cred, refreshCfg, err) {
+				r.logger.Warn("mcp credentials: the grant was issued to another OAuth client than the server's current one; a new authorization replaces it",
+					"registry", reg.Name, "registry_id", reg.ID.String(),
+					"provider", provider, "credential_scope", vaultProvider,
+					"principal_ref", logref.Opaque(subject), "gateway_id", gatewayID.String(),
+					"oauth_error", invalidClientCode(err))
+				r.reportClientChange(reg, gatewayID, provider, configuredClientID(reg), err)
+				r.markGrantClientChanged(key, cred.RefreshToken, configuredClientID(reg))
+				return nil, errGrantClientChanged
+			}
 			if rejected := r.rejectedClient(reg, gatewayID, provider, err); rejected != nil {
 				return nil, rejected
 			}
@@ -557,6 +612,10 @@ func (r *credentialResolver) refreshCredential(
 			return nil, r.consentRequired(ctx, rc, reg, provider, subject,
 				ConsentCauseRefreshRejected,
 				"provider rejected the stored refresh token", attrs...)
+		case errors.Is(err, errGrantClientChanged):
+			return nil, r.consentRequired(ctx, rc, reg, provider, subject,
+				ConsentCauseGrantClientChanged,
+				"stored grant was issued to another OAuth client than the server's current one")
 		case errors.Is(err, errGrantRejected):
 			return nil, r.consentRequired(ctx, rc, reg, provider, subject,
 				ConsentCauseRefreshAlreadyRejected,
@@ -619,29 +678,52 @@ func (r *credentialResolver) requireReconnect(ctx context.Context, cred *vaultdo
 	}
 }
 
-func (r *credentialResolver) grantIsDead(key, refreshToken string) bool {
+// deadGrantRefusal is the error a marked grant answers with, or nil when there
+// is no marker or it went stale.
+func (r *credentialResolver) deadGrantRefusal(key, refreshToken string, reg *registrydomain.Registry) error {
 	value, ok := r.dead.Load(key)
 	if !ok {
-		return false
+		return nil
 	}
 	marker, valid := value.(deadGrant)
 	if !valid {
-		return false
+		return nil
 	}
 	if time.Since(marker.at) >= deadGrantRetryInterval {
 		r.dead.Delete(key)
-		return false
+		return nil
 	}
 	// A different token means the account was reconnected, so the marker is stale.
 	if marker.fingerprint != grantFingerprint(refreshToken) {
 		r.dead.Delete(key)
-		return false
+		return nil
 	}
-	return true
+	if !marker.clientChanged {
+		return errGrantRejected
+	}
+	// The server's client was changed again, maybe back to the one that
+	// issued the grant: the provider has to be asked.
+	if marker.clientID != configuredClientID(reg) {
+		r.dead.Delete(key)
+		return nil
+	}
+	return errGrantClientChanged
 }
 
 func (r *credentialResolver) markGrantDead(key, refreshToken string) {
 	r.dead.Store(key, deadGrant{fingerprint: grantFingerprint(refreshToken), at: time.Now()})
+}
+
+func (r *credentialResolver) markGrantClientChanged(key, refreshToken, clientID string) {
+	r.dead.Store(key, deadGrant{fingerprint: grantFingerprint(refreshToken), at: time.Now(), clientChanged: true, clientID: clientID})
+}
+
+func configuredClientID(reg *registrydomain.Registry) string {
+	auth := reg.ForwardedAuth()
+	if auth == nil {
+		return ""
+	}
+	return strings.TrimSpace(auth.ClientID)
 }
 
 // Fingerprinted so markers and logs never hold the refresh token itself.
@@ -656,6 +738,8 @@ func grantFingerprint(refreshToken string) string {
 var errGrantExhausted = errors.New("mcp credentials: stored grant cannot be refreshed")
 
 var errGrantRejected = errors.New("mcp credentials: stored refresh token was already rejected by the provider")
+
+var errGrantClientChanged = errors.New("mcp credentials: stored grant was issued to another OAuth client")
 
 var errCredentialRefreshUnsupported = errors.New("mcp credentials: auth mode cannot refresh after an upstream rejection")
 

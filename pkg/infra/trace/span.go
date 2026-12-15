@@ -70,6 +70,22 @@ type LLMAttrs struct {
 	// ServedModelLabels are the model display names of the registry that served
 	// this attempt.
 	ServedModelLabels map[string]string
+	// Relayed marks the attempt whose answer the client got when a later
+	// attempt did not replace it, so readers take this attempt as the served
+	// one instead of the last.
+	Relayed bool
+	// Selection is why the load balancer sent this attempt to its route, for a
+	// strategy that explains its choices; Estimate is the route's latency
+	// average it decided on, in EstimateMetric's units.
+	Selection      string
+	Estimate       float64
+	EstimateMetric string
+	// Served marks the attempt whose upstream answer the client got, set only
+	// where the pool explains its routing (lowest-latency).
+	Served bool
+	// ReportsRouting marks an attempt of a pool that reports how it routed
+	// (lowest-latency), whose event then names the model the attempt sent.
+	ReportsRouting bool
 }
 
 type PluginAttrs struct {
@@ -400,6 +416,41 @@ func (s *Span) ensurePlugin() {
 	if s.Plugin == nil {
 		s.Plugin = &PluginAttrs{}
 	}
+}
+
+// MarkServed sets LLMAttrs.Served. It is a no-op on a nil span or a span
+// without LLM attributes.
+func (s *Span) MarkServed() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.LLM != nil {
+		s.LLM.Served = true
+	}
+}
+
+// MarkRelayed sets LLMAttrs.Relayed. It is a no-op on a nil span or a span
+// without LLM attributes.
+func (s *Span) MarkRelayed() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.LLM != nil {
+		s.LLM.Relayed = true
+	}
+}
+
+func (s *Span) llmRelayed() (present, relayed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.LLM == nil {
+		return false, false
+	}
+	return true, s.LLM.Relayed
 }
 
 func (s *Span) LLMAttrsCopy() (LLMAttrs, bool) {

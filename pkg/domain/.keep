@@ -1,2 +1,0 @@
-// Reserved for B.x entities (gateway, backend, consumer, policy, etc.).
-// See .agents/AGENTS.md for the hexagonal layer responsibilities.

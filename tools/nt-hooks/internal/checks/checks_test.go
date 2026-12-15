@@ -153,7 +153,7 @@ func TestClassifySpecPath(t *testing.T) {
 		{"design.md under docs allowed", "docs/architecture/design.md", nil, SpecOptions{}, false},
 		{"openspec under docs still blocked", "docs/openspec/x.md", nil, SpecOptions{}, true},
 		{"readme", "pkg/README.md", nil, SpecOptions{}, false},
-		{"agents.md", ".agents/AGENTS.md", nil, SpecOptions{}, false},
+		{"agents.md", "AGENTS.md", nil, SpecOptions{}, false},
 		{"sdd frontmatter", "notes/plan.md", sdd, SpecOptions{}, true},
 		{"plain frontmatter", "notes/guide.md", plain, SpecOptions{}, false},
 		{"go file", "pkg/spec.go", nil, SpecOptions{}, false},

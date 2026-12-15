@@ -11,8 +11,8 @@ import (
 
 	appsnapshot "github.com/NeuralTrust/TrustGate/pkg/app/configsnapshot"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/database"
-	_ "github.com/NeuralTrust/TrustGate/pkg/infra/database/migrations"
 	repo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/configsnapshotlkg"
+	"github.com/NeuralTrust/TrustGate/tests/functional/repositories/internal/pgtest"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -37,7 +37,7 @@ func setup(t *testing.T) *repo.Repository {
 		pool.Close()
 		t.Fatalf("ping: %v", err)
 	}
-	if err := database.NewMigrationsManager(pool).ApplyPending(ctx); err != nil {
+	if err := pgtest.ApplyMigrations(pool); err != nil {
 		pool.Close()
 		t.Fatalf("apply migrations: %v", err)
 	}

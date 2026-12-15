@@ -19,12 +19,12 @@ import (
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/database"
-	_ "github.com/NeuralTrust/TrustGate/pkg/infra/database/migrations"
 	consumerrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/consumer"
 	gatewayrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/gateway"
 	outboxrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/outbox"
 	repo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/policy"
 	registryrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/registry"
+	"github.com/NeuralTrust/TrustGate/tests/functional/repositories/internal/pgtest"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -62,8 +62,7 @@ func setupRepo(t *testing.T) (*repo.Repository, *gatewayrepo.Repository, *databa
 	}
 
 	conn := &database.Connection{Pool: pool}
-	manager := database.NewMigrationsManager(pool)
-	if err := manager.ApplyPending(ctx); err != nil {
+	if err := pgtest.ApplyMigrations(pool); err != nil {
 		pool.Close()
 		t.Fatalf("apply migrations: %v", err)
 	}

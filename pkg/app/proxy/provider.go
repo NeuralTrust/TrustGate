@@ -15,6 +15,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,7 @@ import (
 const (
 	headerSelectedProvider = "X-Selected-Provider"
 	headerSelectedModel    = "X-Selected-Model"
+	headerSelectedReason   = "X-Selected-Reason"
 	headerContentType      = "Content-Type"
 	contentTypeJSON        = "application/json"
 
@@ -99,6 +101,16 @@ type ProviderResponse struct {
 	// retry and failover checks that read the provider's own wording. Body is
 	// what the client gets (see adapter.ClientErrorBody).
 	upstreamBody []byte
+	// upstreamAnswer is a successful answer's body as the provider sent it, kept
+	// when Body was adapted to the client's format and the provider's body
+	// carried an error. The circuit breaker judges this one, so an error the
+	// provider put in a 2xx body counts the same whatever format the client
+	// speaks; the adaptation may drop it.
+	upstreamAnswer []byte
+	// ending is how a stream built by adaptStream ended, filled in as the
+	// stream is read; nil for a buffered answer and for a native Bedrock
+	// stream, whose frames do not pass through adaptStream.
+	ending *streamEnding
 	// ErrorCode is set on an error the gateway answered in the provider's
 	// place, before any upstream call, so the client reads it as the gateway's.
 	ErrorCode errcode.Code
@@ -253,12 +265,16 @@ func (p *providerInvoker) Invoke(
 
 	usage, model, finishReason, responseID := p.decodeResponseMeta(respBody, prep.targetFormat)
 
+	var upstreamAnswer []byte
 	if prep.crossFormat {
 		adapted, aerr := p.adaptResponseBody(respBody, prep)
 		if aerr != nil {
 			p.logger.Warn("failed to adapt response, returning raw",
 				slog.String("error", aerr.Error()))
 		} else {
+			if carriesErrorKey(respBody) {
+				upstreamAnswer = respBody
+			}
 			respBody = adapted
 		}
 	}
@@ -270,12 +286,13 @@ func (p *providerInvoker) Invoke(
 			bk,
 			prep.sentModel,
 		), prep),
-		Body:         respBody,
-		Usage:        usage,
-		Model:        model,
-		SentModel:    prep.sentModel,
-		FinishReason: finishReason,
-		ResponseID:   responseID,
+		Body:           respBody,
+		Usage:          usage,
+		Model:          model,
+		SentModel:      prep.sentModel,
+		FinishReason:   finishReason,
+		ResponseID:     responseID,
+		upstreamAnswer: upstreamAnswer,
 	}, nil
 }
 
@@ -343,15 +360,17 @@ func (p *providerInvoker) InvokeStream(
 		return nil, clientRequestError(fmt.Errorf("provider completions stream: %w", err))
 	}
 
+	ending := &streamEnding{}
 	stream := adaptStream(seq, p.registry, prep.sourceFormat, prep.targetFormat, p.logger, p.streamObserver(ctx, req),
 		withStreamContext(ctx), withStreamCancel(cancel), withStreamIncludeUsage(adapter.OpenAIChatIncludesUsage(req.Body)),
-		withStreamModel(prep.sentModel), withStreamSignedReasoning(prep.signedReasoning))
+		withStreamModel(prep.sentModel), withStreamSignedReasoning(prep.signedReasoning), withStreamEnding(ending))
 
 	return &ProviderResponse{
 		StatusCode: http.StatusOK,
 		Headers:    withOutputLimitHeader(withSelectionHeaders(streamHeaders(), bk, prep.sentModel), prep),
 		Stream:     stream,
 		SentModel:  prep.sentModel,
+		ending:     ending,
 	}, nil
 }
 
@@ -410,7 +429,7 @@ func (p *providerInvoker) prepare(
 	capability := capabilityFromRequest(req)
 	targetFormat := adapter.ResolveTargetFormatForModel(
 		bk.Provider(), capability, sourceFormat, bk.ProviderOptions(),
-		func() string { return requestedModel(req) })
+		func() string { return cmp.Or(req.UpstreamModel, requestedModel(req)) })
 
 	req.Provider = bk.Provider()
 	req.SourceFormat = string(sourceFormat)
@@ -448,9 +467,16 @@ func (p *providerInvoker) prepare(
 		}
 	}
 
-	body := req.Body
+	// The attempt's model goes into the copy before any model-dependent shaping
+	// (adaptation, provider normalisation), so every step judges the model that
+	// is actually sent; req.Body keeps the client's.
+	source := req.Body
+	if req.UpstreamModel != "" {
+		source = adapter.OverrideModel(req.Body, req.UpstreamModel)
+	}
+	body := source
 	if crossFormat {
-		body, err = p.adaptRequestBody(req.Body, sourceFormat, targetFormat, bk.Provider(), req.DefaultModel, capability)
+		body, err = p.adaptRequestBody(source, sourceFormat, targetFormat, bk.Provider(), req.DefaultModel, capability)
 		if err != nil {
 			var contentErr *adapter.UnsupportedContentError
 			if errors.As(err, &contentErr) {
@@ -467,7 +493,7 @@ func (p *providerInvoker) prepare(
 
 	body = adapter.NormalizeRequestForProvider(bk.Provider(), targetFormat, body)
 	if crossFormat {
-		body = adapter.CarryModel(req.Body, body)
+		body = adapter.CarryModel(source, body)
 	}
 
 	body, err = p.applyModelEnforcement(body, req.AllowedModels, req.DefaultModel)

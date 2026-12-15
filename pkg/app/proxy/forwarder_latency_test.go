@@ -72,7 +72,7 @@ func (s *latencySetup) forwarder(invoker appproxy.ProviderInvoker) appproxy.Forw
 }
 
 func (s *latencySetup) estimate(reg *registrydomain.Registry, metric latencydomain.Metric) (latency.Estimate, bool) {
-	return s.store.Estimate(latency.Key{RegistryID: reg.ID, Model: latencyModel, Metric: metric})
+	return s.store.Estimate(latency.Key{RegistryID: reg.ID, Model: latencyModel, Metric: metric, Window: latencydomain.DefaultWindow})
 }
 
 func (s *latencySetup) markDown(t *testing.T, reg *registrydomain.Registry, since time.Time) {
@@ -139,7 +139,7 @@ func TestForward_LowestLatencyPenalisesTimeouts(t *testing.T) {
 	gatewayID := ids.New[ids.GatewayKind]()
 	bk := backendFor(gatewayID, "openai")
 	rc := lowestLatencyConsumer(gatewayID, bk)
-	key := latency.Key{RegistryID: bk.ID, Model: latencyModel, Metric: latencydomain.MetricE2E}
+	key := latency.Key{RegistryID: bk.ID, Model: latencyModel, Metric: latencydomain.MetricE2E, Window: latencydomain.DefaultWindow}
 	setup.store.Record(key, 100, latencydomain.DefaultWindow)
 
 	invoker := proxymocks.NewProviderInvoker(t)
@@ -179,7 +179,9 @@ func TestForward_LowestLatencyMeasuresStreamsAtTheirEnd(t *testing.T) {
 		consume   int
 		recorded  bool
 		penalised bool
+		inBand    string
 	}{
+		{name: "ended on an in-band upstream error", stream: streamOf(3, -1), consume: -1, inBand: "overloaded_error"},
 		{name: "read to the end", stream: streamOf(3, -1), consume: -1, recorded: true},
 		{name: "abandoned by the client", stream: streamOf(3, -1), consume: 1},
 		{name: "failed midway", stream: streamOf(3, 1), consume: -1},
@@ -193,8 +195,11 @@ func TestForward_LowestLatencyMeasuresStreamsAtTheirEnd(t *testing.T) {
 			rc := lowestLatencyConsumer(gatewayID, bk)
 
 			invoker := proxymocks.NewProviderInvoker(t)
-			invoker.EXPECT().InvokeStream(mock.Anything, mock.Anything, mock.Anything).
-				Return(&appproxy.ProviderResponse{StatusCode: 200, Stream: tc.stream, SentModel: latencyModel}, nil).Once()
+			resp := &appproxy.ProviderResponse{StatusCode: 200, Stream: tc.stream, SentModel: latencyModel}
+			if tc.inBand != "" {
+				resp = appproxy.WithInBandUpstreamError(resp, tc.inBand)
+			}
+			invoker.EXPECT().InvokeStream(mock.Anything, mock.Anything, mock.Anything).Return(resp, nil).Once()
 
 			res, err := setup.forwarder(invoker).Forward(context.Background(), appproxy.ForwardInput{
 				GatewayID: gatewayID, Consumer: rc,
@@ -202,7 +207,7 @@ func TestForward_LowestLatencyMeasuresStreamsAtTheirEnd(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.NotNil(t, res.Stream)
-			key := latency.Key{RegistryID: bk.ID, Model: latencyModel, Metric: latencydomain.MetricE2E}
+			key := latency.Key{RegistryID: bk.ID, Model: latencyModel, Metric: latencydomain.MetricE2E, Window: latencydomain.DefaultWindow}
 			if tc.penalised {
 				setup.store.Record(key, 100, latencydomain.DefaultWindow)
 			}
