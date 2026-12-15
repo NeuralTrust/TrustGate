@@ -245,13 +245,12 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	registries.Delete("/:id", r.deps.DeleteRegistry.Handle)
 
 	if r.deps.SecretStores != nil {
-		stores := gw.Group("/:gateway_id/secret-stores")
-		storesRead := r.deps.AdminAuthz.RequireReadAccess(middleware.ResourceSecretStores)
-		stores.Get("", storesRead, r.deps.SecretStores.Handle)
-		stores.Get("/:name/usages", storesRead, r.deps.SecretStores.Usages)
+		// Every route here only reads, testing a secret included; a write route needs its own guard.
+		stores := gw.Group("/:gateway_id/secret-stores", r.deps.AdminAuthz.RequireReadAccess(middleware.ResourceSecretStores))
+		stores.Get("", r.deps.SecretStores.Handle)
+		stores.Get("/:name/usages", r.deps.SecretStores.Usages)
 		if r.deps.SecretStoreTest != nil {
-			// A POST that only reads, so the route declares the read scope itself.
-			stores.Post("/:name/test", storesRead, r.deps.SecretStoreTest.Handle)
+			stores.Post("/:name/test", r.deps.SecretStoreTest.Handle)
 		}
 	}
 
