@@ -93,6 +93,10 @@ const (
 	// ConsentCauseCredentialRejected: the upstream refused an access token
 	// right after it was refreshed, so the grant itself no longer opens it.
 	ConsentCauseCredentialRejected = "credential_rejected" // #nosec G101 -- OAuth cause code, not a secret
+	// ConsentCauseGrantClientChanged: the grant was issued to another OAuth
+	// client than the one the server presents now, and the provider refuses
+	// to refresh it with the new one.
+	ConsentCauseGrantClientChanged = "grant_client_changed"
 )
 
 func (e *ConsentRequiredError) Error() string {
@@ -367,15 +371,35 @@ func (r *credentialResolver) rejectedClient(reg *registrydomain.Registry, gatewa
 		reg.MCPTarget.Auth.Registration == registrydomain.RegistrationAuto {
 		return nil
 	}
-	code := "invalid_client"
-	var invalid *appoauth.InvalidClientError
-	if errors.As(err, &invalid) && invalid.Code != "" {
-		code = invalid.Code
-	}
+	code := invalidClientCode(err)
 	r.logger.Error("mcp credentials: the server's OAuth client was rejected; an administrator must update its client ID or secret",
 		"registry", reg.Name, "registry_id", reg.ID.String(), "gateway_id", gatewayID.String(),
 		"provider", provider, "oauth_error", code)
 	return &OAuthClientRejectedError{Server: inventoryServerName(reg), Code: code, Err: err}
+}
+
+// invalidClientCode is the provider's error code for a refused client.
+func invalidClientCode(err error) string {
+	var invalid *appoauth.InvalidClientError
+	if errors.As(err, &invalid) && invalid.Code != "" {
+		return invalid.Code
+	}
+	return "invalid_client"
+}
+
+// grantIssuedToAnotherClient reports a refresh the provider refused for its
+// client when the grant names a different administrator-entered client than
+// the one presented. A grant that names no client predates the field and is
+// not judged: the refusal stays the administrator's.
+func grantIssuedToAnotherClient(reg *registrydomain.Registry, cred *vaultdomain.Credential, presented *registrydomain.MCPAuth, err error) bool {
+	if !errors.Is(err, appoauth.ErrInvalidClient) || cred == nil || presented == nil || cred.OAuthClientID == "" {
+		return false
+	}
+	auth := reg.ForwardedAuth()
+	if auth == nil || auth.Registration == registrydomain.RegistrationAuto {
+		return false
+	}
+	return cred.OAuthClientID != presented.ClientID
 }
 
 func (r *credentialResolver) forgetRejectedDynamicClient(
@@ -471,6 +495,18 @@ func (r *credentialResolver) refreshCredential(
 		fresh, err := r.provider.Refresh(ctx, refreshCfg, cred.RefreshToken)
 		if err != nil {
 			r.forgetRejectedDynamicClient(ctx, gatewayID, reg, refreshCfg.ClientID, refreshCfg.ClientSlot, err)
+			// The server's client changed after this grant was issued, and the
+			// provider refuses the old grant to the new client. The person can
+			// authorize the current one. The grant is kept: it still works if
+			// the server's client is set back to the one that issued it.
+			if grantIssuedToAnotherClient(reg, cred, refreshCfg, err) {
+				r.logger.Warn("mcp credentials: the grant was issued to another OAuth client than the server's; the user must reconnect",
+					"provider", provider, "credential_scope", vaultProvider,
+					"principal_ref", logref.Opaque(subject), "gateway_id", gatewayID.String(),
+					"oauth_error", invalidClientCode(err))
+				r.markGrantDead(key, cred.RefreshToken)
+				return nil, errGrantClientChanged
+			}
 			if rejected := r.rejectedClient(reg, gatewayID, provider, err); rejected != nil {
 				return nil, rejected
 			}
@@ -557,6 +593,10 @@ func (r *credentialResolver) refreshCredential(
 			return nil, r.consentRequired(ctx, rc, reg, provider, subject,
 				ConsentCauseRefreshRejected,
 				"provider rejected the stored refresh token", attrs...)
+		case errors.Is(err, errGrantClientChanged):
+			return nil, r.consentRequired(ctx, rc, reg, provider, subject,
+				ConsentCauseGrantClientChanged,
+				"stored grant was issued to another OAuth client than the server's current one")
 		case errors.Is(err, errGrantRejected):
 			return nil, r.consentRequired(ctx, rc, reg, provider, subject,
 				ConsentCauseRefreshAlreadyRejected,
@@ -656,6 +696,8 @@ func grantFingerprint(refreshToken string) string {
 var errGrantExhausted = errors.New("mcp credentials: stored grant cannot be refreshed")
 
 var errGrantRejected = errors.New("mcp credentials: stored refresh token was already rejected by the provider")
+
+var errGrantClientChanged = errors.New("mcp credentials: stored grant was issued to another OAuth client")
 
 var errCredentialRefreshUnsupported = errors.New("mcp credentials: auth mode cannot refresh after an upstream rejection")
 
