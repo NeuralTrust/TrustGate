@@ -46,6 +46,9 @@ type AdminIdentity struct {
 	Subject   string
 	Email     string
 	Scopes    []string
+	// UserScoped marks a user token that carries its own scope grants (the
+	// ES256 token). Its scopes are enforced; console users are not scoped.
+	UserScoped bool
 	// Issuer is the token's iss claim. It attributes the call to the service
 	// that minted the token and is never used for authorization.
 	Issuer string
@@ -58,7 +61,7 @@ func (i AdminIdentity) IsService() bool {
 
 // HasScope reports whether the identity carries the given scope. Non-service
 // identities are user-driven and already authorized by the console, so they are
-// not scope-restricted here.
+// not scope-restricted here; scoped user tokens are checked with AllowsScope.
 func (i AdminIdentity) HasScope(scope string) bool {
 	if !i.IsService() {
 		return true
@@ -69,6 +72,12 @@ func (i AdminIdentity) HasScope(scope string) bool {
 		}
 	}
 	return false
+}
+
+// AllowsScope reports whether a scoped user token grants the scope, where admin
+// implies write and write implies read.
+func (i AdminIdentity) AllowsScope(scope string) bool {
+	return i.UserScoped && grantsScope(i.Scopes, scope)
 }
 
 // StoreAdminIdentity publishes the identity for downstream middleware and
@@ -93,8 +102,13 @@ func StoreAdminIdentity(c *fiber.Ctx, identity AdminIdentity) {
 // need secret_stores:read), the allow_unverified_secret_refs opt-in, and who
 // it is for the audit. Every entity write reads it from the request context.
 func SecretRefCaller(c *fiber.Ctx, identity AdminIdentity) appsecretstore.Caller {
+	mayReference := identity.HasScope(ScopeSecretStoresRead)
+	if identity.UserScoped {
+		// Secret stores are configured under the gateways family.
+		mayReference = identity.AllowsScope(ScopeFamilyGateways + scopeReadSuffix)
+	}
 	return appsecretstore.Caller{
-		MayReference:    identity.HasScope(ScopeSecretStoresRead),
+		MayReference:    mayReference,
 		AllowUnverified: c.QueryBool("allow_unverified_secret_refs"),
 		Actor:           cmp.Or(identity.Email, identity.Subject),
 	}

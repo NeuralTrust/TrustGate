@@ -912,7 +912,7 @@ const docTemplate = `{
                 ]
             },
             "delete": {
-                "description": "Deletes an auth from a gateway.",
+                "description": "Deletes an auth from a gateway. A user token may delete a personal key only when it is its own.",
                 "produces": [
                     "application/json"
                 ],
@@ -950,6 +950,12 @@ const docTemplate = `{
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }

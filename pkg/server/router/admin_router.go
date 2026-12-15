@@ -198,7 +198,7 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	app.Get(DocsPath, fiberSwagger.HandlerDefault)
 
 	if r.deps.RestampTenantEntitlements != nil {
-		tenants := app.Group(TenantsPath, r.deps.AdminAuth.Middleware())
+		tenants := app.Group(TenantsPath, r.deps.AdminAuth.Middleware(), r.deps.AdminAuthz.DenyUserScoped())
 		tenants.Put("/:tenant_id/entitlements", r.deps.RestampTenantEntitlements.Handle)
 	}
 
@@ -208,6 +208,8 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	// its handler: the handlers below trust :gateway_id, so ownership has to be
 	// settled here rather than per aggregate.
 	collection := r.deps.AdminAuthz.RequireGatewayCollectionAccess()
+	// Writes that act on another person are never granted by a user token's scopes.
+	denyUserScoped := r.deps.AdminAuthz.DenyUserScoped()
 	gw.Post("", collection, r.deps.CreateGateway.Handle)
 	gw.Get("", collection, r.deps.ListGateway.Handle)
 	gw.Get("/:id", collection, r.deps.GetGateway.Handle)
@@ -232,9 +234,10 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	}
 	if r.deps.RegistryUserHeaders != nil {
 		registries.Get("/:id/user-headers", r.deps.RegistryUserHeaders.List)
-		registries.Put("/:id/user-headers/values", r.deps.RegistryUserHeaders.Import)
-		registries.Delete("/:id/user-headers/values", r.deps.RegistryUserHeaders.Reset)
-		registries.Post("/:id/user-headers/links", r.deps.RegistryUserHeaders.Link)
+		// Writing, resetting or linking other people's values is the console's.
+		registries.Put("/:id/user-headers/values", denyUserScoped, r.deps.RegistryUserHeaders.Import)
+		registries.Delete("/:id/user-headers/values", denyUserScoped, r.deps.RegistryUserHeaders.Reset)
+		registries.Post("/:id/user-headers/links", denyUserScoped, r.deps.RegistryUserHeaders.Link)
 	}
 	registries.Post("/:id/agent-card/refresh", r.deps.AgentCard.Refresh)
 	registries.Post("/:id/agent-card/approve", r.deps.AgentCard.Approve)
@@ -242,7 +245,8 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	registries.Delete("/:id", r.deps.DeleteRegistry.Handle)
 
 	if r.deps.SecretStores != nil {
-		stores := gw.Group("/:gateway_id/secret-stores", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceSecretStores))
+		// Every route here only reads, testing a secret included; a write route needs its own guard.
+		stores := gw.Group("/:gateway_id/secret-stores", r.deps.AdminAuthz.RequireReadAccess(middleware.ResourceSecretStores))
 		stores.Get("", r.deps.SecretStores.Handle)
 		stores.Get("/:name/usages", r.deps.SecretStores.Usages)
 		if r.deps.SecretStoreTest != nil {
@@ -272,8 +276,9 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	consumers.Delete("/:id", r.deps.DeleteConsumer.Handle)
 	consumers.Post("/:id/registries/:registry_id", r.deps.ConsumerAssociation.AttachRegistry)
 	consumers.Delete("/:id/registries/:registry_id", r.deps.ConsumerAssociation.DetachRegistry)
-	consumers.Post("/:id/auths/:auth_id", r.deps.ConsumerAssociation.AttachAuth)
-	consumers.Delete("/:id/auths/:auth_id", r.deps.ConsumerAssociation.DetachAuth)
+	// Personal keys are linked through consumers: the console's, not a user token's.
+	consumers.Post("/:id/auths/:auth_id", denyUserScoped, r.deps.ConsumerAssociation.AttachAuth)
+	consumers.Delete("/:id/auths/:auth_id", denyUserScoped, r.deps.ConsumerAssociation.DetachAuth)
 	consumers.Post("/:id/policies/:policy_id", r.deps.ConsumerAssociation.AttachPolicy)
 	consumers.Delete("/:id/policies/:policy_id", r.deps.ConsumerAssociation.DetachPolicy)
 
@@ -281,56 +286,59 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	// Curating the Store is a registry-admin concern, so it reuses the
 	// registries access guard. Registered only when wired (full plane).
 	if r.deps.StoreRequests != nil || r.deps.StoreGrants != nil || r.deps.StorePolicies != nil || r.deps.StoreEveryone != nil || r.deps.StoreAgentAccess != nil || r.deps.StorePrincipal != nil || r.deps.StoreLLMKey != nil || r.deps.StoreLLMAvailability != nil {
-		store := gw.Group("/:gateway_id/store", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceRegistries))
+		store := gw.Group("/:gateway_id/store", r.deps.AdminAuthz.RequireStoreGatewayAccess())
+		mcpStore := r.deps.AdminAuthz.RequireStoreScope(middleware.ScopeFamilyMCP)
+		llmStore := r.deps.AdminAuthz.RequireStoreScope(middleware.ScopeFamilyLLMStore)
 		if r.deps.StoreRequests != nil {
-			store.Get("/requests", r.deps.StoreRequests.List)
-			store.Get("/requests/history", r.deps.StoreRequests.History)
-			store.Post("/requests/approve", r.deps.StoreRequests.Approve)
-			store.Post("/requests/deny", r.deps.StoreRequests.Deny)
+			store.Get("/requests", mcpStore, r.deps.StoreRequests.List)
+			store.Get("/requests/history", mcpStore, r.deps.StoreRequests.History)
+			store.Post("/requests/approve", mcpStore, r.deps.StoreRequests.Approve)
+			store.Post("/requests/deny", mcpStore, r.deps.StoreRequests.Deny)
 		}
 		if r.deps.StoreGrants != nil {
-			store.Get("/grants", r.deps.StoreGrants.List)
-			store.Put("/grants", r.deps.StoreGrants.Set)
+			store.Get("/grants", mcpStore, r.deps.StoreGrants.List)
+			store.Put("/grants", mcpStore, r.deps.StoreGrants.Set)
 		}
 		if r.deps.StorePolicies != nil {
-			store.Get("/access-policies", r.deps.StorePolicies.List)
-			store.Put("/access-policies", r.deps.StorePolicies.Set)
+			store.Get("/access-policies", mcpStore, r.deps.StorePolicies.List)
+			store.Put("/access-policies", mcpStore, r.deps.StorePolicies.Set)
 		}
 		if r.deps.StoreEveryone != nil {
-			store.Get("/everyone", r.deps.StoreEveryone.Get)
-			store.Put("/everyone", r.deps.StoreEveryone.Set)
+			store.Get("/everyone", mcpStore, r.deps.StoreEveryone.Get)
+			store.Put("/everyone", mcpStore, r.deps.StoreEveryone.Set)
 		}
 		if r.deps.StoreAgentAccess != nil {
-			store.Get("/agent-access", r.deps.StoreAgentAccess.List)
-			store.Put("/agent-access", r.deps.StoreAgentAccess.Set)
+			store.Get("/agent-access", mcpStore, r.deps.StoreAgentAccess.List)
+			store.Put("/agent-access", mcpStore, r.deps.StoreAgentAccess.Set)
 		}
 		if r.deps.StorePrincipal != nil {
-			store.Get("/principal", r.deps.StorePrincipal.Get)
-			store.Post("/principal/installs", r.deps.StorePrincipal.Install)
-			store.Post("/principal/connect-link", r.deps.StorePrincipal.ConnectLink)
-			store.Post("/principal/configure-link", r.deps.StorePrincipal.ConfigureLink)
-			store.Delete("/principal/connections/:registry_id", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.StorePrincipal.Disconnect)
+			store.Get("/principal", mcpStore, r.deps.StorePrincipal.Get)
+			// These take the recipient and their groups from the body: the console's.
+			store.Post("/principal/installs", mcpStore, denyUserScoped, r.deps.StorePrincipal.Install)
+			store.Post("/principal/connect-link", mcpStore, denyUserScoped, r.deps.StorePrincipal.ConnectLink)
+			store.Post("/principal/configure-link", mcpStore, denyUserScoped, r.deps.StorePrincipal.ConfigureLink)
+			store.Delete("/principal/connections/:registry_id", mcpStore, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.StorePrincipal.Disconnect)
 			interactive := r.deps.AdminAuthz.RequireInteractiveIdentity()
-			store.Get("/principal/user-headers", interactive, r.deps.StorePrincipal.UserHeaders)
-			store.Put("/principal/user-headers/:registry_id", interactive, r.deps.StorePrincipal.SaveUserHeaders)
-			store.Delete("/principal/user-headers/:registry_id", interactive, r.deps.StorePrincipal.RemoveUserHeaders)
+			store.Get("/principal/user-headers", mcpStore, interactive, r.deps.StorePrincipal.UserHeaders)
+			store.Put("/principal/user-headers/:registry_id", mcpStore, interactive, r.deps.StorePrincipal.SaveUserHeaders)
+			store.Delete("/principal/user-headers/:registry_id", mcpStore, interactive, r.deps.StorePrincipal.RemoveUserHeaders)
 		}
 		if r.deps.StoreLLMAvailability != nil {
-			store.Get("/llm-availability", r.deps.StoreLLMAvailability.Get)
+			store.Get("/llm-availability", llmStore, r.deps.StoreLLMAvailability.Get)
 		}
 		if r.deps.StoreLLMKey != nil {
 			interactive := r.deps.AdminAuthz.RequireInteractiveIdentity()
-			store.Get("/principal/llm-key", interactive, r.deps.StoreLLMKey.Get)
-			store.Post("/principal/llm-key", interactive, r.deps.StoreLLMKey.Create)
-			store.Post("/principal/llm-key/rotate", interactive, r.deps.StoreLLMKey.Rotate)
-			store.Delete("/principal/llm-key", interactive, r.deps.StoreLLMKey.Revoke)
+			store.Get("/principal/llm-key", llmStore, interactive, r.deps.StoreLLMKey.Get)
+			store.Post("/principal/llm-key", llmStore, interactive, r.deps.StoreLLMKey.Create)
+			store.Post("/principal/llm-key/rotate", llmStore, interactive, r.deps.StoreLLMKey.Rotate)
+			store.Delete("/principal/llm-key", llmStore, interactive, r.deps.StoreLLMKey.Revoke)
 			// Every key the caller holds, their personal key and their group
 			// keys, each addressed by id.
-			store.Get("/principal/llm-keys", interactive, r.deps.StoreLLMKey.List)
-			store.Post("/principal/llm-keys/:auth_id/rotate", interactive, r.deps.StoreLLMKey.RotateKey)
-			store.Delete("/principal/llm-keys/:auth_id", interactive, r.deps.StoreLLMKey.RevokeKey)
+			store.Get("/principal/llm-keys", llmStore, interactive, r.deps.StoreLLMKey.List)
+			store.Post("/principal/llm-keys/:auth_id/rotate", llmStore, interactive, r.deps.StoreLLMKey.RotateKey)
+			store.Delete("/principal/llm-keys/:auth_id", llmStore, interactive, r.deps.StoreLLMKey.RevokeKey)
 			// An admin issuing a user's key for them: a person in the console, never a machine.
-			store.Post("/users/:user_id/llm-key", interactive, r.deps.StoreLLMKey.CreateForUser)
+			store.Post("/users/:user_id/llm-key", llmStore, denyUserScoped, interactive, r.deps.StoreLLMKey.CreateForUser)
 		}
 	}
 
@@ -340,8 +348,8 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	if r.deps.KeyGroupBudgets != nil {
 		keyGroups := gw.Group("/:gateway_id/key-groups", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceAuths))
 		keyGroups.Get("/budgets", r.deps.KeyGroupBudgets.List)
-		keyGroups.Put("/:group_id/budget", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.KeyGroupBudgets.Set)
-		keyGroups.Delete("/:group_id/budget", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.KeyGroupBudgets.Delete)
+		keyGroups.Put("/:group_id/budget", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.KeyGroupBudgets.Set)
+		keyGroups.Delete("/:group_id/budget", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.KeyGroupBudgets.Delete)
 	}
 
 	// An OAuth client is a credential that signs people in to the gateway, so
@@ -351,9 +359,9 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	if r.deps.OAuthClients != nil {
 		clients := gw.Group("/:gateway_id/oauth-clients", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceAuths))
 		clients.Get("", r.deps.OAuthClients.List)
-		clients.Post("", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.Create)
-		clients.Post("/:client_id/rotate-secret", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.RotateSecret)
-		clients.Delete("/:client_id", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.Delete)
+		clients.Post("", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.Create)
+		clients.Post("/:client_id/rotate-secret", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.RotateSecret)
+		clients.Delete("/:client_id", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.OAuthClients.Delete)
 	}
 
 	auths := gw.Group("/:gateway_id/auths", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceAuths))
@@ -362,13 +370,14 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	auths.Get("/:id", r.deps.GetAuth.Handle)
 	auths.Put("/:id", r.deps.UpdateAuth.Handle)
 	auths.Post("/:id/rotate", r.deps.RotateAuth.Handle)
-	auths.Put("/:id/budget", r.deps.UpdateAuthBudget.Handle)
+	// Budgets apply to personal keys only, which belong to other people.
+	auths.Put("/:id/budget", denyUserScoped, r.deps.UpdateAuthBudget.Handle)
 	// A service credential with auths:write must not write groups onto someone
 	// else's session. Every caller of these two routes is a console JWT
 	// (a person, or the platform token the functional tests mint).
 	directoryGroups := r.deps.AdminAuthz.RequireInteractiveIdentity()
 	if r.deps.UpdateAuthOwnerGroups != nil {
-		auths.Put("/:id/groups", directoryGroups, r.deps.UpdateAuthOwnerGroups.Handle)
+		auths.Put("/:id/groups", denyUserScoped, directoryGroups, r.deps.UpdateAuthOwnerGroups.Handle)
 	}
 	auths.Delete("/:id", r.deps.DeleteAuth.Handle)
 	// One /subjects group. Gateway access is on the group. Both routes refuse
@@ -376,10 +385,10 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	if r.deps.UpdateSubjectGroups != nil || r.deps.DeleteSubjectSessions != nil {
 		subjects := gw.Group("/:gateway_id/subjects", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceAuths))
 		if r.deps.UpdateSubjectGroups != nil {
-			subjects.Put("/:user_id/groups", directoryGroups, r.deps.UpdateSubjectGroups.Handle)
+			subjects.Put("/:user_id/groups", denyUserScoped, directoryGroups, r.deps.UpdateSubjectGroups.Handle)
 		}
 		if r.deps.DeleteSubjectSessions != nil {
-			subjects.Delete("/:user_id/sessions", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.DeleteSubjectSessions.Handle)
+			subjects.Delete("/:user_id/sessions", denyUserScoped, r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.DeleteSubjectSessions.Handle)
 		}
 	}
 
@@ -393,15 +402,15 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	// Routes that carry no gateway scope are console-only: a machine credential
 	// is bound to one gateway and has no business reading platform-wide data.
 	interactive := r.deps.AdminAuthz.RequireInteractiveIdentity()
-	app.Get(ProvidersCatalog, r.deps.AdminAuth.Middleware(), interactive, r.deps.ListProvidersCatalog.Handle)
-	app.Get(ModelsCatalogPath, r.deps.AdminAuth.Middleware(), interactive, r.deps.AdminAuthz.RequireCatalogRegistryAccess(), r.deps.ListModelsCatalog.Handle)
-	app.Get(PoliciesCatalogPath, r.deps.AdminAuth.Middleware(), interactive, r.deps.ListPoliciesCatalog.Handle)
-	app.Get(MCPServersCatalogPath, r.deps.AdminAuth.Middleware(), interactive, r.deps.ListMCPServersCatalog.Handle)
+	app.Get(ProvidersCatalog, r.deps.AdminAuth.Middleware(), interactive, r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyLLMStore), r.deps.ListProvidersCatalog.Handle)
+	app.Get(ModelsCatalogPath, r.deps.AdminAuth.Middleware(), interactive, r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyLLMStore), r.deps.AdminAuthz.RequireCatalogRegistryAccess(), r.deps.ListModelsCatalog.Handle)
+	app.Get(PoliciesCatalogPath, r.deps.AdminAuth.Middleware(), interactive, r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyGateways), r.deps.ListPoliciesCatalog.Handle)
+	app.Get(MCPServersCatalogPath, r.deps.AdminAuth.Middleware(), interactive, r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyMCP), r.deps.ListMCPServersCatalog.Handle)
 
-	app.Get(PlaygroundTracePath, r.deps.AdminAuth.Middleware(), interactive, r.deps.GetTrace.Handle)
+	app.Get(PlaygroundTracePath, r.deps.AdminAuth.Middleware(), interactive, r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyGateways), r.deps.GetTrace.Handle)
 
 	app.Get(ConfigSyncConnPath, r.deps.AdminAuth.Middleware(), interactive,
-		r.deps.AdminAuthz.RequireConfigSyncScopeAccess(), r.deps.ListConfigSyncConnections.Handle)
+		r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyGateways), r.deps.AdminAuthz.RequireConfigSyncScopeAccess(), r.deps.ListConfigSyncConnections.Handle)
 
 	return nil
 }

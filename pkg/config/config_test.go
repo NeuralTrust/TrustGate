@@ -1904,3 +1904,47 @@ func TestLoadConfig_RegistrationQuota(t *testing.T) {
 		t.Fatalf("invalid registration quota limit: %v", err)
 	}
 }
+
+func TestGetUserTokenConfig(t *testing.T) {
+	// Isolate from the process environment; each subtest sets what it needs.
+	for _, key := range []string{"USER_TOKEN_ISSUER", "USER_TOKEN_JWKS_URL", "USER_TOKEN_AUDIENCE"} {
+		t.Setenv(key, "")
+	}
+	t.Run("off and audience defaults", func(t *testing.T) {
+		cfg := getUserTokenConfig()
+		if cfg.Enabled() || cfg.Audience != "trustgate" || cfg.JWKSTimeout != 2*time.Second {
+			t.Errorf("got %+v, want disabled with audience trustgate and a 2s jwks timeout", cfg)
+		}
+		if err := cfg.validate(); err != nil {
+			t.Errorf("empty config must validate: %v", err)
+		}
+	})
+	t.Run("enabled", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_ISSUER", "https://auth.test")
+		t.Setenv("USER_TOKEN_JWKS_URL", "https://auth.test/jwks")
+		t.Setenv("USER_TOKEN_AUDIENCE", "custom")
+		cfg := getUserTokenConfig()
+		if !cfg.Enabled() || cfg.Audience != "custom" || cfg.validate() != nil {
+			t.Errorf("got %+v, want enabled", cfg)
+		}
+	})
+	t.Run("jwks url must be absolute http(s)", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_ISSUER", "https://auth.test")
+		t.Setenv("USER_TOKEN_JWKS_URL", "auth.test/jwks")
+		if err := getUserTokenConfig().validate(); err == nil {
+			t.Error("a relative jwks url must fail validation")
+		}
+	})
+	t.Run("jwks url alone is refused", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_JWKS_URL", "https://auth.test/jwks")
+		if err := getUserTokenConfig().validate(); err == nil {
+			t.Error("jwks url without issuer must fail validation")
+		}
+	})
+	t.Run("half configured is refused", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_ISSUER", "https://auth.test")
+		if err := getUserTokenConfig().validate(); err == nil {
+			t.Error("issuer without jwks url must fail validation")
+		}
+	})
+}

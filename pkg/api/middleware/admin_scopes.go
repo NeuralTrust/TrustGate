@@ -15,6 +15,8 @@
 package middleware
 
 import (
+	"strings"
+
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -57,5 +59,67 @@ func RequiredScope(resource AdminResource, method string) string {
 		return string(resource) + scopeReadSuffix
 	default:
 		return string(resource) + scopeWriteSuffix
+	}
+}
+
+// Scope families of the user-token catalog.
+const (
+	ScopeFamilyGateways = "gateways"
+	ScopeFamilyLLMStore = "llm-store"
+	ScopeFamilyMCP      = "mcp"
+)
+
+// userScopeFamilies maps each admin resource to the catalog family a scoped
+// user token needs. Resources that configure a gateway share gateways; the
+// registries are the LLM store. A resource missing here is denied.
+var userScopeFamilies = map[AdminResource]string{
+	ResourceGateways:     ScopeFamilyGateways,
+	ResourceConsumers:    ScopeFamilyGateways,
+	ResourceAuths:        ScopeFamilyGateways,
+	ResourcePolicies:     ScopeFamilyGateways,
+	ResourceSecretStores: ScopeFamilyGateways,
+	ResourceRegistries:   ScopeFamilyLLMStore,
+}
+
+// userScope is the scope a scoped user token needs on family for the method.
+func userScope(family, method string) string {
+	switch method {
+	case fiber.MethodGet, fiber.MethodHead:
+		return family + scopeReadSuffix
+	default:
+		return family + scopeWriteSuffix
+	}
+}
+
+// grantsScope reports whether granted covers want: write implies read and
+// admin implies both. It compares family and level without building strings.
+func grantsScope(granted []string, want string) bool {
+	family, level, ok := strings.Cut(want, ":")
+	need := scopeRank(level)
+	for _, g := range granted {
+		if g == want {
+			return true
+		}
+		if !ok || need == 0 {
+			continue
+		}
+		if gf, gl, found := strings.Cut(g, ":"); found && gf == family && scopeRank(gl) >= need {
+			return true
+		}
+	}
+	return false
+}
+
+// scopeRank orders the catalog levels; 0 is a level the catalog does not know.
+func scopeRank(level string) int {
+	switch level {
+	case "read":
+		return 1
+	case "write":
+		return 2
+	case "admin":
+		return 3
+	default:
+		return 0
 	}
 }

@@ -16,7 +16,9 @@ package modules
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	apppolicy "github.com/NeuralTrust/TrustGate/pkg/app/policy"
@@ -46,6 +48,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/mtls"
 	oidcauth "github.com/NeuralTrust/TrustGate/pkg/infra/auth/oidc"
 	authsession "github.com/NeuralTrust/TrustGate/pkg/infra/auth/session"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/usertoken"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/cache"
 	playgroundstore "github.com/NeuralTrust/TrustGate/pkg/infra/metrics/playground"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/o11y"
@@ -222,8 +225,21 @@ func API(c *container.Container) error {
 		manager jwt.Manager,
 		verifier jwt.ServiceVerifier,
 		cfg *config.Config,
-	) *middleware.AdminAuthMiddleware {
-		return middleware.NewAdminAuthMiddleware(logger, manager, verifier, cfg.AdminM2M.PlatformClaimRequired)
+	) (*middleware.AdminAuthMiddleware, error) {
+		mw := middleware.NewAdminAuthMiddleware(logger, manager, verifier, cfg.AdminM2M.PlatformClaimRequired)
+		if !cfg.UserToken.Enabled() {
+			return mw, nil
+		}
+		userVerifier, err := usertoken.New(usertoken.Config{
+			Issuer:     cfg.UserToken.Issuer,
+			Audience:   cfg.UserToken.Audience,
+			JWKSURL:    cfg.UserToken.JWKSURL,
+			HTTPClient: &http.Client{Timeout: cfg.UserToken.JWKSTimeout},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("user token verifier: %w", err)
+		}
+		return mw.WithUserTokens(userVerifier), nil
 	}); err != nil {
 		return err
 	}
