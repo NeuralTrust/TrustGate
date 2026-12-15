@@ -30,4 +30,3 @@ Notes (event name, schema versions and columns: [contract](../otlp-metadata-cont
 - Join sink 1 to sinks 2/3 on `trace_id`.
 - Postgres sink `settings.retention`: a Go duration, default `2160h` (90 days), `"0"` disables pruning. One replica deletes expired rows hourly, in batches. Gateway exporter settings cannot start a purge, including for a gateway's own `dsn`.
 - The postgres exporter builds the read indexes (`tenant_id, created_at, trace_id` and `created_at`) concurrently in the background; if a build fails or another replica holds the build lock, the exporter retries with backoff until the indexes are ready or the exporter closes.
-
