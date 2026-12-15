@@ -243,3 +243,90 @@ func TestUnavailableConnectAnswer_SaysWhoCanChangeIt(t *testing.T) {
 		}
 	}
 }
+
+// A server's client was replaced after people had connected. The provider
+// refuses their grants to the new client: those people are asked to connect
+// again, the token endpoint is not asked on every call, and the grant is kept
+// so setting the previous client back restores it. A refusal of the client the
+// grant was issued to stays the administrator's.
+func TestCredentialResolver_AGrantFromAnotherClientAsksToReconnect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		registration registrydomain.MCPClientRegistration
+		issuedTo     string
+		wantCause    string
+	}{
+		{name: "issued to another client", issuedTo: "previous", wantCause: ConsentCauseGrantClientChanged},
+		{name: "issued to the current client", issuedTo: "id"},
+		{name: "issued before the client was recorded", issuedTo: ""},
+		{name: "dynamic client", registration: registrydomain.RegistrationAuto, issuedTo: "previous"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int64
+			idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "unauthorized_client", "error_description": "Unauthorized"})
+			}))
+			t.Cleanup(idp.Close)
+
+			gw := ids.New[ids.GatewayKind]()
+			auth := &registrydomain.MCPAuth{
+				Mode: registrydomain.MCPAuthModeForwarded, Provider: "com.google.workspace/gmail", ClientID: "id",
+				AuthorizeURL: "https://accounts.google.com/a", TokenURL: idp.URL,
+			}
+			if tc.registration == registrydomain.RegistrationAuto {
+				auth = &registrydomain.MCPAuth{Mode: registrydomain.MCPAuthModeForwarded, Provider: "com.google.workspace/gmail", Registration: tc.registration}
+			}
+			reg := regWithAuth(gw, auth)
+			reg.Name = "Gmail"
+			vaultProvider := registrydomain.ForwardedVaultProvider(reg)
+			vault := reconnectVault{&memVault{}}
+			cred, err := vaultdomain.NewCredential(gw, "ana", vaultProvider, "ana@acme.test", "old", "refresh", nil, time.Now().Add(-time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cred.OAuthClientID = tc.issuedTo
+			_ = vault.Upsert(context.Background(), cred)
+			connect := &stubConnect{ticket: "reconnect", refreshCfg: &registrydomain.MCPAuth{Provider: "com.google.workspace/gmail", ClientID: "id", ClientSecret: "current", TokenURL: idp.URL}}
+			r, ok := NewCredentialResolver(nil, vault, connect, infraoauth.NewProviderClient(nil), discardLogger()).(*credentialResolver)
+			if !ok {
+				t.Fatal("NewCredentialResolver did not return *credentialResolver")
+			}
+			ctx := principalCtx(&identity.Principal{Subject: "ana"})
+
+			err = r.Apply(ctx, mcpConsumer(gw), reg, &Target{})
+			var consent *ConsentRequiredError
+			var rejected *OAuthClientRejectedError
+			if tc.wantCause == "" {
+				if errors.As(err, &consent) && consent.Cause == ConsentCauseGrantClientChanged {
+					t.Fatalf("Apply = %v, want no reconnect for a grant of this client", err)
+				}
+				if tc.registration != registrydomain.RegistrationAuto && !errors.As(err, &rejected) {
+					t.Fatalf("Apply = %v, want the server's OAuth client named as rejected", err)
+				}
+				return
+			}
+			if !errors.As(err, &consent) || consent.Cause != tc.wantCause || consent.Ticket != "reconnect" {
+				t.Fatalf("Apply = %v, want a connect link with cause %q", err, tc.wantCause)
+			}
+			if errors.As(err, &rejected) {
+				t.Fatalf("Apply = %v, the administrator was blamed", err)
+			}
+			stored, _ := vault.Find(context.Background(), gw, "ana", vaultProvider)
+			if stored.RefreshToken != "refresh" || stored.OAuthClientID != tc.issuedTo {
+				t.Fatalf("stored credential = %+v, want the grant kept for the client that issued it", stored)
+			}
+
+			// The next call asks to connect without asking the provider again.
+			if err := r.Apply(ctx, mcpConsumer(gw), reg, &Target{}); !errors.As(err, &consent) {
+				t.Fatalf("second Apply = %v, want consent", err)
+			}
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("token endpoint called %d times, want 1", got)
+			}
+		})
+	}
+}
