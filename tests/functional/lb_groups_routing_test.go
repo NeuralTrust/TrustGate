@@ -134,3 +134,60 @@ func TestLBGroups_UngroupedModelKeepsItsRoute(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, "body: %s", raw)
 	assert.Equal(t, "/model/amazon.nova-lite-v1:0/converse", stub.last(t).RequestURI)
 }
+
+// setupResponsesGroup wires a lowest-latency Application over two OpenAI
+// registries whose models share a group: failing answers 500 and serving
+// answers in the Responses format.
+func setupResponsesGroup(t *testing.T, failing, serving *fakeUpstream) (apiKey, path string) {
+	t.Helper()
+	gatewayID := CreateGateway(t, map[string]any{"slug": uniqueName("grp-resp-gw")})
+	failingID := CreateRegistry(t, gatewayID, openaiBackendPayload(uniqueName("grp-resp-failing"), failing.URL()))
+	servingID := CreateRegistry(t, gatewayID, openaiBackendPayload(uniqueName("grp-resp-serving"), serving.URL()))
+	consumerID := CreateConsumer(t, gatewayID, map[string]any{
+		"name": uniqueName("grp-resp"),
+		"registries": []map[string]any{
+			{"id": failingID, "model_policies": map[string]any{"allowed": []string{firstPoolModel}}},
+			{"id": servingID, "model_policies": map[string]any{"allowed": []string{secondPoolModel}}},
+		},
+		"lb_config": map[string]any{
+			"enabled":   true,
+			"algorithm": "lowest-latency",
+			"members": []map[string]any{
+				{"registry_id": failingID, "model": firstPoolModel, "group": "family"},
+				{"registry_id": servingID, "model": secondPoolModel, "group": "family"},
+			},
+		},
+	})
+	return createAndAttachAPIKey(t, gatewayID, consumerID), "/" + ConsumerSlug(t, consumerID) + "/v1/responses"
+}
+
+// A Responses call is given a session id by the gateway even when it names
+// no conversation. That id must not pin it: with store false it is routed
+// within the group like a chat call.
+func TestLBGroups_StatelessResponsesCallUsesTheGroup(t *testing.T) {
+	defer Track(t, "LBGroupsRouting")()
+	failing := newFlakyUpstream(t, "failing-served", upstreamServerError)
+	serving := newResponsesUpstream(t, uniqueName("grp-resp"))
+	apiKey, path := setupResponsesGroup(t, failing.fakeUpstream, serving)
+
+	for i := range 5 {
+		status, headers, body := proxyPost(t, apiKey, path, map[string]any{"model": firstPoolModel, "input": "hi", "store": false})
+		require.Equal(t, http.StatusOK, status, "request %d body: %s", i, body)
+		assert.NotEmpty(t, headers.Get(sessionHeader), "the generated session id is still returned")
+	}
+	assert.Equal(t, 5, serving.Hits(), "every call reaches the member that serves")
+	assert.Contains(t, string(serving.LastBody()), `"model":"`+secondPoolModel+`"`, "the serving member gets its own model")
+}
+
+func TestLBGroups_ResponsesCallInANamedSessionKeepsItsRoute(t *testing.T) {
+	defer Track(t, "LBGroupsRouting")()
+	failing := newFlakyUpstream(t, "failing-served", upstreamServerError)
+	serving := newResponsesUpstream(t, uniqueName("grp-resp"))
+	apiKey, path := setupResponsesGroup(t, failing.fakeUpstream, serving)
+
+	status, _, body := proxyRequest(t, http.MethodPost, apiKey, path,
+		map[string]string{"X-Session-Id": uniqueName("session") + "-0123456789"},
+		[]byte(`{"model":"`+firstPoolModel+`","input":"hi","store":false}`))
+	assert.NotEqual(t, http.StatusOK, status, "body: %s", body)
+	assert.Zero(t, serving.Hits(), "a conversation the client named stays on the registry of the model it named")
+}

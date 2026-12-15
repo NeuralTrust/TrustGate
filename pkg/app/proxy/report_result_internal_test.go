@@ -220,18 +220,44 @@ func TestLoadBalancer_LogsEjectionAndReadmission(t *testing.T) {
 	probe, ok = lb.AdmitRoute(member, false)
 	require.True(t, ok)
 	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure, Probe: probe})
-	assert.Equal(t, 2, strings.Count(logs.String(), "circuit breaker ejected a route"), "a failed probe takes the route out again")
-	assert.Contains(t, logs.String(), "probe=true")
+	assert.Equal(t, 1, strings.Count(logs.String(), "circuit breaker ejected a route"))
+	assert.Equal(t, 1, strings.Count(logs.String(), "circuit breaker probe failed; the route stays out"), "a failed probe takes the route out again")
 
 	clock.now = clock.now.Add(latency.Cooldown)
 	stale := probe
 	probe, ok = lb.AdmitRoute(member, false)
 	require.True(t, ok)
 	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure, Probe: stale})
-	assert.Equal(t, 2, strings.Count(logs.String(), "circuit breaker ejected a route"), "a stale probe's failure is not an ejection")
+	assert.Equal(t, 1, strings.Count(logs.String(), "circuit breaker probe failed; the route stays out"), "a stale probe's failure is not an ejection")
 
 	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallSuccess, Probe: probe})
 	assert.Equal(t, 1, strings.Count(logs.String(), "circuit breaker readmitted a route"))
+}
+
+func TestLoadBalancer_LastResortFailuresStayOffTheInfoLog(t *testing.T) {
+	clock := &testClock{now: time.Now()}
+	lb, routes, logs := newClockedPool(t, clock, "member")
+	member := routes["member"]
+
+	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure, RetryAfter: time.Minute})
+	assert.Contains(t, logs.String(), "retry_after=1m0s", "the provider's Retry-After is logged readable")
+
+	for range 3 {
+		clock.now = clock.now.Add(time.Second)
+		probe, ok := lb.AdmitRoute(member, true)
+		require.True(t, ok)
+		require.NotZero(t, probe)
+		lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure, Probe: probe})
+	}
+	assert.Equal(t, 1, strings.Count(logs.String(), "level=INFO"),
+		"while no route is left every request fails on the ejected one: only the ejection is logged at info")
+
+	clock.now = clock.now.Add(latency.Cooldown)
+	probe, ok := lb.AdmitRoute(member, false)
+	require.True(t, ok)
+	lb.ReportResult(member, routingdomain.CallResult{Kind: routingdomain.CallFailure, Probe: probe})
+	assert.Equal(t, 1, strings.Count(logs.String(), "circuit breaker probe failed; the route stays out"),
+		"the probe sent once the cooldown ended is still logged")
 }
 
 func TestPreferServing_SkipsEveryRouteWaitingForItsProbe(t *testing.T) {

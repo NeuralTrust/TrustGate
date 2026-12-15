@@ -905,18 +905,21 @@ func buildRequestContext(c *fiber.Ctx, gatewayID ids.GatewayID, route apiresolve
 		query.Add(string(key), string(value))
 	}
 
+	sessionID := middleware.EffectiveSessionID(c)
+	session, _ := infracontext.SessionFromContext(c.UserContext())
 	return &infracontext.RequestContext{
-		GatewayID:       gatewayID.String(),
-		Headers:         headers,
-		Method:          strings.Clone(c.Method()),
-		Path:            strings.Clone(c.Path()),
-		Query:           query,
-		Body:            append([]byte(nil), c.Body()...),
-		IP:              strings.Clone(c.IP()),
-		SessionID:       strings.Clone(middleware.EffectiveSessionID(c)),
-		SourceFormat:    string(route.RequestFormat()),
-		ProxyCapability: string(route.Capability),
-		BedrockNative:   route.BedrockTarget(),
+		GatewayID:        gatewayID.String(),
+		Headers:          headers,
+		Method:           strings.Clone(c.Method()),
+		Path:             strings.Clone(c.Path()),
+		Query:            query,
+		Body:             append([]byte(nil), c.Body()...),
+		IP:               strings.Clone(c.IP()),
+		SessionID:        strings.Clone(sessionID),
+		SessionGenerated: sessionID != "" && session.Generated(),
+		SourceFormat:     string(route.RequestFormat()),
+		ProxyCapability:  string(route.Capability),
+		BedrockNative:    route.BedrockTarget(),
 	}
 }
 

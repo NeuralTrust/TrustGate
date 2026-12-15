@@ -479,19 +479,27 @@ func (lb *LoadBalancer) ReportResult(route routingdomain.Route, result routingdo
 	}
 	switch lb.ejector.ObserveResult(route, result) {
 	case latency.Ejected:
-		lb.logger.Info("circuit breaker ejected a route",
-			slog.String("registry_id", route.RegistryID().String()),
-			slog.String("model", route.KeyModel()),
-			slog.Bool("probe", result.Probe != 0),
-			slog.Duration("retry_after", result.RetryAfter),
-		)
+		lb.logger.Info("circuit breaker ejected a route", breakerAttrs(route, result)...)
+	case latency.ProbeFailed:
+		lb.logger.Info("circuit breaker probe failed; the route stays out", breakerAttrs(route, result)...)
+	case latency.LastResortFailed:
+		// Every request tries a route while none is left, so this repeats.
+		lb.logger.Debug("last resort call to an ejected route failed", breakerAttrs(route, result)...)
 	case latency.Readmitted:
-		lb.logger.Info("circuit breaker readmitted a route",
-			slog.String("registry_id", route.RegistryID().String()),
-			slog.String("model", route.KeyModel()),
-		)
+		lb.logger.Info("circuit breaker readmitted a route", breakerAttrs(route, routingdomain.CallResult{})...)
 	case latency.Unchanged:
 	}
+}
+
+func breakerAttrs(route routingdomain.Route, result routingdomain.CallResult) []any {
+	attrs := []any{
+		slog.String("registry_id", route.RegistryID().String()),
+		slog.String("model", route.KeyModel()),
+	}
+	if result.RetryAfter > 0 {
+		attrs = append(attrs, slog.String("retry_after", result.RetryAfter.String()))
+	}
+	return attrs
 }
 
 // EjectsRoutes reports whether the strategy takes failing routes out of the

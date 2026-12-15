@@ -192,11 +192,16 @@ type Transition uint8
 const (
 	// Unchanged: the result left the route in or out as it was.
 	Unchanged Transition = iota
-	// Ejected: the result took the route out, or a probe's failure took it
-	// out again.
+	// Ejected: the result took a route that was in the pool out.
 	Ejected
 	// Readmitted: a probe's success brought the route back.
 	Readmitted
+	// ProbeFailed: the probe sent once the cooldown ended failed, so the
+	// route stays out for another cooldown.
+	ProbeFailed
+	// LastResortFailed: a call sent to the route before its cooldown ended,
+	// because no other route was left, failed. The route stays out.
+	LastResortFailed
 )
 
 // Report folds the result of a call to id into its state and returns the
@@ -246,8 +251,12 @@ func (b *Breaker) reportEjected(id RouteID, st *routeState, result routingdomain
 		*st = routeState{readmittedAt: now, lastActivity: now}
 		return Readmitted
 	case routingdomain.CallFailure:
+		early := now.Before(st.openUntil)
 		b.eject(st, now, result)
-		return Ejected
+		if early {
+			return LastResortFailed
+		}
+		return ProbeFailed
 	case routingdomain.CallNeutral:
 		if result.Probe == st.probe {
 			st.probeUntil = time.Time{}
