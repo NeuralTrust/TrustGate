@@ -479,6 +479,9 @@ func TestLegacyTokenLog_SyncStreamKeepsReportingUntilItCloses(t *testing.T) {
 
 	stream := openSync(t, lis, mint(t, testSecret, jwt.SigningMethodHS256, instanceClaims("gw-1", "jti-1", 100)))
 	waitFor(t, func() bool { return legacyMetric(t, reader, legacyTokenStreamsMetric)[eventTokenPreviousKey] == 1 })
+	// The stream gauge moves before the open warning is written; advancing the
+	// clock in between would start the window late and swallow the heartbeat's.
+	waitFor(t, func() bool { return len(legacyTokenWarnings(t, buf)) == 1 })
 
 	clock.Lock()
 	now = now.Add(legacyTokenLogInterval)
