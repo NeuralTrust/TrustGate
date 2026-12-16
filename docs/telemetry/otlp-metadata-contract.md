@@ -301,6 +301,10 @@ The PostgreSQL exporter inserts these 17 columns, in order: `trace_id`, `gateway
 
 `trustgate.request.preview` is what the Activity list shows in its Request column: the last user turn for LLM traffic; for an MCP `tools/call`, the tool and its first string argument (`search_issues(login bug)`, credential-named arguments skipped). JSON in a prompt or argument gets the body's credential redaction (`{"api_key":"[REDACTED]"}`) before the cut; whitespace is collapsed and it is cut at 200 characters with a trailing `…`. It is body content, so it travels on the raw record only and is absent whenever the body is.
 
+### Events without a body
+
+An event still goes out when its request body is over 8 MiB, but without that body (`agentgateway.telemetry.omitted_bodies` counts each). The event's other fields are kept, but the ones read from the left-out body are absent, as they are for a request that had no body: `trustgate.request.body`, `trustgate.request.preview`, the end user taken from the OpenAI `user` field (header-declared end users are kept), the request's temperature, max tokens and stream flag, and, when no upstream attempt was made, `gen_ai.request.model`. `trustgate.requested_model` is kept, unless it is over 1 KiB. Response bodies are carried as before.
+
 ### Retention
 
 `retention.expires_at` is `occurred_on + retention_days` of the plan stamped on the gateway (`entitlements.retention_days`, set by the control plane); derived from `occurred_on`.

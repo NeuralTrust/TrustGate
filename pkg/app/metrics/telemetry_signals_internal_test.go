@@ -16,9 +16,12 @@ package metrics
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	telemetrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/telemetry"
+	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	metricsschema "github.com/NeuralTrust/TrustGate/pkg/metrics"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,6 +84,42 @@ func TestWorker_CountsDroppedEventsByReason(t *testing.T) {
 	assert.Equal(t, int64(1), got[dropReasonQueueFull])
 	assert.Equal(t, int64(1), got[dropReasonPanic])
 	assert.Equal(t, int64(1), got[dropReasonClosed])
+}
+
+func TestWorker_LeavesOutBodiesTooLargeForAnEvent(t *testing.T) {
+	reader := useManualMeterProvider(t)
+	w := NewWorker(internalTestLogger(), nil).(*worker)
+	omitted := func() int64 { return collectByAttribute(t, reader, omittedBodiesMetric, "reason")[omitReasonTooLarge] }
+	req := &infracontext.RequestContext{GatewayID: "gw", Body: make([]byte, MaxEventBodyBytes+1)}
+	resp := &infracontext.ResponseContext{Body: make([]byte, MaxEventBodyBytes+1)}
+
+	w.Process(nil, req, resp, time.Now(), time.Now(), nil)
+
+	assert.Len(t, w.taskChan, 1, "the event is still sent")
+	assert.Len(t, req.Body, MaxEventBodyBytes+1, "the caller's context keeps its body")
+	assert.Equal(t, int64(1), omitted(), "a response body is kept, as before")
+
+	got := w.withoutLargeBody(req)
+	assert.Nil(t, got.Body)
+	assert.True(t, got.BodyOmitted)
+	assert.Equal(t, "gw", got.GatewayID)
+	assert.Equal(t, int64(2), omitted())
+
+	w.Process(nil, &infracontext.RequestContext{BodyOmitted: true}, &infracontext.ResponseContext{}, time.Now(), time.Now(), nil)
+	assert.Equal(t, int64(3), omitted(), "and so is counted a body the caller already left out")
+
+	atLimit := &infracontext.RequestContext{Body: make([]byte, MaxEventBodyBytes), RequestedModel: "gpt-x"}
+	assert.Same(t, atLimit, w.withoutLargeBody(atLimit), "a body at the limit is kept")
+	assert.Equal(t, int64(3), omitted())
+
+	long := &infracontext.RequestContext{Body: []byte("{}"), RequestedModel: strings.Repeat("m", maxEventModelBytes+1)}
+	got = w.withoutLargeBody(long)
+	assert.Empty(t, got.RequestedModel, "a requested model too long to name one is left out")
+	assert.Equal(t, []byte("{}"), got.Body)
+	assert.Len(t, long.RequestedModel, maxEventModelBytes+1)
+	edge := &infracontext.RequestContext{RequestedModel: strings.Repeat("m", maxEventModelBytes)}
+	assert.Same(t, edge, w.withoutLargeBody(edge))
+	assert.Equal(t, int64(3), omitted())
 }
 
 func TestRegisterConfiguredExportersGauge_ReportsEveryClass(t *testing.T) {
