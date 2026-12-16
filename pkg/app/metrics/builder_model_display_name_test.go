@@ -219,3 +219,116 @@ func TestBuilder_ModelDisplayNameIsIndependentOfPricing(t *testing.T) {
 	assert.Equal(t, "Claude Sonnet (prod)", evt.Request.ModelDisplayName)
 	assert.Equal(t, "default", evt.Request.ModelLabel)
 }
+
+// nativeRequest is a native Bedrock call to modelID; resolved is the model the
+// proxy's resolver named behind it, "" when it did not.
+func nativeRequest(modelID, resolved string) *infracontext.RequestContext {
+	return &infracontext.RequestContext{
+		GatewayID:      "gw-1",
+		Method:         "POST",
+		Path:           "/model/" + modelID + "/invoke-with-response-stream",
+		Body:           []byte(`{"messages":[]}`),
+		RequestedModel: modelID,
+		BedrockNative:  &infracontext.BedrockNativeTarget{ModelID: modelID, RawModelID: modelID},
+		ResolvedModel:  resolved,
+	}
+}
+
+func TestBuilder_ModelDisplayNameOfUnlabelledOpaqueARN(t *testing.T) {
+	const (
+		resolved      = "anthropic.claude-sonnet-5-5-20260101-v1:0"
+		echoed        = "claude-sonnet-5-5-20260101"
+		provisioned   = "arn:aws:bedrock:eu-west-1:123456789012:provisioned-model/xyz789"
+		plainModel    = "gpt-oss"
+		catalogSonnet = "Claude Sonnet 5.5"
+	)
+	catalog := map[string]appcatalog.Pricing{
+		"bedrock:" + resolved:   {Found: true, InputPrice: 0.000003, OutputPrice: 0.000015, ModelLabel: catalogSonnet},
+		"bedrock:" + echoed:     {Found: true, InputPrice: 0.000003, OutputPrice: 0.000015, ModelLabel: "Echoed name"},
+		"bedrock:" + plainModel: {Found: true, InputPrice: 0.000001, OutputPrice: 0.000002, ModelLabel: "GPT OSS"},
+	}
+	tests := []struct {
+		name    string
+		span    *trace.LLMAttrs
+		req     *infracontext.RequestContext
+		catalog map[string]appcatalog.Pricing
+		want    string
+	}{
+		{
+			name: "a label set by the user wins over the catalog name",
+			span: &trace.LLMAttrs{
+				Provider: "bedrock", Model: resolved, SentModel: profileARN, Attempt: 1, Outcome: "success",
+				ServedModelLabels: map[string]string{profileARN: "Claude Sonnet (prod)"},
+			},
+			req:     nativeRequest(profileARN, resolved),
+			catalog: catalog,
+			want:    "Claude Sonnet (prod)",
+		},
+		{
+			name:    "an unlabelled ARN that resolved takes the catalog name of its model",
+			span:    &trace.LLMAttrs{Provider: "bedrock", Model: resolved, SentModel: profileARN, Attempt: 1, Outcome: "success"},
+			req:     nativeRequest(profileARN, resolved),
+			catalog: catalog,
+			want:    catalogSonnet,
+		},
+		{
+			name:    "a streamed answer that echoes another model ID still takes the resolved model's name",
+			span:    &trace.LLMAttrs{Provider: "bedrock", Model: echoed, SentModel: profileARN, Attempt: 1, Outcome: "success"},
+			req:     nativeRequest(profileARN, resolved),
+			catalog: catalog,
+			want:    catalogSonnet,
+		},
+		{
+			name: "an unlabelled ARN that resolved to a model the catalog does not name takes its ID",
+			span: &trace.LLMAttrs{Provider: "bedrock", Model: resolved, SentModel: profileARN, Attempt: 1, Outcome: "success"},
+			req:  nativeRequest(profileARN, resolved),
+			want: resolved,
+		},
+		{
+			name:    "a provisioned throughput ARN is named the same way",
+			span:    &trace.LLMAttrs{Provider: "bedrock", Model: resolved, SentModel: provisioned, Attempt: 1, Outcome: "success"},
+			req:     nativeRequest(provisioned, resolved),
+			catalog: catalog,
+			want:    catalogSonnet,
+		},
+		{
+			name:    "an unlabelled ARN that did not resolve keeps no name",
+			span:    &trace.LLMAttrs{Provider: "bedrock", Model: profileARN, SentModel: profileARN, Attempt: 1, Outcome: "success"},
+			req:     nativeRequest(profileARN, ""),
+			catalog: catalog,
+			want:    "",
+		},
+		{
+			name:    "an unresolved ARN whose stream echoes a model ID keeps no name",
+			span:    &trace.LLMAttrs{Provider: "bedrock", Model: echoed, SentModel: profileARN, Attempt: 1, Outcome: "success"},
+			req:     nativeRequest(profileARN, ""),
+			catalog: catalog,
+			want:    "",
+		},
+		{
+			name:    "a resolved model is not borrowed by an attempt that sent another ARN",
+			span:    &trace.LLMAttrs{Provider: "bedrock", Model: resolved, SentModel: provisioned, Attempt: 1, Outcome: "success"},
+			req:     nativeRequest(profileARN, resolved),
+			catalog: catalog,
+			want:    "",
+		},
+		{
+			name:    "a plain model ID without a label is unchanged",
+			span:    &trace.LLMAttrs{Provider: "bedrock", Model: plainModel, SentModel: plainModel, Attempt: 1, Outcome: "success"},
+			req:     nativeRequest(plainModel, ""),
+			catalog: catalog,
+			want:    "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rt := trace.New("trace-opaque-arn-name", trace.Metadata{GatewayID: "gw-1"})
+			_ = rt.AddSpan(llmSpan("bedrock", tt.span, 200, 100*time.Millisecond, ""))
+			resp := &infracontext.ResponseContext{StatusCode: 200, Body: []byte(`{}`)}
+			evt := newBuilderWithPricing(tt.catalog).
+				Build(context.Background(), rt, tt.req, resp, time.UnixMilli(1), time.UnixMilli(2))
+			require.NotNil(t, evt)
+			assert.Equal(t, tt.want, evt.Request.ModelDisplayName)
+		})
+	}
+}
