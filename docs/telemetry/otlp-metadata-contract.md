@@ -78,6 +78,7 @@ earlier attempt, which is not the last entry of `trustgate.attempts`.
 | `trustgate.ip` | `ip` |
 | `trustgate.requested_model` | `request.requested_model` |
 | `trustgate.model_label` | `request.model_label` |
+| `trustgate.request_body_omitted` | `request.body_omitted`: `true` when the request had a body too large to carry (see [Events without a body](#events-without-a-body)); omitted otherwise |
 | `trustgate.model_display_name` | `request.model_display_name`: display name from the serving registry's `model_labels`, looked up by the model sent upstream, then the requested model, then the served model (e.g. a readable name for a Bedrock application inference profile ARN). Omitted when no label matches |
 | `trustgate.status.outcome` | `status.outcome` |
 | `trustgate.status.reason` | `status.reason` (when set) |
@@ -300,6 +301,10 @@ The raw OTLP record emits only `trustgate.schema_version`, `trustgate.trace_id`,
 The PostgreSQL exporter inserts these 17 columns, in order: `trace_id`, `gateway_id`, `tenant_id`, `occurred_on`, `schema_version`, `request_body`, `response_body`, `client_trace_id`, `mcp_session_id`, `gateway_mcp_host`, `url_path`, `consumer_id`, `consumer_name`, `principal_method`, `key_kind`, `http_status`, `mcp_meta_tool`. The `schema_version` column is the storage schema version (`metrics.SchemaVersion`, currently 5), not the event schema version (`events.SchemaVersion`, currently 3) that names the OTLP event and fills `trustgate.schema_version`. The last eight columns are request metadata kept so raw rows filter without a join.
 
 `trustgate.request.preview` is what the Activity list shows in its Request column: the last user turn for LLM traffic; for an MCP `tools/call`, the tool and its first string argument (`search_issues(login bug)`, credential-named arguments skipped). JSON in a prompt or argument gets the body's credential redaction (`{"api_key":"[REDACTED]"}`) before the cut; whitespace is collapsed and it is cut at 200 characters with a trailing `…`. It is body content, so it travels on the raw record only and is absent whenever the body is.
+
+### Events without a body
+
+An event still goes out when its request body is over 8 MiB, but without that body (`agentgateway.telemetry.omitted_bodies` counts each), and its metadata record carries `trustgate.request_body_omitted=true`, which tells it apart from a request that had no body. The event's other fields are kept, but the ones read from the left-out body are absent: `trustgate.request.body`, `trustgate.request.preview`, the end user taken from the OpenAI `user` field (header-declared end users are kept), the request's temperature, max tokens and stream flag, and, when no upstream attempt was made, `gen_ai.request.model`. `trustgate.requested_model` is kept, unless it is over 1 KiB. Response bodies are carried as before.
 
 ### Retention
 

@@ -14471,6 +14471,10 @@ const docTemplate = `{
                 "body": {
                     "type": "string"
                 },
+                "body_omitted": {
+                    "description": "BodyOmitted is set when the request had a body too large to carry, so\nBody, Preview and what is read from them are absent although the\nrequest had them.",
+                    "type": "boolean"
+                },
                 "headers": {
                     "type": "object",
                     "additionalProperties": {

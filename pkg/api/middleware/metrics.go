@@ -229,11 +229,22 @@ func (m *MetricsMiddleware) buildRequestContext(c *fiber.Ctx, gatewayID string) 
 		Method:    strings.Clone(c.Method()),
 		Path:      strings.Clone(c.Path()),
 		Query:     query,
-		Body:      append([]byte(nil), c.Body()...),
 		IP:        strings.Clone(metricsClientIP(c, m.resolveClientIP)),
 	}
+	req.Body = c.Body()
 	stampRequestTarget(c, req)
+	req.Body, req.BodyOmitted = telemetryBody(req.Body)
 	return req
+}
+
+// telemetryBody copies a body for the event. A body the event would not carry
+// anyway is left out, and reported as omitted, so it is not copied on the
+// request path.
+func telemetryBody(body []byte) ([]byte, bool) {
+	if len(body) > appmetrics.MaxEventBodyBytes {
+		return nil, true
+	}
+	return append([]byte(nil), body...), false
 }
 
 // markPlaygroundVerified flags req as a verified playground request. The signal

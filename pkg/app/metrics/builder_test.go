@@ -578,6 +578,17 @@ func TestBuilder_CostAppliesRegistryDiscount(t *testing.T) {
 	assert.InDelta(t, 20*0.00001*0.8, float64(evt.Cost.CompletionUsd), 1e-12)
 }
 
+func TestBuilder_BodyOmittedIsCarried(t *testing.T) {
+	rt := trace.New("trace-omit", trace.Metadata{GatewayID: "gw-1"})
+	req := &infracontext.RequestContext{GatewayID: "gw-1", BodyOmitted: true}
+	resp := &infracontext.ResponseContext{StatusCode: 200}
+	start := time.UnixMilli(2_000_000)
+	evt := newBuilder(appcatalog.Pricing{}).Build(context.Background(), rt, req, resp, start, start.Add(time.Second))
+	assert.True(t, evt.Request.BodyOmitted)
+	assert.Empty(t, evt.Request.Body)
+	assert.True(t, evt.MetadataView().Request.BodyOmitted, "the metadata view keeps the mark")
+}
+
 func TestBuilder_TimeoutHasNilBody(t *testing.T) {
 	rt := trace.New("trace-2", trace.Metadata{GatewayID: "gw-1"})
 	_ = rt.AddSpan(llmSpan("openai",

@@ -280,6 +280,9 @@ type RequestContext struct {
 	// A2ABody is the caller's JSON-RPC body as it is sent to the agent, for
 	// the policies that measure the request rather than read its content.
 	A2ABody []byte
+	// BodyOmitted is set when Body was left empty because the body is over
+	// what a telemetry event carries.
+	BodyOmitted bool
 }
 
 // HeaderValue returns the first non-empty value of the named header, matched

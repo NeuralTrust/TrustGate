@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NeuralTrust/TrustGate/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -684,14 +685,27 @@ func TestHasAmbiguousKeysReadsAnySizeAndDepth(t *testing.T) {
 
 func TestGraftChangedFieldsNormalisesUnchangedBodiesOverTheSizeCap(t *testing.T) {
 	t.Parallel()
-	pad := strings.Repeat("a", maxGraftBody)
+	opts := GraftOptions{maxBody: 1 << 10}
+	pad := strings.Repeat("a", opts.maxBody)
 	body := `{"model":"m","messages":[{"role":"user","content":"hi"}],"metadata":{"pad":"` + pad + `"},"messages":[{"role":"user","content":"decoy"}]}`
-	out, encoded := graftWith(t, FormatOpenAI, body, GraftOptions{}, func(*CanonicalRequest) {})
+	out, encoded := graftWith(t, FormatOpenAI, body, opts, func(*CanonicalRequest) {})
 	assert.Equal(t, string(encoded), string(out))
 
 	body = `{"model":"m","messages":[{"role":"user","content":"hi"}],"metadata":{"pad":"` + pad + `"}}`
-	out, _ = graftWith(t, FormatOpenAI, body, GraftOptions{}, func(*CanonicalRequest) {})
+	out, _ = graftWith(t, FormatOpenAI, body, opts, func(*CanonicalRequest) {})
 	assert.Equal(t, body, string(out))
+}
+
+func TestGraftChangedFieldsEditsInPlaceABodyAsLargeAsTheProxyTakes(t *testing.T) {
+	t.Parallel()
+	require.GreaterOrEqual(t, maxGraftBody, config.ProxyRequestBodyLimit, "a body the proxy accepts is edited in place, not re-encoded")
+	pad := strings.Repeat("p", 9<<20)
+	body := `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"a","strict":true,"parameters":{"type":"object"}}},{"type":"function","function":{"name":"b"}}],"metadata":{"pad":"` + pad + `"},"n":1}`
+	out, encoded := graftWith(t, FormatOpenAI, body, GraftOptions{}, func(r *CanonicalRequest) {
+		r.Tools = FilterTools(r.Tools, func(t CanonicalTool) bool { return t.Name == "a" })
+	})
+	assert.Equal(t, `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"a","strict":true,"parameters":{"type":"object"}}}],"metadata":{"pad":"`+pad+`"},"n":1}`, string(out))
+	assert.NotEqual(t, string(encoded), string(out), "the re-encoded body would lose what the canonical request does not model")
 }
 
 func BenchmarkGraftChangedFields(b *testing.B) {

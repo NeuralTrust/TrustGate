@@ -278,6 +278,11 @@ type Request struct {
 	// argument (MCP). It is body content, so like Body it is exported only on
 	// the raw record and cleared from the metadata view.
 	Preview string `json:"preview,omitempty"`
+
+	// BodyOmitted is set when the request had a body too large to carry, so
+	// Body, Preview and what is read from them are absent although the
+	// request had them.
+	BodyOmitted bool `json:"body_omitted,omitempty"`
 }
 
 type Response struct {

@@ -29,21 +29,24 @@ import (
 // body over the size limit, headers too large, a read timeout, a malformed
 // request) and errors a handler returns instead of writing. They get the JSON
 // error body and the stable code the listener's other errors carry. The body
-// of an oversized request matches the one the body decoder answers with.
-func proxyErrorHandler(c *fiber.Ctx, err error) error {
-	status := fiber.StatusInternalServerError
-	message := http.StatusText(status)
-	var fe *fiber.Error
-	if errors.As(err, &fe) {
-		status, message = fe.Code, fe.Message
+// of an oversized request matches the one the body decoder answers with, and
+// names limit, the listener's body limit.
+func proxyErrorHandler(limit int) fiber.ErrorHandler {
+	return func(c *fiber.Ctx, err error) error {
+		status := fiber.StatusInternalServerError
+		message := http.StatusText(status)
+		var fe *fiber.Error
+		if errors.As(err, &fe) {
+			status, message = fe.Code, fe.Message
+		}
+		legacy := legacyErrorName(status)
+		if status == fiber.StatusRequestEntityTooLarge {
+			message = tooLargeMessage(limit)
+		}
+		code := errcode.ForStatus(status)
+		c.Set(errcode.Header, string(code))
+		return c.Status(status).JSON(httpio.ErrorBody{Error: legacy, Message: message, Code: string(code)})
 	}
-	legacy := legacyErrorName(status)
-	if status == fiber.StatusRequestEntityTooLarge {
-		message = errTooLargeMessage
-	}
-	code := errcode.ForStatus(status)
-	c.Set(errcode.Header, string(code))
-	return c.Status(status).JSON(httpio.ErrorBody{Error: legacy, Message: message, Code: string(code)})
 }
 
 // legacyErrorNames are the snake_case error names of the statuses that reach

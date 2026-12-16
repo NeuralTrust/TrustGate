@@ -27,7 +27,9 @@ const (
 	probeOpen  = '\ue000'
 	probeClose = '\ue001'
 
-	maxGraftBody   = 8 << 20
+	// maxGraftBody is the largest body edited in place: the proxy's largest
+	// request body. A larger one is re-encoded whole.
+	maxGraftBody   = 128 << 20
 	maxGraftValues = 250_000
 	maxGraftDepth  = 64
 	maxGraftRescan = 16
@@ -65,6 +67,9 @@ type GraftOptions struct {
 	// drops the tools entries when they change; a full re-encode drops them
 	// all.
 	KeepUnmodelledTool func(UnmodelledTool) bool
+
+	// maxBody overrides maxGraftBody, for tests.
+	maxBody int
 }
 
 // GraftChangedFields is GraftChangedFieldsWith with the default options:
@@ -216,8 +221,15 @@ func (g *grafter) unchanged() bool {
 	return g.sameRest && !g.textChanged && !g.toolsChanged
 }
 
+func (g *grafter) maxBody() int {
+	if g.opts.maxBody > 0 {
+		return g.opts.maxBody
+	}
+	return maxGraftBody
+}
+
 func (g *grafter) graft() ([]byte, bool) {
-	if !g.sameRest || len(g.original) > maxGraftBody || g.ambiguous {
+	if !g.sameRest || len(g.original) > g.maxBody() || g.ambiguous {
 		return nil, false
 	}
 	root, err := rawRoot(g.original)
