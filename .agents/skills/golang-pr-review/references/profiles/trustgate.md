@@ -7,6 +7,10 @@ on the PR.
 Read the sources from the reviewed tree (they move with `develop`). This file is
 an index plus the checks most often broken; the sources win on conflict.
 
+## Architecture profile
+
+Hexagonal: `pkg/api` and `pkg/server` (driving) → `pkg/app` (use cases) → `pkg/domain` ← `pkg/infra` (driven); `pkg/container/modules` is the composition root. Axis 6 applies the full hexagonal checklist.
+
 ## Sources
 
 | Source | Covers |
@@ -81,8 +85,21 @@ PR hygiene
 - Use cases: unexported struct, exported port, `New<Iface>` returning the port. That is the contract; do not ask for a concrete return type.
 - Providers in `pkg/container/modules/` must forward options and surface constructor errors to `dig`.
 
-6 Architecture
-- `switch provider` and `if slug ==` chains extended instead of the registry; snapshot repository weaker than the Postgres one; logic duplicated from `pkg/common`.
+6 Architecture and SOLID
+- `pkg/domain` imports nothing from `pkg/app`, `pkg/infra`, `pkg/api`, `fiber` or `pgx`; `pkg/app` never imports `pkg/infra`.
+- Liskov between the Postgres repository and the snapshot repository: same results, same errors.
+- Handlers decode, call one use case and map errors; no repository access and no `database.WithTx` in handlers.
+
+6 Coupling
+- `fiber` and fasthttp types only in `pkg/api` and `pkg/server`; `pgx` and `pgtype` only in `pkg/infra` (plus wiring in `pkg/container/modules`); `dig` only in `pkg/container` and `cmd/trustgate`.
+- A use case that takes `*fiber.Ctx`, returns a `fiber` error or reads a status constant is a finding.
+
+11 Design patterns
+- Strategy and registry: providers and plugins are added as new types in the registry, not as another `switch provider` or `if slug ==` branch.
+- Repository: ports in `pkg/domain/<entity>`, adapters in `pkg/infra/repository/<entity>`, atomic writes through `database.WithTx`; no `pgx` types in a port.
+- Proxy and decorator: caching and metrics wrap the port at the composition root; every cached read has its invalidation.
+- Factory: construction chosen by config lives in `pkg/container/modules`; unknown kinds return an error at boot.
+- Logic duplicated from `pkg/common` is a smell.
 
 8 Latency
 - Worker counts against `DATABASE_MAX_CONNS` and the Redis `PoolSize`; go-redis needs `ContextTimeoutEnabled` to honour `ctx`; synchronous `last_used_at` style writes on the request path.
@@ -92,3 +109,14 @@ PR hygiene
 - Tenant comes from the credential; tenant ids are canonicalised (`uuid.Parse` then `String()`) before they key caches, dedup or SQL.
 - What `RemoteAddr` is behind the load balancer before any per-IP limit is trusted.
 - Redis and Postgres are shared with other services: AUTH, TLS and a mandatory key scope outside local.
+
+12 SQL and migrations
+- Migrations are Go files in `pkg/infra/database/migrations/`, each running up and down inside one transaction, so `CREATE INDEX CONCURRENTLY` is not available there: a new index on a large table states the table size and the lock time it accepts.
+- Queries live in `pkg/infra/repository/<entity>`; multi-statement writes go through `database.WithTx`.
+- The database is shared with other services: a sequential scan or a long lock is paid by all of them.
+- A schema change is mirrored in the snapshot repository, the proto and the compiler (DB-less parity).
+
+13 HTTP endpoints
+- DTOs one per file under `pkg/api/handler/http/<entity>/{request,response}/`.
+- Swagger annotations updated with the handler; `make docs` output in its own commit.
+- Each route is registered for the right plane (admin, proxy, mcp) and behind that plane's auth middleware.

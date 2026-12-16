@@ -1,7 +1,8 @@
 # Report template
 
 Translate headings to the user's language. Omit empty sections, except
-Evidence, Coverage and the two construction rows, which always appear.
+Evidence, Coverage, the two construction rows and the design, coupling, SQL and
+HTTP rows, which always appear ("not touched" is a valid result).
 
 ```markdown
 ## Review: {pr_title} ({pr_link})
@@ -20,12 +21,21 @@ Base `{base}` · head `{head_sha}` · go {go_version} · {n_files} files · +{ad
 |---|---|
 | Named constructors | ok / findings / out of scope, with a representative constructor or changed caller |
 | Functional options | ok / findings / out of scope, with a representative option or call site |
+| SOLID | ok / findings / out of scope, with the principle and symbol checked |
+| Architecture ({profile}) | ok / findings / out of scope, with the import edges the PR adds |
+| Design patterns | patterns found in the diff (builder, factory, strategy, repository, proxy, …) and ok / missing / misapplied |
+| Framework and library coupling | third-party imports the PR adds, by layer: ok / findings |
+| SQL queries | each new or changed query with the index that serves it: ok / findings / not touched |
+| Migrations and indexes | index quality and lock safety: ok / findings / not touched |
+| HTTP endpoints | each new or changed route: ok / findings / not touched |
 | gofmt · go build · go vet (+ tags) | ✅ / ❌ {first error} |
 | go test -race (changed pkgs) | … |
+| Thread safety of shared types | types reachable from several goroutines and their contract: ok / findings / none in this diff |
 | Coverage of changed lines | {n} changed branches never executed / all executed / not run |
 | golangci-lint (new issues) | … / not installed |
 | go mod tidy · govulncheck | … / not applicable |
 | benchstat base → head | key deltas (sec/op, B/op, allocs/op) / no benchmarks |
+| Escape analysis (changed files) | new heap escapes on hot paths / none / not applicable |
 | apidiff | … / not applicable |
 
 ### 🔴 Blockers
@@ -58,16 +68,21 @@ Base `{base}` · head `{head_sha}` · go {go_version} · {n_files} files · +{ad
 | 3 Project rules and contracts | … | … |
 | 4 Edge cases, compatibility and rollout | … | … |
 | 5 Go API design and construction | … | … |
-| 6 Architecture and maintainability | … | … |
+| 6 Architecture and SOLID | … | … |
 | 7 Memory and allocations | … | … |
 | 8 Latency and throughput | … | … |
 | 9 Security | … | … |
 | 10 Tests and observability | … | … |
+| 11 Design patterns and code smells | … | … |
+| 12 SQL and migrations | … | … |
+| 13 HTTP endpoints | … | … |
 ```
 
 Rules:
 
 - Construction findings at any severity include the proposed constructor signature and one representative call. Naming and options stay separate outcomes even when one fix covers both.
+- SOLID, architecture and design pattern findings name the principle, the profile or the pattern, and include the replacement shape.
+- SQL findings include the query, the missing or wrong index as a `CREATE INDEX` statement, and the lock the migration takes. HTTP findings include the route and the corrected status, DTO or validation. Coupling findings name the import, the layer and the port that replaces it.
 - An axis that did not run says why in its row ("docs-only diff").
 - In a public repository, security findings are left out of anything that will be posted; the report marks them "deliver privately".
 - No section praises the PR. The staff summary is four lines.

@@ -27,6 +27,9 @@ diff does not contain?**
 
 ## 2. Concurrency and lifecycle
 
+- **Thread safety is a contract.** List every type in the diff that more than one goroutine can reach. Anything the DI container builds once (service, use case, repository, client, plugin, cache, middleware) is reached by every request. For each one, every field is immutable after construction, guarded by a lock, or atomic. A per-request value kept in a field of a shared type (current tenant, last error, a reused buffer or `strings.Builder`) is a data race. Say whether the type is safe for concurrent use and check that its callers agree.
+- **Safe publication.** State reloaded at runtime (config, snapshots, routing tables) is swapped as a whole through `atomic.Pointer[T]` or under a lock, and never mutated after it is published. A map or slice handed out from under a lock is a copy. An unsynchronised read of an interface, slice, string or map is a race even with a single writer.
+- **Know what the standard library guarantees.** Safe to share: `*http.Client`, `*sql.DB` and connection pools, `*slog.Logger`, `*regexp.Regexp`. Not safe: maps, `bytes.Buffer`, `strings.Builder`, `*rand.Rand`, `hash.Hash`, `json.Encoder` and `json.Decoder`, a single connection or transaction. A concurrent map write is a fatal error that `recover` cannot catch.
 - Shared mutable state (maps, slices, struct fields) reached from more than one goroutine without a mutex or atomic. Atomics mixed with plain reads of the same field.
 - Check-then-act on a cache or store without atomicity. Double-checked locking without the second check under the lock.
 - A lock held across I/O, a channel send or a callback. Lock ordering inversions. `RWMutex` read lock upgraded to write.
@@ -40,7 +43,7 @@ diff does not contain?**
 - Streams and subscriptions (gRPC, pub/sub, SSE) not closed on shutdown or reconnect, leaking a goroutine per reconnect.
 - Shutdown order: stop intake, drain in-flight work, then close dependencies, all inside the pod's grace period.
 - A panic in a new goroutine takes the process down unless the repo's recovery policy is applied there.
-- Evidence: cite the `-race` result. If no test drives the concurrent path, say so and rate the missing test.
+- Evidence: cite the `-race` result and the `go vet` analyzers that apply (`copylocks`, `lostcancel`, `loopclosure`). The race detector only sees interleavings that ran: if no test drives the concurrent path with real contention, say so and rate the missing test.
 
 ## 3. Project rules and contracts
 
@@ -82,18 +85,16 @@ Owns [go-staff-bar.md](go-staff-bar.md). Mandatory on every run.
 - **Exported surface**: is each new exported identifier needed outside the package? Is any exported signature changed, and who breaks?
 - **Idiom versus version**: propose standard-library facilities the module's Go version offers (`slices`, `maps`, `errors.Join`, `sync.OnceValue`, `context.WithoutCancel`) over hand-rolled equivalents the diff adds.
 
-## 6. Architecture and maintainability
+## 6. Architecture and SOLID
 
-- Right change, right place: does this belong in this layer, package and repo? Is there a simpler design that deletes code instead of adding it?
-- **S**: a type or file doing several jobs; a handler with business logic; a struct that gains a field per feature.
-- **O**: a `switch` on provider or kind extended again instead of a strategy or registry; boolean parameters that fork behaviour.
-- **L**: an implementation that panics, no-ops or returns `nil, nil` where the contract promises a value; one implementation weaker than its sibling.
-- **I**: fat interfaces; a consumer depending on methods it never calls.
-- **D**: core packages importing frameworks, drivers or concrete adapters; dependencies pointing upward.
-- Change amplification: how many files must change to add the next variant? Name them.
-- Duplication of logic that already exists in the repo. Abstraction with one implementation and no test seam. Speculative parameters nobody passes.
-- Complexity: functions that no longer fit on a screen, nesting that early returns would flatten, a parameter list that wants a type.
-- Global mutable state, `init()` side effects, magic numbers and timeouts outside configuration, dead code, leftover flags and compatibility shims with no removal condition.
+Owns sections 1, 2 and 5 of [architecture-patterns.md](architecture-patterns.md). Mandatory on every run that touches Go code. Return three explicit outcomes: SOLID, architecture, and framework and library coupling.
+
+- **Right change, right place.** Does this belong in this layer, package and repo? Is there a simpler design that deletes code instead of adding it?
+- **SOLID validator.** Answer the five questions for every type, interface and package the diff adds or changes. Name the principle, the symbol and the next change that will hurt.
+- **Architecture validator.** Identify the profile (hexagonal, clean, layered, CQRS, event-driven, microservice, library) from the repo profile, `AGENTS.md` or the tree, and say which one you applied. List the imports of every changed package and check each new edge against the dependency rule.
+- **Hexagonal repos**: walk the whole checklist: dependency rule, domain invariants, port naming and signatures, use-case orchestration and transaction boundary, driven adapters translating errors, thin driving adapters, composition root, cross-cutting concerns as decorators, parity between port implementations, DTO boundaries.
+- **Coupling validator** (section 5). Classify every third-party import the PR adds. The HTTP framework stays in the transport adapter; drivers, ORMs, SDKs, the DI container and RPC types stay in theirs. No third-party type in a core signature. Apply the test: could this use case run behind another transport, and would replacing the library touch only its adapter?
+- **Change amplification.** How many files must change to add the next variant? Name them.
 - Rate each finding by real cost (bug risk, change amplification), not purity. Pure taste is 🔵.
 
 ## 7. Memory and allocations
@@ -101,19 +102,25 @@ Owns [go-staff-bar.md](go-staff-bar.md). Mandatory on every run.
 Goal: the smallest footprint and the fewest allocations on every path the PR touches. Quantify: bytes and allocs per request or per item, or a benchmark.
 
 - Hot paths (handlers, middleware, plugins, workers, per-item loops): `[]byte` to `string` conversions, `fmt.Sprintf` or `+` in loops, `strings.ToLower` copies, `regexp` where a byte check works, closures and goroutines per item, maps built per item, `append` without capacity, `json.RawMessage` copies, interface boxing, values escaping to the heap through `any` or closures.
-- Decode once: a body decoded into raw messages and then decoded again; decode, encode, store, decode round trips; `io.ReadAll` where a streaming decoder works.
+- Logging: arguments computed for a level that is disabled (`slog.Debug("x", "v", expensive())`, `fmt.Sprintf` in the message), untyped `...any` pairs that box every value. Use typed attributes with `LogAttrs` or guard with `Enabled`.
+- Errors: `fmt.Errorf` or `errors.New` on an expected, frequent path (cache miss, not found, rate limited). Return a preallocated sentinel.
+- Built per call instead of once: `regexp.MustCompile`, templates, `strings.NewReplacer`, HTTP clients, encoders with fixed configuration.
+- Copies: large structs passed, returned or ranged over by value (`for _, v := range items` copies each element), value receivers on large structs. Pointer-heavy shapes (`[]*T`, maps with pointer values) that add GC work where `[]T` fits; ask for a measurement before changing them.
+- Decode once: a body decoded into raw messages and then decoded again; decode, encode, store, decode round trips; `io.ReadAll` where a streaming decoder works; decoding into `map[string]any` or `any` where a struct with the needed fields works; unmarshalling a whole payload to read one field.
 - Bounds: every buffer, cache, queue, map, channel and dedup set has a hard bound in bytes or entries and an eviction policy. "Clear the whole map when full" is a thundering herd.
 - Worst case: max request size times max concurrent requests must fit the pod limit. Name the budget the PR implies (for example 200 x 1 MiB on a 1 GiB pod).
 - Stored size: verbose JSON kept in Redis, Postgres or queues where a compact or compressed form works; backlog and dead-letter entries with no size or age cap.
 - Retention: a sub-slice that keeps a large backing array alive, pooled buffers kept after `Put`, timers and closures alive after `Close`.
-- Evidence: benchstat base versus head from the evidence step. A hot-path change with no benchmark and no measurement is a 🟡 on its own.
+- Pinned: a path the PR claims is allocation-free has a `testing.AllocsPerRun` test or a benchmark with `b.ReportAllocs`, so a regression fails CI instead of being found in a profile.
+- Evidence: benchstat base versus head, and the escape analysis of the changed files (`escape.txt`): every new "escapes to heap" or "moved to heap" on a hot path is explained or removed. A hot-path change with no benchmark and no measurement is a 🟡 on its own.
 
 ## 8. Latency and throughput
 
 Goal: minimum p99 and maximum throughput under the deployment's real limits (small pods, shared databases and caches).
 
 - Round trips: count database and cache round trips per request and per batch item. N+1 where one statement, `unnest` or a pipeline works.
-- Locks: transactions holding row locks across round trips, `FOR UPDATE` where `FOR NO KEY UPDATE` is enough, inconsistent lock order, retries without jittered backoff.
+- Lock contention: one mutex on a path every request takes; a critical section that includes allocation, logging, hashing, serialisation or I/O that could run outside it; one lock guarding unrelated fields; `sync.Mutex` where reads dominate and an atomic snapshot or `RWMutex` fits, or `RWMutex` around a critical section so short that it costs more than `Mutex`; `sync.Map` outside its two cases (keys written once and read many times, or disjoint key sets per goroutine). Ask for a parallel benchmark (`b.RunParallel`, `-cpu 1,4,8`) or a mutex profile before accepting a new lock on a hot path.
+- Database locks: transactions holding row locks across round trips, `FOR UPDATE` where `FOR NO KEY UPDATE` is enough, inconsistent lock order, retries without jittered backoff.
 - Cheap checks first: auth, admission, content type and size rejections run before the body is read or decoded.
 - Backpressure: queues and pools refuse with 429 or an explicit error instead of growing; admission is exact across replicas; `Retry-After` is set.
 - Concurrency limits: worker counts against connection pool sizes; blocking reads holding a connection; slots held while sleeping on errors.
@@ -149,3 +156,38 @@ Goal: nothing an unauthenticated or malicious caller sends can cost more than mi
 - **Fuzz and benchmarks**: parsers, decoders and matchers on untrusted input have a fuzz target; hot paths have a benchmark with realistic input that reports allocations and whose result is not optimised away.
 - **Build tags**: integration and functional suites still compile under their tags.
 - **Observability**: every new failure mode is visible once, at the boundary, with structured attributes that identify the tenant and operation; new external calls have a metric or span and a timeout; metric labels have bounded cardinality; log levels match severity; no logging inside hot loops; renamed metrics or log keys do not break dashboards and alerts.
+
+## 11. Design patterns and code smells
+
+Owns sections 3 and 4 of [architecture-patterns.md](architecture-patterns.md). Mandatory on every run that touches Go code. Return an explicit outcome for design patterns.
+
+- **Inventory.** List every pattern the diff introduces, extends or should have used: builder, factory and registry, strategy, repository, unit of work, proxy, decorator and middleware, adapter, facade, chain of responsibility, observer, state, template method, command, specification, null object, singleton, pool, iterator, circuit breaker and retry.
+- **Missing.** Where the diff repeats a shape for the second or third time (another branch in a provider switch, another copy of retry or caching logic, another constructor per combination), name the pattern and the type that replaces the repetition.
+- **Misapplied.** A pattern with one variant, no test seam and no second case in sight. A Java-shaped pattern where Go has a lighter idiom (function type, small interface, functional options). A pattern whose contract the implementation breaks (a proxy that swallows errors, a repository leaking driver types, a builder without validation).
+- **Correct form.** For each pattern in the diff, check it against the "Idiomatic Go form" and "Flag" columns of the table.
+- **Builder versus options.** Options configure a service at construction; a builder assembles a value in steps. Flag each used for the other's job. Construction findings themselves belong to axis 5: pass them with `axis_hint`.
+- **Code smells** in changed code, with the cost named: long functions and deep nesting, large structs, feature envy, shotgun surgery, primitive obsession, data clumps, flag arguments, temporal coupling, duplication of logic that already exists in the repo, grab-bag packages, global mutable state, dead code, speculative parameters, magic values.
+- Every finding states the direction (missing or misapplied), the type involved and the concrete shape that replaces it.
+
+## 12. SQL and migrations
+
+Runs when the diff touches `.sql` files, migrations, query strings or repository code. Owns sections 1 and 2 of [data-and-http.md](data-and-http.md). Return two explicit outcomes: queries and migrations.
+
+- **Inventory.** List every query the diff adds or changes, its table, and the index that serves it. List every schema change.
+- **Queries.** Walk the checklist: bound parameters and allowlisted identifiers, tenant filter, index use and what defeats it, no `SELECT *`, bounded results and keyset pagination, no query in a loop, exact `ON CONFLICT` targets, `NULL` semantics, protected read-modify-write, short transactions, lock order, `ctx`, rows closed.
+- **Indexes.** Every new query pattern, foreign key and uniqueness rule has its index in the same PR. The index type and column order fit the queries. No redundant or unused index. A partial or expression index matches the query exactly.
+- **Online safety.** How long does each statement lock, on a table of production size? `CREATE INDEX CONCURRENTLY` versus the migration tool's transaction, `NOT VALID` then validate, no table rewrite by surprise, `lock_timeout`, batched backfills, expand then contract.
+- **Hygiene.** Idempotent up and down, ordering after the base branch, no edited migration, one concern per file, sound types, parity with repository code, models, fixtures and tests on a real database.
+- Evidence: the query plan (`EXPLAIN (ANALYZE, BUFFERS)`) when the PR or a reachable database provides it. Without one, a new query on a large table carries the burden of proof: name the index or it is a finding.
+
+## 13. HTTP endpoints
+
+Runs when the diff touches routes, handlers, middleware or request and response DTOs. Owns section 3 of [data-and-http.md](data-and-http.md). Return an explicit outcome for endpoints.
+
+- **Inventory.** List every route the diff adds or changes: method, path, auth, request DTO, response DTO, status codes.
+- **Resource design and methods**: consistent paths, method semantics, idempotency.
+- **Status codes and errors**: correct code per outcome, no existence leak across tenants, one error envelope, one place that maps domain errors.
+- **Requests**: separate DTO, validation at the boundary, typed parameters, limits before decoding, pagination with a hard maximum, allowlisted filters and sorts.
+- **Responses**: separate DTO, `[]` for empty lists, stable names and formats, no breaking change without a version.
+- **Handler structure**: decode, validate, one use case, map error, encode. Deliberate middleware order. Auth on every route. API description updated. Tests for the status mapping of each route.
+- Framework coupling seen from the handler side goes to axis 6 with `axis_hint`.
