@@ -44,6 +44,9 @@ const (
 	defaultServerReadTimeout  = 60 * time.Second
 	defaultServerWriteTimeout = 60 * time.Second
 	defaultServerIdleTimeout  = 120 * time.Second
+	defaultProxyBodyBudgetMiB = 256
+	minProxyBodyBudgetMiB     = 2 * ProxyRequestBodyLimit >> 20
+	maxProxyBodyBudgetMiB     = 1 << 20
 	defaultGatewayBaseDomain  = "llm.neuraltrust.ai"
 	defaultMCPBaseDomain      = "mcp.neuraltrust.ai"
 	// defaultStoredSecretsEncryptionEnabled stores MCP and auth credentials
@@ -515,6 +518,10 @@ type ConfigSyncConfig struct {
 	DeploymentType string
 }
 
+// ProxyRequestBodyLimit is the largest request body, after decoding, the LLM
+// proxy listener accepts.
+const ProxyRequestBodyLimit = 128 << 20
+
 type ServerConfig struct {
 	AdminPort int
 	// AdminHost is SERVER_ADMIN_HOST, the address the admin API listens on.
@@ -526,17 +533,22 @@ type ServerConfig struct {
 	// SERVER_ADMIN_TLS_KEY_FILE) are a PEM certificate chain and key the admin
 	// API serves HTTPS with (TLS 1.2 or later). Both or neither: without them it
 	// answers plain HTTP, for a deployment that terminates TLS in front of it.
-	AdminTLSCertFile  string
-	AdminTLSKeyFile   string
-	ProxyPort         int
-	MCPPort           int
-	AgentPort         int
-	ReadTimeout       time.Duration
-	WriteTimeout      time.Duration
-	IdleTimeout       time.Duration
-	SecretKey         string
-	GatewayBaseDomain string
-	MCPBaseDomain     string
+	AdminTLSCertFile string
+	AdminTLSKeyFile  string
+	ProxyPort        int
+	MCPPort          int
+	AgentPort        int
+	ReadTimeout      time.Duration
+	WriteTimeout     time.Duration
+	IdleTimeout      time.Duration
+	// ProxyBodyBudgetMiB (SERVER_PROXY_BODY_BUDGET_MIB) bounds the memory the
+	// proxy listener holds at once for request bodies past their first 8 MiB,
+	// raw and decoded, until their response is written. Zero uses the default.
+	// A body that does not fit in time is answered 503 with Retry-After.
+	ProxyBodyBudgetMiB int64
+	SecretKey          string
+	GatewayBaseDomain  string
+	MCPBaseDomain      string
 	// MCPExtraBaseDomains lists further host suffixes this deployment answers
 	// on, beyond MCPBaseDomain. A gateway keeps publishing its URL under
 	// MCPBaseDomain; these only widen what the request router recognises, for
@@ -1019,17 +1031,18 @@ func LoadConfig() (*Config, error) {
 
 func getServerConfig() ServerConfig {
 	return ServerConfig{
-		AdminPort:        getEnvInt("SERVER_ADMIN_PORT", defaultServerAdminPort),
-		AdminHost:        strings.TrimSpace(getEnv("SERVER_ADMIN_HOST", "")),
-		AdminTLSCertFile: strings.TrimSpace(getEnv("SERVER_ADMIN_TLS_CERT_FILE", "")),
-		AdminTLSKeyFile:  strings.TrimSpace(getEnv("SERVER_ADMIN_TLS_KEY_FILE", "")),
-		ProxyPort:        getEnvInt("SERVER_PROXY_PORT", defaultServerProxyPort),
-		MCPPort:          getEnvInt("SERVER_MCP_PORT", defaultServerMCPPort),
-		AgentPort:        getEnvInt("SERVER_AGENT_PORT", defaultServerAgentPort),
-		ReadTimeout:      getEnvDuration("SERVER_READ_TIMEOUT", defaultServerReadTimeout),
-		WriteTimeout:     getEnvDuration("SERVER_WRITE_TIMEOUT", defaultServerWriteTimeout),
-		IdleTimeout:      getEnvDuration("SERVER_IDLE_TIMEOUT", defaultServerIdleTimeout),
-		SecretKey:        getEnv("SERVER_SECRET_KEY", ""),
+		AdminPort:          getEnvInt("SERVER_ADMIN_PORT", defaultServerAdminPort),
+		AdminHost:          strings.TrimSpace(getEnv("SERVER_ADMIN_HOST", "")),
+		AdminTLSCertFile:   strings.TrimSpace(getEnv("SERVER_ADMIN_TLS_CERT_FILE", "")),
+		AdminTLSKeyFile:    strings.TrimSpace(getEnv("SERVER_ADMIN_TLS_KEY_FILE", "")),
+		ProxyPort:          getEnvInt("SERVER_PROXY_PORT", defaultServerProxyPort),
+		MCPPort:            getEnvInt("SERVER_MCP_PORT", defaultServerMCPPort),
+		AgentPort:          getEnvInt("SERVER_AGENT_PORT", defaultServerAgentPort),
+		ReadTimeout:        getEnvDuration("SERVER_READ_TIMEOUT", defaultServerReadTimeout),
+		WriteTimeout:       getEnvDuration("SERVER_WRITE_TIMEOUT", defaultServerWriteTimeout),
+		IdleTimeout:        getEnvDuration("SERVER_IDLE_TIMEOUT", defaultServerIdleTimeout),
+		ProxyBodyBudgetMiB: getEnvInt64("SERVER_PROXY_BODY_BUDGET_MIB", defaultProxyBodyBudgetMiB),
+		SecretKey:          getEnv("SERVER_SECRET_KEY", ""),
 		GatewayBaseDomain: getEnv(
 			"GATEWAY_BASE_DOMAIN",
 			defaultGatewayBaseDomain,
@@ -1780,6 +1793,9 @@ func (c *Config) Validate() error {
 	if err := c.Server.validateAdminListener(); err != nil {
 		return err
 	}
+	if err := c.Server.validateProxyBodyBudget(); err != nil {
+		return err
+	}
 	if err := c.validateServerSecretKey(); err != nil {
 		return err
 	}
@@ -2245,6 +2261,26 @@ func (s ServerConfig) validateAdminListener() error {
 		return fmt.Errorf("%w: SERVER_ADMIN_TLS_CERT_FILE and SERVER_ADMIN_TLS_KEY_FILE must be set together", errors.ErrInvalidConfig)
 	}
 	return nil
+}
+
+func (s ServerConfig) validateProxyBodyBudget() error {
+	if s.ProxyBodyBudgetMiB == 0 {
+		return nil
+	}
+	if s.ProxyBodyBudgetMiB < minProxyBodyBudgetMiB || s.ProxyBodyBudgetMiB > maxProxyBodyBudgetMiB {
+		return fmt.Errorf("%w: SERVER_PROXY_BODY_BUDGET_MIB must be between %d (the largest request body while it is put together) and %d, got %d",
+			errors.ErrInvalidConfig, minProxyBodyBudgetMiB, maxProxyBodyBudgetMiB, s.ProxyBodyBudgetMiB)
+	}
+	return nil
+}
+
+// ProxyBodyBudgetBytes is ProxyBodyBudgetMiB in bytes, or the default when it
+// is unset.
+func (s ServerConfig) ProxyBodyBudgetBytes() int64 {
+	if s.ProxyBodyBudgetMiB <= 0 {
+		return defaultProxyBodyBudgetMiB << 20
+	}
+	return s.ProxyBodyBudgetMiB << 20
 }
 
 // AdminAddr is the host:port the admin API listens on.
