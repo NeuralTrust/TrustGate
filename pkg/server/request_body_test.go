@@ -30,6 +30,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,9 +45,10 @@ func TestBodyLimitFor(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, 128<<20, config.ProxyRequestBodyLimit)
 	require.Equal(t, 8<<20, defaultBodyLimit)
-	require.Equal(t, config.ProxyRequestBodyLimit, bodyLimitFor(ProxyServerName))
+	require.Equal(t, config.ProxyRequestBodyLimit, bodyLimitFor(ProxyServerName, config.ServerConfig{}))
+	require.Equal(t, 8<<20, bodyLimitFor(ProxyServerName, config.ServerConfig{ProxyBodyLimitMiB: 8}), "the proxy limit can be set back to 8 MiB")
 	for _, name := range []string{"admin", "mcp", "agent", ""} {
-		require.Equal(t, defaultBodyLimit, bodyLimitFor(name), name)
+		require.Equal(t, defaultBodyLimit, bodyLimitFor(name, config.ServerConfig{ProxyBodyLimitMiB: 64}), name)
 	}
 }
 
@@ -74,6 +76,10 @@ func TestNewBaseServer_WiresTheProxyBodyReader(t *testing.T) {
 	require.Equal(t, 10*time.Second, p.grace)
 	require.Equal(t, int64(256<<10), p.rate)
 	require.Equal(t, maxConcurrentDecodes, cap(p.slots))
+	lowered := NewBaseServer(ProxyServerName, ":0", config.ServerConfig{ProxyBodyLimitMiB: 8}, logger)
+	require.Equal(t, 8<<20, lowered.body.limit, "SERVER_PROXY_BODY_LIMIT_MIB sets the proxy limit")
+	require.Equal(t, 8<<20, lowered.Router.Config().BodyLimit)
+	require.Equal(t, 8<<20, lowered.body.free)
 	for _, name := range []string{"admin", "mcp", "agent"} {
 		other := NewBaseServer(name, ":0", cfg, logger)
 		require.Nil(t, other.body, name)
@@ -85,14 +91,14 @@ func TestNewBaseServer_WiresTheProxyBodyReader(t *testing.T) {
 func TestBodyBudget_AdmitsWhatFitsAheadOfALargerWaiter(t *testing.T) {
 	t.Parallel()
 	budget := newBodyBudget(100, 2*time.Second)
-	require.True(t, budget.take(context.Background(), 90, 0, false))
+	require.True(t, budget.take(context.Background(), "", 90, 0, false))
 	waiting := make(chan bool, 1)
-	go func() { waiting <- budget.take(context.Background(), 50, 0, true) }()
+	go func() { waiting <- budget.take(context.Background(), "", 50, 0, true) }()
 	time.Sleep(20 * time.Millisecond)
-	require.True(t, budget.take(context.Background(), 10, 0, true), "a body that fits is not held back by a larger one waiting")
-	require.False(t, budget.take(context.Background(), 1, 0, false))
+	require.True(t, budget.take(context.Background(), "", 10, 0, true), "a body that fits is not held back by a larger one waiting")
+	require.False(t, budget.take(context.Background(), "", 1, 0, false))
 
-	budget.give(60)
+	budget.give("", 60)
 	require.True(t, <-waiting, "the larger body gets its turn once there is room")
 	require.Equal(t, int64(10), budget.available())
 }
@@ -102,13 +108,13 @@ func TestBodyBudget_WaitEndsWithItsContextOrItsTimeout(t *testing.T) {
 	budget := newBodyBudget(10, time.Hour)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan bool, 1)
-	go func() { done <- budget.take(ctx, 11, 0, true) }()
+	go func() { done <- budget.take(ctx, "", 11, 0, true) }()
 	cancel()
 	require.False(t, <-done)
 
 	budget = newBodyBudget(10, 30*time.Millisecond)
 	start := time.Now()
-	require.False(t, budget.take(context.Background(), 11, 0, true))
+	require.False(t, budget.take(context.Background(), "", 11, 0, true))
 	require.Less(t, time.Since(start), time.Second)
 	require.Equal(t, int64(10), budget.available())
 }
@@ -250,13 +256,15 @@ type bodyTestApp struct {
 	body *proxyBody
 }
 
-func newTestProxyBody(limit, free int, budget int64) *proxyBody {
-	p := newProxyBody(limit, budget, slog.New(slog.DiscardHandler))
-	p.free = free
-	p.budget = newBodyBudget(budget, 50*time.Millisecond)
-	p.grace = 2 * time.Second
-	p.rate = 1 << 20
-	return p
+// holdGates holds an /echo answer whose X-Gate names a gate until the test
+// closes it.
+var holdGates sync.Map
+
+// newTestProxyBody is a proxy body reader with test timings: a 50 ms budget
+// wait and a 2 s grace at 1 MiB/s, unless opts say otherwise.
+func newTestProxyBody(limit, free int, budget int64, opts ...proxyBodyOption) *proxyBody {
+	defaults := []proxyBodyOption{withUnbudgeted(free), withBudgetWait(50 * time.Millisecond), withPace(2*time.Second, 1<<20)}
+	return newProxyBody(limit, budget, slog.New(slog.DiscardHandler), append(defaults, opts...)...)
 }
 
 // buildBodyTestApp serves a proxy body reader the way the proxy listener does:
@@ -265,7 +273,7 @@ func newTestProxyBody(limit, free int, budget int64) *proxyBody {
 func buildBodyTestApp(t *testing.T, p *proxyBody) *fiber.App {
 	t.Helper()
 	app := fiber.New(fiber.Config{
-		ErrorHandler:                 proxyErrorHandler,
+		ErrorHandler:                 proxyErrorHandler(p.limit),
 		BodyLimit:                    p.limit,
 		StreamRequestBody:            true,
 		DisablePreParseMultipartForm: true,
@@ -285,10 +293,13 @@ func buildBodyTestApp(t *testing.T, p *proxyBody) *fiber.App {
 		}
 		return c.Next()
 	})
-	app.Use(DeferredBody{}.Middleware())
+	app.Use(NewDeferredBodyMiddleware(func(c *fiber.Ctx) string { return c.Get("X-Tenant") }).Middleware())
 	app.All("/echo", func(c *fiber.Ctx) error {
 		if d, err := time.ParseDuration(c.Get("X-Hold")); err == nil {
 			time.Sleep(d)
+		}
+		if gate, ok := holdGates.Load(c.Get("X-Gate")); ok {
+			<-gate.(chan struct{})
 		}
 		c.Set("X-Content-Length", strconv.Itoa(c.Request().Header.ContentLength()))
 		c.Set("X-Content-Encoding", c.Get(fiber.HeaderContentEncoding))
@@ -474,8 +485,7 @@ func TestProxyBody_RoutesWithoutDeferredBodyCannotReadALargeBody(t *testing.T) {
 func TestProxyBody_ConcurrentBodiesTakeTurnsInsteadOfStarving(t *testing.T) {
 	t.Parallel()
 	const limit = 1 << 20
-	p := newTestProxyBody(limit, 64<<10, limit)
-	p.budget.wait = 5 * time.Second
+	p := newTestProxyBody(limit, 64<<10, limit, withBudgetWait(5*time.Second))
 	app := newBodyTestApp(t, p)
 	body := strings.Repeat("c", limit/2)
 	const clients = 12
@@ -506,6 +516,58 @@ func TestProxyBody_ConcurrentBodiesTakeTurnsInsteadOfStarving(t *testing.T) {
 	for range clients {
 		require.Equal(t, http.StatusOK, <-statuses)
 	}
+}
+
+func TestProxyBody_OneTenantCannotTakeTheBudgetFromOthers(t *testing.T) {
+	t.Parallel()
+	const limit = 1 << 20
+	p := newTestProxyBody(limit, 64<<10, limit)
+	app := newBodyTestApp(t, p)
+	body := strings.Repeat("t", limit/2)
+	gate := make(chan struct{})
+	var release sync.Once
+	open := func() { release.Do(func() { close(gate) }) }
+	holdGates.Store(t.Name(), gate)
+	t.Cleanup(func() { holdGates.Delete(t.Name()) })
+	t.Cleanup(open)
+	send := func(tenant, headers string) chan int {
+		status := make(chan int, 1)
+		go func() {
+			conn, err := app.ln.Dial()
+			if err != nil {
+				status <- -1
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			go func() {
+				_, _ = io.WriteString(conn, post(body, "X-Tenant: "+tenant+"\r\n"+headers))
+			}()
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				status <- -1
+				return
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			status <- resp.StatusCode
+		}()
+		return status
+	}
+	first := send("a", "X-Gate: "+t.Name()+"\r\n")
+	require.Eventually(t, func() bool {
+		p.budget.mu.Lock()
+		defer p.budget.mu.Unlock()
+		return p.budget.byOwner["a"] > 0
+	}, time.Second, time.Millisecond)
+	require.Equal(t, http.StatusServiceUnavailable, <-send("a", ""), "a second body of the same tenant would take it past half the budget")
+	require.Equal(t, http.StatusOK, <-send("b", ""), "while another tenant's body still fits")
+	open()
+	require.Equal(t, http.StatusOK, <-first)
+	require.Eventually(t, func() bool {
+		p.budget.mu.Lock()
+		defer p.budget.mu.Unlock()
+		return len(p.budget.byOwner) == 0 && p.budget.used == 0
+	}, time.Second, time.Millisecond, "every tenant's share is given back")
 }
 
 func TestProxyBody_CompressedBodies(t *testing.T) {
@@ -604,8 +666,7 @@ func TestProxyBody_StalledBodiesTimeOut(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			p := newTestProxyBody(1<<20, free, 1<<20)
-			p.grace = 200 * time.Millisecond
+			p := newTestProxyBody(1<<20, free, 1<<20, withPace(200*time.Millisecond, 0))
 			app := buildBodyTestApp(t, p)
 			app.Server().ReadTimeout = 200 * time.Millisecond
 			ln := fasthttputil.NewInmemoryListener()
@@ -633,9 +694,7 @@ func TestProxyBody_SlowSteadyUploadOutlivesTheGracePeriod(t *testing.T) {
 		free = 16 << 10
 		size = free + 48<<10
 	)
-	p := newTestProxyBody(1<<20, free, 1<<20)
-	p.grace = 150 * time.Millisecond
-	p.rate = 64 << 10
+	p := newTestProxyBody(1<<20, free, 1<<20, withPace(150*time.Millisecond, 64<<10))
 	app := newBodyTestApp(t, p)
 	conn, err := app.ln.Dial()
 	require.NoError(t, err)
@@ -660,7 +719,7 @@ func TestProxyListener_AcceptsABodyAtTheLimit(t *testing.T) {
 	}
 	s := NewBaseServer(ProxyServerName, ":0", config.ServerConfig{ProxyBodyBudgetMiB: 256}, slog.New(slog.DiscardHandler))
 	app := s.Router
-	app.Use(DeferredBody{}.Middleware())
+	app.Use(NewDeferredBodyMiddleware(nil).Middleware())
 	app.Post("/*", func(c *fiber.Ctx) error {
 		c.Set("X-Budget-Available", strconv.FormatInt(s.body.budget.available(), 10))
 		return c.SendString(strconv.Itoa(len(c.Body())))
@@ -707,7 +766,7 @@ func TestProxyBody_BudgetIsHeldUntilAStreamedResponseIsWritten(t *testing.T) {
 	)
 	p := newTestProxyBody(limit, free, limit)
 	app := fiber.New(fiber.Config{StreamRequestBody: true, DisablePreParseMultipartForm: true, BodyLimit: limit})
-	app.Use(p.admit(), DeferredBody{}.Middleware())
+	app.Use(p.admit(), NewDeferredBodyMiddleware(nil).Middleware())
 	release := make(chan struct{})
 	app.Post("/stream", func(c *fiber.Ctx) error {
 		body := c.Body()
@@ -825,7 +884,7 @@ func BenchmarkProxyBody(b *testing.B) {
 		b.Run(strconv.Itoa(size), func(b *testing.B) {
 			p := newProxyBody(config.ProxyRequestBodyLimit, 256<<20, slog.New(slog.DiscardHandler))
 			app := fiber.New(fiber.Config{StreamRequestBody: true, DisablePreParseMultipartForm: true, BodyLimit: p.limit})
-			app.Use(p.admit(), DeferredBody{}.Middleware())
+			app.Use(p.admit(), NewDeferredBodyMiddleware(nil).Middleware())
 			app.Post("/echo", func(c *fiber.Ctx) error { return c.SendStatus(len(c.Body())%2 + fiber.StatusOK) })
 			ln := fasthttputil.NewInmemoryListener()
 			go func() { _ = app.Listener(ln) }()
@@ -880,8 +939,7 @@ func TestProxyBody_ChunkedBodyRefusedOnceReadIsNotDrained(t *testing.T) {
 		limit = 1 << 20
 		free  = 64 << 10
 	)
-	p := newTestProxyBody(limit, free, limit)
-	p.grace = 5 * time.Second
+	p := newTestProxyBody(limit, free, limit, withPace(5*time.Second, 0))
 	conn, err := net.Dial("tcp", tcpBodyApp(t, p))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
@@ -906,9 +964,7 @@ func TestProxyBody_DecoderSlots(t *testing.T) {
 		limit = 1 << 20
 		free  = 64 << 10
 	)
-	p := newTestProxyBody(limit, free, 2*limit)
-	p.budget.wait = 2 * time.Second
-	p.slots = make(chan struct{}, 1)
+	p := newTestProxyBody(limit, free, 2*limit, withBudgetWait(2*time.Second), withDecodeSlots(1))
 	app := newBodyTestApp(t, p)
 	p.slots <- struct{}{}
 
@@ -995,12 +1051,14 @@ func TestRetryAfter_IsSpread(t *testing.T) {
 
 func TestProxyErrorHandler_TooLargeNamesTheProxyLimit(t *testing.T) {
 	t.Parallel()
-	app := fiber.New(fiber.Config{ErrorHandler: proxyErrorHandler})
-	app.Get("/", func(*fiber.Ctx) error { return fiber.ErrRequestEntityTooLarge })
-	resp, err := app.Test(httptest.NewRequest(fiber.MethodGet, "/", nil))
-	require.NoError(t, err)
-	require.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
-	require.Equal(t, "request body too large (max 128 MiB)", errorBody(t, resp)["message"])
+	for limit, want := range map[int]string{config.ProxyRequestBodyLimit: "request body too large (max 128 MiB)", 8 << 20: "request body too large (max 8 MiB)"} {
+		app := fiber.New(fiber.Config{ErrorHandler: proxyErrorHandler(limit)})
+		app.Get("/", func(*fiber.Ctx) error { return fiber.ErrRequestEntityTooLarge })
+		resp, err := app.Test(httptest.NewRequest(fiber.MethodGet, "/", nil))
+		require.NoError(t, err)
+		require.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+		require.Equal(t, want, errorBody(t, resp)["message"])
+	}
 }
 
 func TestProxyBody_ChunkedBodyEndingAtTheFreePartIsReadBeforeAuthentication(t *testing.T) {
@@ -1017,7 +1075,7 @@ func TestProxyBody_ChunkedBodyEndingAtTheFreePartIsReadBeforeAuthentication(t *t
 func TestProxyBody_AdmitRefusesABodyThatEndsBeforeItsLength(t *testing.T) {
 	t.Parallel()
 	p := newTestProxyBody(1<<20, 64<<10, 1<<20)
-	app := fiber.New(fiber.Config{ErrorHandler: proxyErrorHandler})
+	app := fiber.New(fiber.Config{ErrorHandler: proxyErrorHandler(p.limit)})
 	app.Use(func(c *fiber.Ctx) error {
 		c.Request().SetBodyStream(strings.NewReader("short"), 10)
 		return c.Next()
@@ -1035,11 +1093,9 @@ func TestProxyBody_DecodingNeverWaitsInsideADecoderSlot(t *testing.T) {
 		limit = 1 << 20
 		free  = 64 << 10
 	)
-	p := newTestProxyBody(limit, free, limit)
-	p.budget.wait = 5 * time.Second
-	p.slots = make(chan struct{}, 1)
+	p := newTestProxyBody(limit, free, limit, withBudgetWait(5*time.Second), withDecodeSlots(1))
 	app := newBodyTestApp(t, p)
-	require.True(t, p.budget.take(context.Background(), limit, 0, false))
+	require.True(t, p.budget.take(context.Background(), "", limit, 0, false))
 
 	conn, err := app.ln.Dial()
 	require.NoError(t, err)
@@ -1052,7 +1108,7 @@ func TestProxyBody_DecodingNeverWaitsInsideADecoderSlot(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, "a body waiting for the budget holds no decoder slot")
 	require.Equal(t, `{"tiny":true}`, readAll(t, resp))
 
-	p.budget.give(limit)
+	p.budget.give("", limit)
 	waited, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, waited.StatusCode)
@@ -1062,20 +1118,165 @@ func TestProxyBody_DecodingNeverWaitsInsideADecoderSlot(t *testing.T) {
 func TestBodyBudget_RefusesAtOnceWhenOnlyWaitersHoldIt(t *testing.T) {
 	t.Parallel()
 	budget := newBodyBudget(100, 2*time.Second)
-	require.True(t, budget.take(context.Background(), 50, 0, false))
-	require.True(t, budget.take(context.Background(), 50, 0, false))
+	require.True(t, budget.take(context.Background(), "", 50, 0, false))
+	require.True(t, budget.take(context.Background(), "", 50, 0, false))
 	first := make(chan bool, 1)
-	go func() { first <- budget.take(context.Background(), 10, 50, true) }()
+	go func() { first <- budget.take(context.Background(), "", 10, 50, true) }()
 	require.Eventually(t, func() bool {
 		budget.mu.Lock()
 		defer budget.mu.Unlock()
 		return budget.waitingHeld == 50
 	}, time.Second, time.Millisecond)
 	start := time.Now()
-	require.False(t, budget.take(context.Background(), 10, 50, true), "the second of two bodies that hold the whole budget would wait on each other")
+	require.False(t, budget.take(context.Background(), "", 10, 50, true), "the second of two bodies that hold the whole budget would wait on each other")
 	require.Less(t, time.Since(start), 100*time.Millisecond)
-	budget.give(50)
+	budget.give("", 50)
 	require.True(t, <-first, "the other goes on once the refused one gave its part back")
+}
+
+func TestBodyBudget_RefusesAtOnceWhenARefundLeavesOnlyWaiters(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	budget := newBodyBudget(256, 2*time.Second)
+	require.True(t, budget.take(ctx, "", 120, 0, false))
+	require.True(t, budget.take(ctx, "", 120, 0, false))
+	require.True(t, budget.take(ctx, "", 16, 0, false))
+	results := make(chan bool, 2)
+	for range 2 {
+		go func() { results <- budget.take(ctx, "", 120, 120, true) }()
+	}
+	require.Eventually(t, func() bool {
+		budget.mu.Lock()
+		defer budget.mu.Unlock()
+		return budget.waitingHeld == 240
+	}, time.Second, time.Millisecond, "both wait, while a third body still holds part of the budget")
+	start := time.Now()
+	budget.give("", 16)
+	select {
+	case ok := <-results:
+		require.False(t, ok, "once only the waiters hold the budget one of them is refused")
+	case <-time.After(time.Second):
+		t.Fatal("the waiters were left waiting on each other")
+	}
+	require.Less(t, time.Since(start), time.Second)
+	budget.give("", 120)
+	require.True(t, <-results, "the other goes on once the refused one gave its part back")
+}
+
+func TestBodyBudget_RefusesAtOnceWhenATenantsWaitersHoldItsShare(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	budget := newBodyBudget(256, 2*time.Second)
+	require.True(t, budget.take(ctx, "b", 100, 0, false), "another tenant holds part of the budget without waiting")
+	require.True(t, budget.take(ctx, "a", 64, 0, false))
+	require.True(t, budget.take(ctx, "a", 64, 0, false))
+	first := make(chan bool, 1)
+	go func() { first <- budget.take(ctx, "a", 1, 64, true) }()
+	require.Eventually(t, func() bool {
+		budget.mu.Lock()
+		defer budget.mu.Unlock()
+		return budget.waitingByOwner["a"] == 64
+	}, time.Second, time.Millisecond)
+	start := time.Now()
+	require.False(t, budget.take(ctx, "a", 1, 64, true), "the tenant's two bodies would wait on each other although the pod has room")
+	require.Less(t, time.Since(start), 100*time.Millisecond)
+	budget.give("a", 64)
+	require.True(t, <-first, "the other goes on once the refused one gave its part back")
+	budget.mu.Lock()
+	defer budget.mu.Unlock()
+	require.Zero(t, budget.waitingHeld)
+	require.Empty(t, budget.waitingByOwner)
+}
+
+func TestBodyBudget_CircleLooksAtTheOtherWaiters(t *testing.T) {
+	t.Parallel()
+	budget := newBodyBudget(100, time.Second)
+	budget.used, budget.waitingHeld = 80, 80
+	x := &bodyWaiter{n: 30, held: 40}
+	y := &bodyWaiter{n: 10, held: 40}
+	budget.waiters[x], budget.waiters[y] = struct{}{}, struct{}{}
+	require.False(t, budget.circle(x, true), "y fits, so x has a body to wait on")
+	y.n = 30
+	require.True(t, budget.circle(x, true), "no waiter can go on")
+}
+
+func TestBodyBudget_ALeavingWaiterWakesTheOthers(t *testing.T) {
+	t.Parallel()
+	budget := newBodyBudget(100, 2*time.Second)
+	require.True(t, budget.take(context.Background(), "", 60, 0, false))
+	require.True(t, budget.take(context.Background(), "", 40, 0, false))
+	stays := make(chan bool, 1)
+	go func() { stays <- budget.take(context.Background(), "", 30, 40, true) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	left := make(chan bool, 1)
+	go func() { left <- budget.take(ctx, "", 10, 0, true) }()
+	require.Eventually(t, func() bool {
+		budget.mu.Lock()
+		defer budget.mu.Unlock()
+		return len(budget.waiters) == 2
+	}, time.Second, time.Millisecond)
+	budget.mu.Lock()
+	freed := budget.freed
+	budget.mu.Unlock()
+	cancel()
+	require.False(t, <-left)
+	select {
+	case <-freed:
+	case <-time.After(time.Second):
+		t.Fatal("a waiter that gives up must wake the others, which may have counted on it")
+	}
+	budget.give("", 60)
+	require.True(t, <-stays)
+}
+
+func TestBodyBudget_DoesNotRefuseAWaiterAnotherWokenWaiterWillUnblock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for range 50 {
+		budget := newBodyBudget(100, 2*time.Second)
+		require.True(t, budget.take(ctx, "", 40, 0, false))
+		require.True(t, budget.take(ctx, "", 40, 0, false))
+		require.True(t, budget.take(ctx, "", 20, 0, false))
+		x := make(chan bool, 1)
+		y := make(chan bool, 1)
+		go func() { x <- budget.take(ctx, "", 30, 40, true) }()
+		go func() { y <- budget.take(ctx, "", 10, 40, true) }()
+		require.Eventually(t, func() bool {
+			budget.mu.Lock()
+			defer budget.mu.Unlock()
+			return budget.waitingHeld == 80
+		}, time.Second, time.Millisecond)
+		budget.give("", 20)
+		require.True(t, <-y, "the smaller body fits once the third one is done")
+		budget.give("", 50)
+		require.True(t, <-x, "and the larger one is not refused while the smaller one could still finish")
+	}
+}
+
+func TestBodyBudget_OneTenantHoldsAtMostHalfForSeveralBodies(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	budget := newBodyBudget(100, 2*time.Second)
+	require.True(t, budget.take(ctx, "a", 60, 0, false), "a tenant's first body may take more than half")
+	require.True(t, budget.take(ctx, "a", 40, 60, false), "and grow to all of it")
+	budget.give("a", 40)
+	require.False(t, budget.take(ctx, "a", 10, 0, false), "a second body of the same tenant would take it past half")
+	require.True(t, budget.take(ctx, "b", 30, 0, false), "another tenant still gets the rest")
+	require.True(t, budget.take(ctx, "", 5, 0, false), "and a request with no tenant is not capped")
+
+	waited := make(chan bool, 1)
+	go func() { waited <- budget.take(ctx, "a", 10, 0, true) }()
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-waited:
+		t.Fatal("the second body must wait for the tenant's first one")
+	default:
+	}
+	budget.give("a", 60)
+	require.True(t, <-waited, "it goes on once the tenant's first body is done")
+	budget.mu.Lock()
+	defer budget.mu.Unlock()
+	require.Equal(t, map[string]int64{"a": 10, "b": 30}, budget.byOwner)
 }
 
 func TestProxyBody_BudgetWaitDoesNotCountAgainstThePace(t *testing.T) {
@@ -1084,12 +1285,10 @@ func TestProxyBody_BudgetWaitDoesNotCountAgainstThePace(t *testing.T) {
 		limit = 1 << 20
 		free  = 64 << 10
 	)
-	p := newTestProxyBody(limit, free, 2*limit)
-	p.grace = 300 * time.Millisecond
-	p.budget.wait = 2 * time.Second
+	p := newTestProxyBody(limit, free, 2*limit, withPace(300*time.Millisecond, 0), withBudgetWait(2*time.Second))
 	app := newBodyTestApp(t, p)
-	require.True(t, p.budget.take(context.Background(), 2*limit, 0, false))
-	time.AfterFunc(400*time.Millisecond, func() { p.budget.give(2 * limit) })
+	require.True(t, p.budget.take(context.Background(), "", 2*limit, 0, false))
+	time.AfterFunc(400*time.Millisecond, func() { p.budget.give("", 2*limit) })
 	body := strings.Repeat("w", 2*free)
 	conn, err := app.ln.Dial()
 	require.NoError(t, err)
@@ -1109,16 +1308,15 @@ func TestProxyBody_LingeredAnswerCarriesWhatOuterMiddlewareAdds(t *testing.T) {
 		limit = 1 << 20
 		free  = 64 << 10
 	)
-	p := newTestProxyBody(limit, free, 1)
-	p.budget.wait = 10 * time.Millisecond
-	app := fiber.New(fiber.Config{ErrorHandler: proxyErrorHandler, BodyLimit: limit, StreamRequestBody: true})
+	p := newTestProxyBody(limit, free, 1, withBudgetWait(10*time.Millisecond))
+	app := fiber.New(fiber.Config{ErrorHandler: proxyErrorHandler(limit), BodyLimit: limit, StreamRequestBody: true})
 	app.Use(p.admit())
 	app.Use(func(c *fiber.Ctx) error {
 		err := c.Next()
 		c.Set("X-Outer", "set")
 		return err
 	})
-	app.Use(DeferredBody{}.Middleware())
+	app.Use(NewDeferredBodyMiddleware(nil).Middleware())
 	app.Post("/echo", func(c *fiber.Ctx) error { return c.Send(c.Body()) })
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -1194,26 +1392,24 @@ func TestProxyBody_LingerIsBounded(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		head       string
-		setup      func(*proxyBody)
+		budget     int64
+		opts       []proxyBodyOption
 		wantStatus int
 		wantLinger bool
 	}{
-		{name: "an authenticated refusal drains what the client still sends", head: "Content-Length: " + strconv.Itoa(limit) + "\r\n", setup: func(p *proxyBody) { p.budget = newBodyBudget(1, 10*time.Millisecond) }, wantStatus: http.StatusServiceUnavailable, wantLinger: true},
-		{name: "no lingering connection left", head: "Content-Length: " + strconv.Itoa(limit) + "\r\n", setup: func(p *proxyBody) {
-			p.budget = newBodyBudget(1, 10*time.Millisecond)
-			p.lingering = make(chan struct{})
-		}, wantStatus: http.StatusServiceUnavailable},
+		{name: "an authenticated refusal drains what the client still sends", head: "Content-Length: " + strconv.Itoa(limit) + "\r\n", budget: 1, wantStatus: http.StatusServiceUnavailable, wantLinger: true},
+		{name: "no lingering connection left", head: "Content-Length: " + strconv.Itoa(limit) + "\r\n", budget: 1, opts: []proxyBodyOption{withNoLingering()}, wantStatus: http.StatusServiceUnavailable},
 		{name: "a request not authenticated is closed, as a body over the limit was", head: "X-Auth: no\r\nContent-Length: " + strconv.Itoa(limit) + "\r\n", wantStatus: http.StatusUnauthorized},
 		{name: "even with little of its body left", head: "X-Auth: no\r\nContent-Length: " + strconv.Itoa(free+1024) + "\r\n", wantStatus: http.StatusUnauthorized},
 		{name: "a body declared over the limit is closed before it is read", head: "Content-Length: " + strconv.Itoa(limit+1) + "\r\n", wantStatus: http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			p := newTestProxyBody(limit, free, limit)
-			p.grace = 5 * time.Second
-			if tt.setup != nil {
-				tt.setup(p)
+			budget := int64(limit)
+			if tt.budget > 0 {
+				budget = tt.budget
 			}
+			p := newTestProxyBody(limit, free, budget, append([]proxyBodyOption{withPace(5*time.Second, 0), withBudgetWait(10 * time.Millisecond)}, tt.opts...)...)
 			conn, err := net.Dial("tcp", tcpBodyApp(t, p))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = conn.Close() })

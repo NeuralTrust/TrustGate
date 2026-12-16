@@ -15,10 +15,17 @@
 package modules
 
 import (
+	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
+	appgateway "github.com/NeuralTrust/TrustGate/pkg/app/gateway"
+	domain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	"github.com/NeuralTrust/TrustGate/pkg/server"
+	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,8 +45,29 @@ func TestProxyTransport_ReadsALargeBodyOnceTheRequestIsAuthenticated(t *testing.
 		t.Fatalf("%T is not in the proxy transport", want)
 		return -1
 	}
-	deferred := index(server.DeferredBody{})
+	deferred := slices.IndexFunc(got, func(mw middleware.Middleware) bool {
+		_, ok := mw.(*server.DeferredBodyMiddleware)
+		return ok
+	})
+	require.GreaterOrEqual(t, deferred, 0, "the deferred body reader is in the proxy transport")
 	require.Equal(t, index(m.HybridGatewayGuard)+1, deferred, "the body is read once the request is authenticated and its gateway admitted")
 	require.Equal(t, deferred+1, index(m.Session), "and before the first middleware that reads it")
 	require.Less(t, index(m.Auth), deferred)
+}
+
+func TestBodyTenant_IsTheGatewaysTenantOrTheGatewayItself(t *testing.T) {
+	id := ids.From[ids.GatewayKind](uuid.MustParse("01a27e95-2d1e-7000-8000-000000000001"))
+	app := fiber.New()
+	var got []string
+	app.Get("/*", func(c *fiber.Ctx) error {
+		got = append(got, bodyTenant(c))
+		c.SetUserContext(appgateway.WithGateway(c.UserContext(), &domain.Gateway{ID: id, Metadata: map[string]string{domain.MetadataTenantIDKey: "tenant-a"}}))
+		got = append(got, bodyTenant(c))
+		c.SetUserContext(appgateway.WithGateway(c.UserContext(), &domain.Gateway{ID: id}))
+		got = append(got, bodyTenant(c))
+		return nil
+	})
+	_, err := app.Test(httptest.NewRequest(fiber.MethodGet, "/", nil))
+	require.NoError(t, err)
+	require.Equal(t, []string{"", "tenant-a", "gateway:" + id.String()}, got)
 }

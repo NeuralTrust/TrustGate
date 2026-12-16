@@ -72,9 +72,9 @@ var (
 	errDecodeLater   = errors.New("decoded body is decoded once the request is authenticated")
 )
 
-func bodyLimitFor(name string) int {
+func bodyLimitFor(name string, cfg config.ServerConfig) int {
 	if name == ProxyServerName {
-		return config.ProxyRequestBodyLimit
+		return cfg.ProxyBodyLimitBytes()
 	}
 	return defaultBodyLimit
 }
@@ -94,32 +94,84 @@ func tooLargeMessage(limit int) string {
 // size rather than in arrival order, so a large body waiting for room never
 // holds back a smaller one that fits. A body read in blocks waits holding what
 // it was charged for its earlier ones; when every byte in use is held by such
-// waiters none of them can finish, so the one that would complete the circle
-// is refused at once instead.
+// waiters none of them can finish, so one of them is refused at once instead,
+// whenever that happens. An owner (a tenant) holding budget for one body may
+// hold at most half of it for all of its bodies, so no single owner can take
+// all of it from the others; its first body may still use all of it.
 type bodyBudget struct {
 	mu          sync.Mutex
 	size        int64
 	used        int64
 	waitingHeld int64
-	freed       chan struct{}
-	wait        time.Duration
+	byOwner     map[string]int64
+	// waitingByOwner is the part of waitingHeld each owner's waiting bodies
+	// hold.
+	waitingByOwner map[string]int64
+	// waiters are the bodies waiting, so a woken one that now fits, and has
+	// not yet taken its bytes, is not counted as stuck.
+	waiters map[*bodyWaiter]struct{}
+	freed   chan struct{}
+	wait    time.Duration
+}
+
+// bodyWaiter is a body waiting for n more bytes while it holds held.
+type bodyWaiter struct {
+	owner   string
+	n, held int64
 }
 
 func newBodyBudget(size int64, wait time.Duration) *bodyBudget {
-	return &bodyBudget{size: size, freed: make(chan struct{}), wait: wait}
+	return &bodyBudget{
+		size:           size,
+		byOwner:        make(map[string]int64),
+		waitingByOwner: make(map[string]int64),
+		waiters:        make(map[*bodyWaiter]struct{}),
+		freed:          make(chan struct{}),
+		wait:           wait,
+	}
 }
 
-// take charges n bytes to a request that already holds held, waiting a
+// fits reports whether n more bytes can be charged to a body of owner that
+// already holds held. Called with mu held.
+func (b *bodyBudget) fits(owner string, n, held int64) bool {
+	if b.used+n > b.size {
+		return false
+	}
+	if owner == "" {
+		return true
+	}
+	mine := b.byOwner[owner]
+	return mine == held || mine+n <= b.size/2
+}
+
+// take charges n bytes to a body of owner that already holds held, waiting a
 // bounded time for them when wait is set.
-func (b *bodyBudget) take(ctx context.Context, n, held int64, wait bool) bool {
+func (b *bodyBudget) take(ctx context.Context, owner string, n, held int64, wait bool) bool {
 	if n <= 0 {
 		return true
 	}
 	var timeout <-chan time.Time
+	me := &bodyWaiter{owner: owner, n: n, held: held}
+	registered := false
+	defer func() {
+		if registered {
+			b.mu.Lock()
+			b.unregister(me)
+			// Other waiters may have kept waiting on this one going on; they
+			// look again now that it has taken its bytes or given up.
+			if len(b.waiters) > 0 {
+				b.wake()
+			}
+			b.mu.Unlock()
+		}
+	}()
 	for {
 		b.mu.Lock()
-		if b.used+n <= b.size {
+		if b.fits(owner, n, held) {
 			b.used += n
+			if owner != "" {
+				b.byOwner[owner] += n
+			}
 			b.mu.Unlock()
 			return true
 		}
@@ -128,13 +180,21 @@ func (b *bodyBudget) take(ctx context.Context, n, held int64, wait bool) bool {
 			b.mu.Unlock()
 			return false
 		}
-		if timeout == nil {
-			if held > 0 && b.waitingHeld+held >= b.used {
-				b.mu.Unlock()
-				return false
+		if b.circle(me, registered) {
+			if registered {
+				b.unregister(me)
+				registered = false
 			}
+			b.mu.Unlock()
+			return false
+		}
+		if !registered {
 			b.waitingHeld += held
-			defer b.stopWaiting(held)
+			if owner != "" {
+				b.waitingByOwner[owner] += held
+			}
+			b.waiters[me] = struct{}{}
+			registered = true
 			timer := time.NewTimer(b.wait)
 			defer timer.Stop()
 			timeout = timer.C
@@ -150,21 +210,63 @@ func (b *bodyBudget) take(ctx context.Context, n, held int64, wait bool) bool {
 	}
 }
 
-func (b *bodyBudget) stopWaiting(held int64) {
-	b.mu.Lock()
-	b.waitingHeld -= held
-	b.mu.Unlock()
+// circle reports whether body w can only get its bytes from bodies that are
+// themselves waiting: all the budget in use, or, when only its owner's share
+// stands in the way, all its owner's share, is held by waiters, and no other
+// waiter can go on. Called with mu held.
+func (b *bodyBudget) circle(w *bodyWaiter, registered bool) bool {
+	if w.held <= 0 {
+		return false
+	}
+	extra := w.held
+	if registered {
+		extra = 0
+	}
+	stuck := b.waitingHeld+extra >= b.used ||
+		w.owner != "" && b.used+w.n <= b.size && b.waitingByOwner[w.owner]+extra >= b.byOwner[w.owner]
+	if !stuck {
+		return false
+	}
+	for other := range b.waiters {
+		if other != w && b.fits(other.owner, other.n, other.held) {
+			return false
+		}
+	}
+	return true
 }
 
-func (b *bodyBudget) give(n int64) {
+// unregister undoes a waiting body's registration. Called with mu held.
+func (b *bodyBudget) unregister(w *bodyWaiter) {
+	delete(b.waiters, w)
+	b.waitingHeld -= w.held
+	if w.owner != "" {
+		b.waitingByOwner[w.owner] -= w.held
+		if b.waitingByOwner[w.owner] <= 0 {
+			delete(b.waitingByOwner, w.owner)
+		}
+	}
+}
+
+func (b *bodyBudget) give(owner string, n int64) {
 	if n <= 0 {
 		return
 	}
 	b.mu.Lock()
 	b.used -= n
+	if owner != "" {
+		b.byOwner[owner] -= n
+		if b.byOwner[owner] <= 0 {
+			delete(b.byOwner, owner)
+		}
+	}
+	b.wake()
+	b.mu.Unlock()
+}
+
+// wake wakes every waiting body. Called with mu held.
+func (b *bodyBudget) wake() {
 	close(b.freed)
 	b.freed = make(chan struct{})
-	b.mu.Unlock()
 }
 
 func (b *bodyBudget) available() int64 {
@@ -181,23 +283,78 @@ type proxyBody struct {
 	free      int
 	grace     time.Duration
 	rate      int64
+	wait      time.Duration
 	budget    *bodyBudget
 	slots     chan struct{}
 	lingering chan struct{}
 	logger    *slog.Logger
 }
 
-func newProxyBody(limit int, budgetBytes int64, logger *slog.Logger) *proxyBody {
-	return &proxyBody{
+// proxyBodyOption overrides one of a proxyBody's defaults. An option given a
+// value that is not positive keeps the default.
+type proxyBodyOption func(*proxyBody)
+
+// withUnbudgeted sets how much of a body is read before authentication.
+func withUnbudgeted(n int) proxyBodyOption {
+	return func(p *proxyBody) {
+		if n > 0 {
+			p.free = n
+		}
+	}
+}
+
+// withPace sets the grace a body has before it must keep arriving at rate
+// bytes a second.
+func withPace(grace time.Duration, rate int64) proxyBodyOption {
+	return func(p *proxyBody) {
+		if grace > 0 {
+			p.grace = grace
+		}
+		if rate > 0 {
+			p.rate = rate
+		}
+	}
+}
+
+// withBudgetWait sets how long a body waits for the budget before a 503.
+func withBudgetWait(d time.Duration) proxyBodyOption {
+	return func(p *proxyBody) {
+		if d > 0 {
+			p.wait = d
+		}
+	}
+}
+
+// withDecodeSlots sets how many decodings run at once.
+func withDecodeSlots(n int) proxyBodyOption {
+	return func(p *proxyBody) {
+		if n > 0 {
+			p.slots = make(chan struct{}, n)
+		}
+	}
+}
+
+// withNoLingering drains no refused connection: each is closed at once.
+func withNoLingering() proxyBodyOption {
+	return func(p *proxyBody) { p.lingering = make(chan struct{}) }
+}
+
+func newProxyBody(limit int, budgetBytes int64, logger *slog.Logger, opts ...proxyBodyOption) *proxyBody {
+	p := &proxyBody{
 		limit:     limit,
-		free:      unbudgetedBodyBytes,
+		free:      min(unbudgetedBodyBytes, limit),
 		grace:     bodyGrace,
 		rate:      minBodyRate,
-		budget:    newBodyBudget(budgetBytes, bodyBudgetWait),
+		wait:      bodyBudgetWait,
 		slots:     make(chan struct{}, maxConcurrentDecodes),
 		lingering: make(chan struct{}, maxLingering),
 		logger:    logger,
 	}
+	for _, opt := range opts {
+		opt(p)
+	}
+	p.budget = newBodyBudget(budgetBytes, p.wait)
+	return p
 }
 
 // requestBody is what one proxy request holds: its body's first bytes and its
@@ -210,6 +367,9 @@ type requestBody struct {
 	declared      int
 	coding        string
 	authenticated bool
+	// tenant owns the budget the body holds; it is set once the request is
+	// authenticated, before anything is charged.
+	tenant string
 
 	// stream is the part of the body not yet read; pace counts what was read
 	// of it past head.
@@ -224,7 +384,7 @@ type requestBody struct {
 type requestBodyKey struct{}
 
 func (b *requestBody) charge(ctx context.Context, n int64, wait bool) bool {
-	if !b.owner.budget.take(ctx, n, b.held, wait) {
+	if !b.owner.budget.take(ctx, b.tenant, n, b.held, wait) {
 		return false
 	}
 	b.held += n
@@ -246,7 +406,7 @@ func (b *requestBody) grow(ctx context.Context, n int) error {
 func (b *requestBody) refund(n int64) {
 	n = min(n, b.held)
 	if n > 0 {
-		b.owner.budget.give(n)
+		b.owner.budget.give(b.tenant, n)
 		b.held -= n
 	}
 }
@@ -444,19 +604,33 @@ func (u *unreadBody) Read([]byte) (int, error) {
 	return 0, errBodyUnread
 }
 
-// DeferredBody reads, once the request is authenticated, the rest of a proxy
-// request body too large to read before, against the listener's budget, and
-// decodes a compressed one. It goes right after the middleware that
-// authenticates the request and before the first one that reads the body.
-type DeferredBody struct{}
+// DeferredBodyMiddleware reads, once the request is authenticated, the rest of
+// a proxy request body too large to read before, against the listener's
+// budget, and decodes a compressed one. It goes right after the middleware
+// that authenticates the request and before the first one that reads the body.
+// It lives here rather than in pkg/api/middleware because it shares the state
+// the listener's body reader keeps for the request.
+type DeferredBodyMiddleware struct {
+	tenant func(*fiber.Ctx) string
+}
 
-func (DeferredBody) Middleware() fiber.Handler {
+// NewDeferredBodyMiddleware returns the middleware; tenant names who owns an
+// authenticated request, for the share of the budget one owner may hold. A nil
+// tenant, or an empty name, leaves the request without a share.
+func NewDeferredBodyMiddleware(tenant func(*fiber.Ctx) string) *DeferredBodyMiddleware {
+	return &DeferredBodyMiddleware{tenant: tenant}
+}
+
+func (m *DeferredBodyMiddleware) Middleware() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		body, ok := c.Context().UserValue(requestBodyKey{}).(*requestBody)
 		if !ok {
 			return c.Next()
 		}
 		body.authenticated = true
+		if m.tenant != nil {
+			body.tenant = m.tenant(c)
+		}
 		p := body.owner
 		switch {
 		case body.stream != nil:

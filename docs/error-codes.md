@@ -96,8 +96,9 @@ Which guardrail findings map to which code:
 | `trustgate_wrong_data_plane` | 421 | The gateway is served by its own data plane; send the request to that data plane's proxy. |
 | `trustgate_request_headers_too_large` | 431 | The request headers exceed the gateway's limit. |
 
-The LLM proxy accepts request bodies up to 128 MiB, counted after a gzip or
-deflate body is decoded; the message of the 413 states the limit, and a request
+The LLM proxy accepts request bodies up to 128 MiB
+(`SERVER_PROXY_BODY_LIMIT_MIB`, 8 to 128), counted after a gzip or deflate body
+is decoded; the message of the 413 states the limit, and a request
 with `Expect: 100-continue` is refused before it sends the body. The admin, MCP
 and agent listeners keep 8 MiB.
 
@@ -107,7 +108,11 @@ request is authenticated, as on every listener, and must arrive within
 authentication, such as the diagnostics endpoints, still gets at most those
 8 MiB, and 413 past them. The rest is read only once the request is
 authenticated, against a per-pod memory budget (`SERVER_PROXY_BODY_BUDGET_MIB`,
-default and minimum 256) held until the response, streamed or not, is written.
+default 256, at least twice the body limit) held until the response, streamed or
+not, is written. While one tenant has more than one body in the budget, they
+hold at most half of it together, so one tenant, across all its keys and
+gateways, cannot take it all from the others; a tenant's second body waits, or gets the 503 below, until its share
+frees up.
 A body of known length reserves what it has past its first 8 MiB before it is
 read; one sent chunked, and the decoding of a gzip or deflate body, are charged
 1 MiB at a time as they grow, and twice their size while put together; a

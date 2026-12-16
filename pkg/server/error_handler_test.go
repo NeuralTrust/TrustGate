@@ -45,15 +45,17 @@ func TestProxyListenerRefusalsCarryTheStableCode(t *testing.T) {
 		status   int
 		code     string
 		limit    int
+		cfg      config.ServerConfig
 	}{
-		{"proxy: body over the limit", ProxyServerName, oversized, "", http.StatusRequestEntityTooLarge, "trustgate_request_too_large", config.ProxyRequestBodyLimit},
-		{"proxy: corrupt gzip body", ProxyServerName, []byte("not gzip"), "gzip", http.StatusBadRequest, "trustgate_invalid_request_body", config.ProxyRequestBodyLimit},
-		{"admin: body over the limit keeps fiber's answer", "admin", oversized, "", http.StatusRequestEntityTooLarge, "", defaultBodyLimit},
+		{"proxy: body over the limit", ProxyServerName, oversized, "", http.StatusRequestEntityTooLarge, "trustgate_request_too_large", config.ProxyRequestBodyLimit, config.ServerConfig{}},
+		{"proxy: corrupt gzip body", ProxyServerName, []byte("not gzip"), "gzip", http.StatusBadRequest, "trustgate_invalid_request_body", config.ProxyRequestBodyLimit, config.ServerConfig{}},
+		{"admin: body over the limit keeps fiber's answer", "admin", oversized, "", http.StatusRequestEntityTooLarge, "", defaultBodyLimit, config.ServerConfig{}},
+		{"proxy: body over a lowered limit", ProxyServerName, oversized, "", http.StatusRequestEntityTooLarge, "trustgate_request_too_large", 8 << 20, config.ServerConfig{ProxyBodyLimitMiB: 8}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			app := NewBaseServer(tt.server, ":0", config.ServerConfig{}, slog.New(slog.DiscardHandler)).Router
+			app := NewBaseServer(tt.server, ":0", tt.cfg, slog.New(slog.DiscardHandler)).Router
 			app.Post("/*", func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
 			ln := fasthttputil.NewInmemoryListener()
 			go func() { _ = app.Listener(ln) }()
@@ -79,7 +81,7 @@ func TestProxyListenerRefusalsCarryTheStableCode(t *testing.T) {
 					var body map[string]any
 					require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 					require.Equal(t, tt.code, body["code"])
-					require.Equal(t, "request body too large (max 128 MiB)", body["message"])
+					require.Equal(t, fmt.Sprintf("request body too large (max %d MiB)", tt.limit>>20), body["message"])
 					require.True(t, resp.Close, "the connection is closed after the answer")
 				}
 				return

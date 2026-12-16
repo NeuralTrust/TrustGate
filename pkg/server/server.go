@@ -40,11 +40,11 @@ type BaseServer struct {
 
 func NewBaseServer(name, addr string, cfg config.ServerConfig, logger *slog.Logger) *BaseServer {
 	proxy := name == ProxyServerName
-	limit := bodyLimitFor(name)
+	limit := bodyLimitFor(name, cfg)
 	var errorHandler fiber.ErrorHandler
 	var body *proxyBody
 	if proxy {
-		errorHandler = proxyErrorHandler
+		errorHandler = proxyErrorHandler(limit)
 		body = newProxyBody(limit, cfg.ProxyBodyBudgetBytes(), logger)
 	}
 	r := fiber.New(fiber.Config{
