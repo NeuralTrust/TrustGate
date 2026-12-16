@@ -131,7 +131,13 @@ func doPathRequest(t *testing.T, app *fiber.App, path, body string, headers map[
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := app.Test(req)
+	return sendRequest(t, app, req, 1000)
+}
+
+// sendRequest answers req within timeoutMs.
+func sendRequest(t *testing.T, app *fiber.App, req *http.Request, timeoutMs int) *http.Response {
+	t.Helper()
+	resp, err := app.Test(req, timeoutMs)
 	require.NoError(t, err)
 	require.Equal(t, fiber.StatusOK, resp.StatusCode)
 	return resp
@@ -531,7 +537,9 @@ func TestSession_BodyLookupStopsAtTheProxyBodyLimit(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			body := prefix + strings.Repeat("p", tt.size-len(prefix)-len(suffix)) + suffix
 			app, capt := newSessionApp(t, gw, withBodyLimit(2*config.ProxyRequestBodyLimit))
-			doRequest(t, app, body, nil)
+			req := httptest.NewRequest(fiber.MethodPost, pathChatCompletions, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			sendRequest(t, app, req, 60_000) // a body this size takes seconds under -race
 			require.Equal(t, tt.want, capt.effective == "sess-limit")
 		})
 	}
@@ -583,9 +591,18 @@ func TestSession_EscapedBodyKeyMatches(t *testing.T) {
 }
 
 func TestSession_InvalidJSONBodyIsIgnored(t *testing.T) {
-	app, capt := newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "session_id"}))
-	doRequest(t, app, `{"session_id":"sess-body",`, nil)
-	require.True(t, capt.generated())
+	for _, body := range []string{
+		`{"session_id":"sess-body",`,
+		`{"session_id":"sess-body",}`,
+		`{"session_id":"sess-body","x":{"a":}}`,
+		`{"session_id":"sess-body","x":[1,,2]}`,
+		`{"session_id":"sess-body","x":1abc}`,
+		`{"session_id":"sess-body","x":"\q"}`,
+	} {
+		app, capt := newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "session_id"}))
+		doRequest(t, app, body, nil)
+		require.True(t, capt.generated(), "%s is not valid JSON", body)
+	}
 }
 
 func TestSession_BodyWithTrailingBytesYieldsNoFields(t *testing.T) {

@@ -243,10 +243,6 @@ func (m *SessionMiddleware) bodyFields(c *fiber.Ctx, names ...string) map[string
 	if len(body) == 0 || len(body) > maxSessionLookupBodyBytes || body[0] != '{' {
 		return nil
 	}
-	if _, _, end, err := jsonparser.Get(body); err != nil || end != len(body) {
-		m.logger.Debug("session middleware: body is not valid JSON, skipping body lookup")
-		return nil
-	}
 	fields := make(map[string]json.RawMessage, len(names))
 	err := jsonparser.ObjectEach(body, func(key, value []byte, dataType jsonparser.ValueType, _ int) error {
 		i := slices.IndexFunc(names, func(name string) bool { return name != "" && name == string(key) })
@@ -264,7 +260,11 @@ func (m *SessionMiddleware) bodyFields(c *fiber.Ctx, names ...string) map[string
 		fields[name] = json.RawMessage(value)
 		return nil
 	})
-	if err != nil {
+	// The scan stops at the first malformed value it walks, but skips over
+	// some malformations encoding/json refuses; the whole body is checked
+	// only when it has a field to give, so a body without one costs no
+	// second pass.
+	if err != nil || (len(fields) > 0 && !json.Valid(body)) {
 		m.logger.Debug("session middleware: body is not valid JSON, skipping body lookup")
 		return nil
 	}
