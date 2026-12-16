@@ -30,6 +30,9 @@ spec:
     spec:
       containers:
       - name: proxy
+        env:
+        - name: GOMEMLIMIT
+          value: 1536MiB
         resources:
           limits:
             cpu: 1
