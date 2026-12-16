@@ -40,6 +40,7 @@ type jwksCache struct {
 	client     *http.Client
 	ttl        time.Duration
 	minRefresh time.Duration
+	maxStale   time.Duration
 	now        func() time.Time
 
 	mu          sync.RWMutex
@@ -48,13 +49,46 @@ type jwksCache struct {
 	lastAttempt time.Time // last fetch attempt, successful or not
 	lastFailed  bool      // the last fetch attempt failed
 
-	fetchMu sync.Mutex // serializes fetches so concurrent misses do one request
+	fetchSem chan struct{} // one slot: serializes fetches so concurrent misses do one request
+}
+
+func (c *jwksCache) tryAcquire() bool {
+	select {
+	case c.fetchSem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// acquire waits for the fetch slot, or until the caller gives up. A free slot is
+// taken even by a cancelled caller: the fetch itself does not use its deadline.
+func (c *jwksCache) acquire(ctx context.Context) error {
+	if c.tryAcquire() {
+		return nil
+	}
+	select {
+	case c.fetchSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (c *jwksCache) snapshot() (map[string]*ecdsa.PublicKey, time.Time) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.keys, c.fetchedAt
+}
+
+// usable is the cached set, or nil once no fetch has succeeded for maxStale: a key
+// removed from the JWKS must not stay valid forever while the JWKS is failing.
+func (c *jwksCache) usable() (map[string]*ecdsa.PublicKey, time.Time) {
+	keys, fetchedAt := c.snapshot()
+	if keys != nil && c.now().Sub(fetchedAt) > c.maxStale {
+		return nil, fetchedAt
+	}
+	return keys, fetchedAt
 }
 
 func (c *jwksCache) failed() bool {
@@ -64,7 +98,7 @@ func (c *jwksCache) failed() bool {
 }
 
 func (c *jwksCache) key(ctx context.Context, kid string) (*ecdsa.PublicKey, error) {
-	keys, fetchedAt := c.snapshot()
+	keys, fetchedAt := c.usable()
 	k := keys[kid]
 	var err error
 	switch {
@@ -72,15 +106,17 @@ func (c *jwksCache) key(ctx context.Context, kid string) (*ecdsa.PublicKey, erro
 		return k, nil
 	case k != nil:
 		// Stale but known: one request refreshes, the rest keep the cached key instead of queueing.
-		if !c.fetchMu.TryLock() {
+		if !c.tryAcquire() {
 			return k, nil
 		}
 		_ = c.refreshHeld(ctx)
 	default:
-		c.fetchMu.Lock()
+		if werr := c.acquire(ctx); werr != nil {
+			return nil, fmt.Errorf("%w: %v", ErrJWKSUnavailable, werr)
+		}
 		err = c.refreshHeld(ctx)
 	}
-	keys, _ = c.snapshot()
+	keys, _ = c.usable()
 	if k := keys[kid]; k != nil {
 		return k, nil
 	}
@@ -95,13 +131,13 @@ func (c *jwksCache) key(ctx context.Context, kid string) (*ecdsa.PublicKey, erro
 	return nil, ErrUnknownKey
 }
 
-// refreshHeld runs with fetchMu already held and releases it, even on panic.
+// refreshHeld runs with the fetch slot held and releases it, even on panic.
 func (c *jwksCache) refreshHeld(ctx context.Context) error {
-	defer c.fetchMu.Unlock()
+	defer func() { <-c.fetchSem }()
 	return c.refreshLocked(ctx)
 }
 
-// refreshLocked must be called with fetchMu held.
+// refreshLocked must be called with the fetch slot held.
 func (c *jwksCache) refreshLocked(ctx context.Context) error {
 	c.mu.RLock()
 	last := c.lastAttempt
@@ -131,7 +167,7 @@ func (c *jwksCache) refreshLocked(ctx context.Context) error {
 
 func (c *jwksCache) fetch(ctx context.Context) (map[string]*ecdsa.PublicKey, error) {
 	// Detached from the caller (one cancelled request must not burn the refresh slot for everyone),
-	// but bounded, so a client without Timeout cannot hold fetchMu forever.
+	// but bounded, so a client without Timeout cannot hold the fetch slot forever.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
@@ -175,7 +211,8 @@ func parseJWKS(body []byte) (map[string]*ecdsa.PublicKey, error) {
 	if err := json.Unmarshal(body, &set); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrJWKSUnavailable, err)
 	}
-	// A missing or null array must not evict cached keys. An empty array can.
+	// A missing or null array, or one with no usable key, must not evict cached keys.
+	// Only an explicit empty array does.
 	if set.Keys == nil {
 		return nil, fmt.Errorf("%w: missing or null keys array", ErrJWKSUnavailable)
 	}
@@ -188,6 +225,9 @@ func parseJWKS(body []byte) (map[string]*ecdsa.PublicKey, error) {
 		if pub := toPublicKey(k); pub != nil {
 			keys[k.Kid] = pub
 		}
+	}
+	if len(set.Keys) > 0 && len(keys) == 0 {
+		return nil, fmt.Errorf("%w: no usable keys", ErrJWKSUnavailable)
 	}
 	return keys, nil
 }
