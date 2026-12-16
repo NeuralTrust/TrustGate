@@ -35,15 +35,17 @@ type BaseServer struct {
 	Addr   string
 	Router *fiber.App
 	logger *slog.Logger
+	body   *proxyBody
 }
-
-const bodyLimit = 8 * 1024 * 1024
 
 func NewBaseServer(name, addr string, cfg config.ServerConfig, logger *slog.Logger) *BaseServer {
 	proxy := name == ProxyServerName
+	limit := bodyLimitFor(name)
 	var errorHandler fiber.ErrorHandler
+	var body *proxyBody
 	if proxy {
 		errorHandler = proxyErrorHandler
+		body = newProxyBody(limit, cfg.ProxyBodyBudgetBytes(), logger)
 	}
 	r := fiber.New(fiber.Config{
 		ErrorHandler:          errorHandler,
@@ -51,17 +53,19 @@ func NewBaseServer(name, addr string, cfg config.ServerConfig, logger *slog.Logg
 		ReduceMemoryUsage:     true,
 		Network:               fiber.NetworkTCP,
 		EnablePrintRoutes:     false,
-		BodyLimit:             bodyLimit,
+		BodyLimit:             limit,
 		ReadTimeout:           cfg.ReadTimeout,
 		WriteTimeout:          cfg.WriteTimeout,
 		IdleTimeout:           cfg.IdleTimeout,
 		Concurrency:           16384,
-		// The gateway must read the full request body on the hot path (stream
-		// detection, cross-format adaptation, session/metrics extraction), so
-		// streaming the request body provides no benefit and risks c.Body()
-		// returning an empty/partial payload if the stream is consumed once.
-		// Buffer the whole body up front instead, bounded by BodyLimit.
-		StreamRequestBody: false,
+		// Handlers need the whole body in memory. The proxy streams it only so
+		// proxyBody can read a large one once the request is authenticated and
+		// against the body budget: buffered up front, fasthttp would allocate a
+		// body's declared Content-Length before reading a byte of it. The
+		// multipart pre-parse is off there because it would read the body to
+		// disk before any limit applies.
+		StreamRequestBody:            proxy,
+		DisablePreParseMultipartForm: proxy,
 	})
 
 	r.Server().MaxConnsPerIP = 1024
@@ -83,9 +87,14 @@ func NewBaseServer(name, addr string, cfg config.ServerConfig, logger *slog.Logg
 			return fasthttp.RequestConfig{MaxRequestBodySize: mcpRequestBodyLimit(h)}
 		}
 	}
-	r.Use(decodeRequestBody(bodyLimit, maxConcurrentDecodes, logger, mcp, proxy))
+	if proxy {
+		r.Server().ExpectHandler = refuseOversizedExpect(limit)
+		r.Use(body.admit())
+	} else {
+		r.Use(decodeRequestBody(limit, maxConcurrentDecodes, logger, mcp))
+	}
 
-	return &BaseServer{Name: name, Addr: addr, Router: r, logger: logger}
+	return &BaseServer{Name: name, Addr: addr, Router: r, logger: logger, body: body}
 }
 
 func (s *BaseServer) WithRouters(routers ...router.ServerRouter) *BaseServer {

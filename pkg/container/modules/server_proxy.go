@@ -52,6 +52,7 @@ func proxyTransport(m proxyMiddlewares) *middleware.Transport {
 		m.AccessLog,
 		m.Auth,
 		m.HybridGatewayGuard,
+		server.DeferredBody{},
 		m.Session,
 		m.Metrics,
 		m.UsageGuard,

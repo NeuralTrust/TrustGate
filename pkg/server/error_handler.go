@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
+	"github.com/NeuralTrust/TrustGate/pkg/config"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/errcode"
 	"github.com/gofiber/fiber/v2"
 )
@@ -39,7 +40,7 @@ func proxyErrorHandler(c *fiber.Ctx, err error) error {
 	}
 	legacy := legacyErrorName(status)
 	if status == fiber.StatusRequestEntityTooLarge {
-		message = errTooLargeMessage
+		message = tooLargeMessage(config.ProxyRequestBodyLimit)
 	}
 	code := errcode.ForStatus(status)
 	c.Set(errcode.Header, string(code))
