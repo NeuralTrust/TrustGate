@@ -1988,6 +1988,48 @@ func TestProxyBodyBudget(t *testing.T) {
 	}
 }
 
+func TestProxyBodyLimit(t *testing.T) {
+	tests := []struct {
+		name, limit, budget string
+		want                int
+		wantErr             string
+	}{
+		{name: "unset is 128 MiB", want: 128 << 20},
+		{name: "zero is 128 MiB", limit: "0", want: 128 << 20},
+		{name: "back to the old limit", limit: "8", want: 8 << 20},
+		{name: "in between", limit: "32", want: 32 << 20},
+		{name: "spaces around it are fine", limit: " 8 ", want: 8 << 20},
+		{name: "unparsable is refused, not read as 128", limit: "8MiB", wantErr: `SERVER_PROXY_BODY_LIMIT_MIB must be a whole number of MiB between 8 and 128, got "8MiB"`},
+		{name: "negative is refused", limit: "-1", wantErr: "SERVER_PROXY_BODY_LIMIT_MIB"},
+		{name: "below 8", limit: "7", wantErr: "SERVER_PROXY_BODY_LIMIT_MIB"},
+		{name: "past 128", limit: "129", wantErr: "SERVER_PROXY_BODY_LIMIT_MIB"},
+		{name: "a lower limit lowers the least budget", limit: "8", budget: "16", want: 8 << 20},
+		{name: "the budget must hold the largest body twice", limit: "32", budget: "63", wantErr: "SERVER_PROXY_BODY_BUDGET_MIB"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SERVER_PROXY_BODY_LIMIT_MIB", tc.limit)
+			t.Setenv("SERVER_PROXY_BODY_BUDGET_MIB", tc.budget)
+			cfg := postgresValid()
+			server := getServerConfig()
+			cfg.Server.ProxyBodyLimitMiB, cfg.Server.ProxyBodyBudgetMiB = server.ProxyBodyLimitMiB, server.ProxyBodyBudgetMiB
+			err := cfg.Validate()
+			if tc.wantErr != "" {
+				if !stderrors.Is(err, errors.ErrInvalidConfig) || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected ErrInvalidConfig naming %s, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected validation error: %v", err)
+			}
+			if got := cfg.Server.ProxyBodyLimitBytes(); got != tc.want {
+				t.Fatalf("ProxyBodyLimitBytes() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestProxyBodyBudget_NegativeSetInCodeIsRefused(t *testing.T) {
 	cfg := postgresValid()
 	cfg.Server.ProxyBodyBudgetMiB = -1

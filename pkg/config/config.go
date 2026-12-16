@@ -45,8 +45,8 @@ const (
 	defaultServerWriteTimeout = 60 * time.Second
 	defaultServerIdleTimeout  = 120 * time.Second
 	defaultProxyBodyBudgetMiB = 256
-	minProxyBodyBudgetMiB     = 2 * ProxyRequestBodyLimit >> 20
 	maxProxyBodyBudgetMiB     = 1 << 20
+	minProxyBodyLimitMiB      = 8
 	defaultGatewayBaseDomain  = "llm.neuraltrust.ai"
 	defaultMCPBaseDomain      = "mcp.neuraltrust.ai"
 	// defaultStoredSecretsEncryptionEnabled stores MCP and auth credentials
@@ -519,7 +519,8 @@ type ConfigSyncConfig struct {
 }
 
 // ProxyRequestBodyLimit is the largest request body, after decoding, the LLM
-// proxy listener accepts.
+// proxy listener can be set to accept (SERVER_PROXY_BODY_LIMIT_MIB), and the
+// one it accepts by default.
 const ProxyRequestBodyLimit = 128 << 20
 
 type ServerConfig struct {
@@ -546,9 +547,13 @@ type ServerConfig struct {
 	// raw and decoded, until their response is written. Zero uses the default.
 	// A body that does not fit in time is answered 503 with Retry-After.
 	ProxyBodyBudgetMiB int64
-	SecretKey          string
-	GatewayBaseDomain  string
-	MCPBaseDomain      string
+	// ProxyBodyLimitMiB (SERVER_PROXY_BODY_LIMIT_MIB) is the largest request
+	// body, after decoding, the proxy listener accepts: 8 to 128. Zero uses
+	// 128; a value that is not a whole number fails validation.
+	ProxyBodyLimitMiB int64
+	SecretKey         string
+	GatewayBaseDomain string
+	MCPBaseDomain     string
 	// MCPExtraBaseDomains lists further host suffixes this deployment answers
 	// on, beyond MCPBaseDomain. A gateway keeps publishing its URL under
 	// MCPBaseDomain; these only widen what the request router recognises, for
@@ -1042,6 +1047,7 @@ func getServerConfig() ServerConfig {
 		WriteTimeout:       getEnvDuration("SERVER_WRITE_TIMEOUT", defaultServerWriteTimeout),
 		IdleTimeout:        getEnvDuration("SERVER_IDLE_TIMEOUT", defaultServerIdleTimeout),
 		ProxyBodyBudgetMiB: getEnvInt64("SERVER_PROXY_BODY_BUDGET_MIB", defaultProxyBodyBudgetMiB),
+		ProxyBodyLimitMiB:  proxyBodyLimitMiBFromEnv(),
 		SecretKey:          getEnv("SERVER_SECRET_KEY", ""),
 		GatewayBaseDomain: getEnv(
 			"GATEWAY_BASE_DOMAIN",
@@ -2264,14 +2270,47 @@ func (s ServerConfig) validateAdminListener() error {
 }
 
 func (s ServerConfig) validateProxyBodyBudget() error {
+	if s.ProxyBodyLimitMiB != 0 && (s.ProxyBodyLimitMiB < minProxyBodyLimitMiB || s.ProxyBodyLimitMiB > ProxyRequestBodyLimit>>20) {
+		got := strconv.FormatInt(s.ProxyBodyLimitMiB, 10)
+		if raw, ok := os.LookupEnv("SERVER_PROXY_BODY_LIMIT_MIB"); ok && s.ProxyBodyLimitMiB < 0 {
+			got = strconv.Quote(sanitizeLogValue(raw))
+		}
+		return fmt.Errorf("%w: SERVER_PROXY_BODY_LIMIT_MIB must be a whole number of MiB between %d and %d, got %s",
+			errors.ErrInvalidConfig, minProxyBodyLimitMiB, ProxyRequestBodyLimit>>20, got)
+	}
 	if s.ProxyBodyBudgetMiB == 0 {
 		return nil
 	}
-	if s.ProxyBodyBudgetMiB < minProxyBodyBudgetMiB || s.ProxyBodyBudgetMiB > maxProxyBodyBudgetMiB {
-		return fmt.Errorf("%w: SERVER_PROXY_BODY_BUDGET_MIB must be between %d (the largest request body while it is put together) and %d, got %d",
-			errors.ErrInvalidConfig, minProxyBodyBudgetMiB, maxProxyBodyBudgetMiB, s.ProxyBodyBudgetMiB)
+	minBudget := 2 * int64(s.ProxyBodyLimitBytes()>>20)
+	if s.ProxyBodyBudgetMiB < minBudget || s.ProxyBodyBudgetMiB > maxProxyBodyBudgetMiB {
+		return fmt.Errorf("%w: SERVER_PROXY_BODY_BUDGET_MIB must be between %d (twice SERVER_PROXY_BODY_LIMIT_MIB: the largest request body while it is put together) and %d, got %d",
+			errors.ErrInvalidConfig, minBudget, maxProxyBodyBudgetMiB, s.ProxyBodyBudgetMiB)
 	}
 	return nil
+}
+
+// proxyBodyLimitMiBFromEnv reads SERVER_PROXY_BODY_LIMIT_MIB. A value that is
+// not a whole number reads as -1, which Validate refuses: the setting exists to
+// lower the limit, and falling back to the largest one would undo that.
+func proxyBodyLimitMiBFromEnv() int64 {
+	value := strings.TrimSpace(os.Getenv("SERVER_PROXY_BODY_LIMIT_MIB"))
+	if value == "" {
+		return ProxyRequestBodyLimit >> 20
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return -1
+	}
+	return parsed
+}
+
+// ProxyBodyLimitBytes is ProxyBodyLimitMiB in bytes, or ProxyRequestBodyLimit
+// when it is unset.
+func (s ServerConfig) ProxyBodyLimitBytes() int {
+	if s.ProxyBodyLimitMiB <= 0 {
+		return ProxyRequestBodyLimit
+	}
+	return int(s.ProxyBodyLimitMiB) << 20
 }
 
 // ProxyBodyBudgetBytes is ProxyBodyBudgetMiB in bytes, or the default when it
