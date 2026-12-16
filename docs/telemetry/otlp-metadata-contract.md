@@ -78,6 +78,7 @@ earlier attempt, which is not the last entry of `trustgate.attempts`.
 | `trustgate.ip` | `ip` |
 | `trustgate.requested_model` | `request.requested_model` |
 | `trustgate.model_label` | `request.model_label` |
+| `trustgate.request_body_omitted` | `request.body_omitted`: `true` when the request had a body too large to carry (see [Events without a body](#events-without-a-body)); omitted otherwise |
 | `trustgate.model_display_name` | `request.model_display_name`: display name from the serving registry's `model_labels`, looked up by the model sent upstream, then the requested model, then the served model (e.g. a readable name for a Bedrock application inference profile ARN). Omitted when no label matches |
 | `trustgate.status.outcome` | `status.outcome` |
 | `trustgate.status.reason` | `status.reason` (when set) |
@@ -303,7 +304,7 @@ The PostgreSQL exporter inserts these 17 columns, in order: `trace_id`, `gateway
 
 ### Events without a body
 
-An event still goes out when its request body is over 8 MiB, but without that body (`agentgateway.telemetry.omitted_bodies` counts each). The event's other fields are kept, but the ones read from the left-out body are absent, as they are for a request that had no body: `trustgate.request.body`, `trustgate.request.preview`, the end user taken from the OpenAI `user` field (header-declared end users are kept), the request's temperature, max tokens and stream flag, and, when no upstream attempt was made, `gen_ai.request.model`. `trustgate.requested_model` is kept, unless it is over 1 KiB. Response bodies are carried as before.
+An event still goes out when its request body is over 8 MiB, but without that body (`agentgateway.telemetry.omitted_bodies` counts each), and its metadata record carries `trustgate.request_body_omitted=true`, which tells it apart from a request that had no body. The event's other fields are kept, but the ones read from the left-out body are absent: `trustgate.request.body`, `trustgate.request.preview`, the end user taken from the OpenAI `user` field (header-declared end users are kept), the request's temperature, max tokens and stream flag, and, when no upstream attempt was made, `gen_ai.request.model`. `trustgate.requested_model` is kept, unless it is over 1 KiB. Response bodies are carried as before.
 
 ### Retention
 

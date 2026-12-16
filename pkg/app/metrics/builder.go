@@ -678,6 +678,7 @@ func (b *Builder) fillRequest(evt *events.Event, req *infracontext.RequestContex
 		RequestedModel: req.RequestedModel,
 		Body:           events.SanitizeBody(req.Body, req.Headers),
 		Headers:        events.RedactHeaders(req.Headers),
+		BodyOmitted:    req.BodyOmitted,
 	}
 	if served != nil {
 		evt.Request.Provider = served.Provider
