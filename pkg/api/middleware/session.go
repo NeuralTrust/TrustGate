@@ -29,9 +29,11 @@ import (
 	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	appgateway "github.com/NeuralTrust/TrustGate/pkg/app/gateway"
 	appsession "github.com/NeuralTrust/TrustGate/pkg/app/session"
+	"github.com/NeuralTrust/TrustGate/pkg/config"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
+	"github.com/buger/jsonparser"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
@@ -42,7 +44,11 @@ const (
 	// Matches the firewall's own cap on conversation_id, which receives this id.
 	maxSessionIDLen           = 256
 	minWellKnownSessionIDLen  = 8
-	maxSessionLookupBodyBytes = 8 << 20
+	maxSessionLookupBodyBytes = config.ProxyRequestBodyLimit
+	// maxSessionFieldBytes bounds a body field read as a session id before it
+	// is copied: an id of maxSessionIDLen characters, escaped, fits well
+	// within it, and a larger value is never a usable id.
+	maxSessionFieldBytes = 64 << 10
 
 	responsesConversationField     = "conversation"
 	responsesPreviousResponseField = "previous_response_id"
@@ -144,7 +150,7 @@ func (m *SessionMiddleware) resolve(c *fiber.Ctx, cfg *domain.SessionConfig) inf
 
 	responses := isResponsesRequest(c)
 	if bodyParam != "" || responses {
-		if fields := m.bodyFields(c); fields != nil {
+		if fields := m.bodyFields(c, bodyParam, responsesConversationField, responsesPreviousResponseField); fields != nil {
 			if id, ok := bodySessionField(fields, bodyParam); ok {
 				return exposedSession(id, infracontext.SessionSourceBodyField)
 			}
@@ -228,17 +234,37 @@ func vendorSessionHeader(c *fiber.Ctx) (string, bool) {
 	return "", false
 }
 
-func (m *SessionMiddleware) bodyFields(c *fiber.Ctx) map[string]json.RawMessage {
-	body := c.Request().Body()
-	if len(body) > maxSessionLookupBodyBytes {
+// bodyFields reads only the named top-level fields, scanning a large body in
+// place rather than decoding it into a copy of itself. A repeated key keeps
+// its last value, and a body that is not one JSON object yields none, as with
+// encoding/json.
+func (m *SessionMiddleware) bodyFields(c *fiber.Ctx, names ...string) map[string]json.RawMessage {
+	body := bytes.TrimSpace(c.Request().Body())
+	if len(body) == 0 || len(body) > maxSessionLookupBodyBytes || body[0] != '{' {
 		return nil
 	}
-	body = bytes.TrimSpace(body)
-	if len(body) == 0 || body[0] != '{' {
+	if _, _, end, err := jsonparser.Get(body); err != nil || end != len(body) {
+		m.logger.Debug("session middleware: body is not valid JSON, skipping body lookup")
 		return nil
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
+	fields := make(map[string]json.RawMessage, len(names))
+	err := jsonparser.ObjectEach(body, func(key, value []byte, dataType jsonparser.ValueType, _ int) error {
+		i := slices.IndexFunc(names, func(name string) bool { return name != "" && name == string(key) })
+		if i < 0 {
+			return nil
+		}
+		name := names[i]
+		if len(value) > maxSessionFieldBytes {
+			delete(fields, name)
+			return nil
+		}
+		if dataType == jsonparser.String {
+			value = append(append([]byte{'"'}, value...), '"')
+		}
+		fields[name] = json.RawMessage(value)
+		return nil
+	})
+	if err != nil {
 		m.logger.Debug("session middleware: body is not valid JSON, skipping body lookup")
 		return nil
 	}
