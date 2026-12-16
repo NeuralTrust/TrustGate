@@ -39,6 +39,7 @@ type Config struct {
 	HTTPClient         *http.Client  // default: 5s timeout
 	CacheTTL           time.Duration // default 10m: refetch lazily after this
 	MinRefreshInterval time.Duration // default 30s: unknown-kid refetch rate limit
+	MaxStale           time.Duration // default 24h: cached keys are dropped after this long without a successful fetch
 	Leeway             time.Duration // default 30s
 }
 
@@ -77,12 +78,20 @@ func build(cfg Config) (*jwt.Parser, *jwt.Parser, *jwksCache, error) {
 	if cfg.Leeway <= 0 {
 		cfg.Leeway = 30 * time.Second
 	}
+	if cfg.MaxStale <= 0 {
+		cfg.MaxStale = 24 * time.Hour
+	}
+	if cfg.MaxStale < cfg.CacheTTL {
+		cfg.MaxStale = cfg.CacheTTL
+	}
 	cache := &jwksCache{
 		url:        cfg.JWKSURL,
 		client:     cfg.HTTPClient,
 		ttl:        cfg.CacheTTL,
 		minRefresh: cfg.MinRefreshInterval,
+		maxStale:   cfg.MaxStale,
 		now:        time.Now,
+		fetchSem:   make(chan struct{}, 1),
 	}
 	parser := func(aud string) *jwt.Parser {
 		return jwt.NewParser(

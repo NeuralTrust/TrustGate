@@ -483,6 +483,8 @@ func TestJWKSKeySetResponse(t *testing.T) {
 	}{
 		{"missing keys", `{}`, ErrJWKSUnavailable, nil},
 		{"null keys", `{"keys":null}`, ErrJWKSUnavailable, nil},
+		{"no usable key", `{"keys":[{"kty":"RSA","kid":"r1","n":"AQAB","e":"AQAB"}]}`, ErrJWKSUnavailable, nil},
+		{"null entry", `{"keys":[null]}`, ErrJWKSUnavailable, nil},
 		{"all keys removed", `{"keys":[]}`, ErrUnknownKey, ErrUnknownKey},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -691,5 +693,67 @@ func TestStaleKnownKeyDoesNotWaitForRefresh(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("request with a cached key waited for the in-flight refresh")
+	}
+}
+
+func TestStaleKeysExpireAfterMaxStale(t *testing.T) {
+	key := genKey(t)
+	srv := newJWKSServer(t, map[string]*ecdsa.PublicKey{"k1": &key.PublicKey})
+	ctx := context.Background()
+	v, clk := newTestVerifier(t, srv.URL)
+	tok := func() string { // signed at the fake clock's time, which the parser also uses
+		c := baseClaims()
+		c["iat"] = clk.Now().Add(-time.Minute).Unix()
+		c["exp"] = clk.Now().Add(time.Hour).Unix()
+		return sign(t, key, "k1", c)
+	}
+	if _, err := v.Verify(ctx, tok()); err != nil {
+		t.Fatal(err)
+	}
+	srv.setStatus(http.StatusInternalServerError)
+	clk.Advance(23 * time.Hour)
+	if _, err := v.Verify(ctx, tok()); err != nil {
+		t.Fatalf("within MaxStale the cached key must keep working: %v", err)
+	}
+	clk.Advance(2 * time.Hour)
+	if _, err := v.Verify(ctx, tok()); !errors.Is(err, ErrJWKSUnavailable) {
+		t.Fatalf("err = %v, want ErrJWKSUnavailable past MaxStale", err)
+	}
+	srv.setStatus(http.StatusOK)
+	clk.Advance(time.Minute)
+	if _, err := v.Verify(ctx, tok()); err != nil {
+		t.Fatalf("a good fetch must restore the keys: %v", err)
+	}
+}
+
+func TestColdMissWaitHonoursContext(t *testing.T) {
+	key := genKey(t)
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer slow.Close()
+	defer close(release)
+	v, _ := newTestVerifier(t, slow.URL)
+	first := sign(t, key, "k1", baseClaims())
+	go func() { _, _ = v.Verify(context.Background(), first) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for v.cache.tryAcquire() { // wait until the first caller holds the fetch slot
+		<-v.cache.fetchSem
+		if time.Now().After(deadline) {
+			t.Fatal("first caller never started a fetch")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := v.Verify(ctx, sign(t, key, "k2", baseClaims()))
+	if !errors.Is(err, ErrJWKSUnavailable) {
+		t.Fatalf("err = %v, want ErrJWKSUnavailable", err)
+	}
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("waited %v for a fetch the caller gave up on", waited)
 	}
 }
