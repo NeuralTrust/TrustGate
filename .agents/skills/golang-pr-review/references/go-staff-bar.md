@@ -19,7 +19,7 @@ Write for the author: the exact line, the failure, the replacement code. A findi
 
 ## Sources and precedence
 
-1. The reviewed repo's rules: `AGENTS.md`, `.agents/AGENTS.md`, `CLAUDE.md`, `.cursor/rules/*.mdc`, `.golangci.yml`, CI workflows, and `profiles/<repo>.md` here.
+1. The reviewed repo's rules: `AGENTS.md`, `.agents/AGENTS.md`, `.agents/AGENT.md`, `CLAUDE.md`, `.cursor/rules/*.mdc`, `.golangci.yml`, CI workflows, and `profiles/<repo>.md` here.
 2. This file.
 3. Sibling skills, when installed next to this one. Read the parts your axis needs:
 

@@ -4,29 +4,29 @@ description: "Trigger: /golang-pr-review, review Go PR, revisa la PR, code revie
 license: Apache-2.0
 metadata:
   author: neuraltrust
-  version: "2.3"
+  version: "2.5"
 ---
 
 ## Host mapping
 
 | Host | Read-only reviewers and verifier |
 |---|---|
-| Claude Code | `Agent` with `general-purpose`, the strongest model and the read-only clause. When `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` pins named subagents to a small model, use `subagent_type: "fork"` so reviewers keep the session model. |
+| Claude Code | `Agent` with `general-purpose`, the strongest model and the read-only clause. When `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` pins named subagents to a small model, use `subagent_type: "fork"` so reviewers keep the session model. A fork inherits the whole session (about 150k tokens each) and the `advisor` tool, which the prompts forbid. |
 | Cursor | `Task` with `explore`, `readonly: true` and `claude-opus-4-8-thinking-high`. |
 | Codex | `spawn_agent` with the inherited model and the read-only prompt. |
-| Other agents | Native delegation when available. Same prompts, checklists and evidence on every host. |
+| Other agents | Native delegation; same prompts and evidence. |
 
 Resolve references relative to the directory containing this `SKILL.md` and pass it to reviewers as `{skill_dir}`.
 
 ## Activation Contract
 
-Review one Go pull request or local branch, in any Go repository. Accept a PR number, URL or branch name, defaulting to the current branch. Use `project-audit` for whole-repo audits. In a mixed-language diff review the Go files and name the files left out.
+Review one Go pull request or local branch, in any Go repository. Accept a PR number, URL or branch name, defaulting to the current branch. Use `project-audit` for whole-repo audits. In a mixed-language diff review the Go files and name the others.
 
 The bar is a staff Go engineer who will own this code in production and answer the page. Approval means "I would put my name on this". [references/go-staff-bar.md](references/go-staff-bar.md) defines the bar.
 
 ## Hard Rules
 
-- **Staff bar, no courtesy.** No praise, no hedging, no summary of what the diff does well. Report a finding with evidence or nothing. Review what is missing as hard as what is present: the test that was not written, the caller not updated, the cache not invalidated, the number not measured.
+- **Staff bar, no courtesy.** No praise, no hedging. Report a finding with evidence or nothing. Review what is missing as hard as what is present: the test not written, the caller not updated, the cache not invalidated, the number not measured.
 - **Construction is always reviewed.** Axis 5 applies the [named constructor and functional option checklist](references/go-staff-bar.md#construction) on every run, including renames, wiring changes and tests-only diffs. The verifier repeats it independently. The report records both outcomes even with zero findings.
 - **SOLID, architecture and design patterns are always reviewed.** Axis 6 runs the SOLID validator and the architecture validator for the repo's profile (hexagonal, clean, layered, CQRS, event-driven, microservice, library). Axis 11 runs the design pattern validator in both directions: a pattern the diff needed and a pattern it misapplied. [references/architecture-patterns.md](references/architecture-patterns.md) holds the three checklists. The report records the three outcomes even with zero findings.
 - **Frameworks and libraries stay at the edge.** Axis 6 classifies every third-party import the PR adds. The HTTP framework, drivers, ORMs, SDKs and the DI container stay in their adapters and never appear in a core signature.
@@ -36,7 +36,7 @@ The bar is a staff Go engineer who will own this code in production and answer t
 - **Anchored.** Findings point at lines the PR adds or changes, or at code whose behaviour the PR changes. Untouched debt goes to `Pre-existing` (max 3, never blocking).
 - **Every 🔴 and 🟡 carries a scenario**: input or state, then the wrong outcome. Design findings (axes 5, 6, 10, 11, 13) may use a misuse or change-amplification scenario. No scenario means 🔵 or nothing.
 - **Do not hand-review what a linter enforces.** Cite the linter output. Do not flag a lint the repo disabled on purpose.
-- Read-only. Never edit, commit, push or post to GitHub, Linear or Slack unless the user asks. Show the exact text and wait for a yes before posting.
+- Read-only. Never edit, commit, push or post to GitHub, Linear or Slack unless the user asks; show the exact text and wait for a yes.
 - In a public repository, security findings never go on the PR. Deliver them privately.
 - Skip generated files: `**/mocks/**`, `*.pb.go`, `*_gen.go`, `*_mock.go`, `docs/swagger.*`, `docs/openapi.json`, `docs/docs.go`.
 - Never read `.env*`. A secret in the diff is an immediate 🔴.
@@ -46,12 +46,13 @@ The bar is a staff Go engineer who will own this code in production and answer t
 
 | Situation | Action |
 |---|---|
-| PR number or URL given | `gh pr view`, then a detached worktree of the PR head in the scratchpad |
-| Branch or no input | Base = `gh pr view --json baseRefName`, else `develop`, else the default branch; diff `origin/<base>...HEAD` |
-| Repo has `references/profiles/<repo>.md` | Give it to every reviewer; it holds the repo's rules and per-axis hotspots |
+| PR number or URL given | `gh pr view`, then a detached worktree of the PR head in the scratchpad (Setup). No `gh pr checkout` in the user's checkout |
+| Branch or no input | Base = `gh pr view --json baseRefName`, else `develop`, else the default branch; diff `origin/<base>...HEAD`; compare against `git merge-base origin/<base> HEAD` |
+| Repo has `references/profiles/<repo>.md` (`<repo>` = GitHub repository name from the `origin` remote, lowercase; never the Go module path) | Give it to every reviewer (rules and per-axis hotspots). The tree's own sources win; report any profile line the tree contradicts |
 | No profile | Reviewers read the rule sources in the tree (see axis 3) |
-| Base is the production branch | Hotfix or promotion: raise the bar on blast radius, rollback and config drift between environments |
-| Diff over 1500 changed lines (non-generated) | Warn about the 400-line review budget; still review, core packages first |
+| Base is the production branch | Hotfix or promotion: raise the bar on blast radius, rollback and config drift |
+| Diff over 1500 changed lines (non-generated) | Warn about the 400-line budget; review core packages first |
+| Small diff (under 300 changed lines, axes 12 and 13 not touched) | Axes 2, 6 and 11 may share one reviewer when the diff adds no goroutine, lock, channel or type; disclose it |
 | Diff touches `.sql` files, migrations, query strings or repository code | Axis 12 runs; otherwise it is reported as "not touched" |
 | Diff touches routes, handlers, middleware or request and response DTOs | Axis 13 runs; otherwise it is reported as "not touched" |
 | Only docs changed | Axes 1 and 3 |
@@ -65,15 +66,15 @@ The bar is a staff Go engineer who will own this code in production and answer t
 
 ## Execution Steps
 
-1. Resolve the target and `git fetch origin <base>`. Write `diff.patch`, `files.txt`, the PR title, body and ticket, the `go` directive, the architecture profile and the repo visibility to `<scratchpad>/go-review-<id>/`.
-2. Collect evidence in the reviewed tree with [references/evidence.md](references/evidence.md). Record the output. Never block on a missing tool; report it as not run.
-3. Launch one reviewer per active axis in a single message (in batches if the host limits concurrency) with [assets/reviewer-prompt.md](assets/reviewer-prompt.md), its section of [references/review-axes.md](references/review-axes.md), the profile and the evidence. If delegation is unavailable, run one pass per axis and disclose it in the report.
-4. Launch the verifier with every finding: dedupe, try to disprove each one, recheck construction, mark `CONFIRMED`, `PLAUSIBLE` or `REJECTED`.
-5. Drop `REJECTED`, apply the verdict rule, render the report and remove any worktree you created.
+1. Resolve the target and write the context pack (`diff.patch`, `files.txt`, PR title, body and ticket or the string `none`, the `go` directive, the architecture profile, the repo visibility) to `<scratchpad>/go-review-<id>/`. Fetch the PR head and build the head and base worktrees as in [evidence.md, Setup](references/evidence.md#setup). Base means the merge-base, never the moving tip.
+2. Collect evidence with [references/evidence.md](references/evidence.md). Never block on a missing tool; report it as not run. Write `evidence-summary.md`, one line per check.
+3. Launch the reviewers in a single message with [assets/reviewer-prompt.md](assets/reviewer-prompt.md), its section of [references/review-axes.md](references/review-axes.md), the profile and the evidence: one reviewer per active axis, except axes 7 and 8, which share one reviewer (they read the same evidence). Write the filled placeholders once to `<context_dir>/reviewer-common.md`. If delegation is unavailable, run one pass per axis and disclose it in the report.
+4. Launch the verifier with every reviewer finding as JSON: dedupe by root cause, try to disprove each one, recheck construction, mark `CONFIRMED`, `PLAUSIBLE` or `REJECTED`. It may reproduce a finding with a throwaway test, only in the scratchpad worktree.
+5. Drop `REJECTED`, apply the verdict rule, render the report, then remove the worktrees and the fetched ref (Setup).
 
 ## Output Contract
 
-Use [assets/report-template.md](assets/report-template.md): verdict (`REQUEST CHANGES`, `APPROVE WITH FIXES`, `APPROVE`), staff summary, evidence table, findings by severity with `file:line`, axis, scenario and a fix concrete enough to apply, then the merge checklist. If the host has a `ReportFindings` tool, also call it with the verified findings.
+Use [assets/report-template.md](assets/report-template.md): verdict (`REQUEST CHANGES`, `APPROVE WITH FIXES`, `APPROVE`), staff summary, evidence table, findings by severity with `file:line`, axis, scenario and a fix concrete enough to apply, then the merge checklist. If the host has a `ReportFindings` tool, also call it once with the verified findings, most severe first: 🟡 and 🔴 map to `important`, 🔵 to `nit`, `Pre-existing` to `pre_existing`; `question` and `REJECTED` are not reported there. When the user also asks for the findings in the final message, that request wins over the tool's "no text" note.
 
 ## References
 
@@ -82,6 +83,6 @@ Use [assets/report-template.md](assets/report-template.md): verdict (`REQUEST CH
 - [references/architecture-patterns.md](references/architecture-patterns.md): SOLID validator, architecture profiles with the full hexagonal checklist, design pattern table, code smells, and framework and library coupling.
 - [references/data-and-http.md](references/data-and-http.md): SQL queries, indexes and migrations, and HTTP endpoint design.
 - [references/evidence.md](references/evidence.md): commands for build, vet, race, lint, coverage, layer imports, benchmarks, escape analysis, contention, dependencies and API diff.
-- [references/profiles/trustgate.md](references/profiles/trustgate.md): TrustGate rules and hotspots. Add one file per repo as it earns one.
+- [references/profiles/](references/profiles/): one file per repo with its architecture profile, rule sources, evidence commands, rules and per-axis hotspots. A review corrects the profile line the tree contradicts.
 - [assets/reviewer-prompt.md](assets/reviewer-prompt.md): reviewer and verifier prompts, finding schema, severity.
 - [assets/report-template.md](assets/report-template.md): report shape and verdict rule.
