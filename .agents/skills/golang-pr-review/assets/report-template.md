@@ -8,7 +8,7 @@ HTTP rows, which always appear ("not touched" is a valid result).
 ## Review: {pr_title} ({pr_link})
 
 **Verdict:** REQUEST CHANGES | APPROVE WITH FIXES | APPROVE. {one sentence why}
-Base `{base}` · head `{head_sha}` · go {go_version} · {n_files} files · +{added}/−{removed} (non-generated)
+Base `{base}` (merge-base `{merge_base_sha}`) · head `{head_sha}` · go {go_version} · {n_files} files · +{added}/−{removed} (non-generated; `git diff --numstat` minus the generated paths)
 
 ### Staff summary
 - **Change:** {what it does, in one sentence, as the code does it, not as the title claims}
@@ -61,7 +61,7 @@ Base `{base}` · head `{head_sha}` · go {go_version} · {n_files} files · +{ad
 1. {the ordered actions that turn this verdict into APPROVE: fixes, tests to add, numbers to measure, questions to answer}
 
 ### Coverage
-| Axis | Kept / raised | Checked |
+| Axis | Raised / kept | Checked |
 |---|---|---|
 | 1 Correctness | x / y | {reviewer's "checked" sentence} |
 | 2 Concurrency and lifecycle | … | … |
@@ -85,7 +85,9 @@ Rules:
 - SQL findings include the query, the missing or wrong index as a `CREATE INDEX` statement, and the lock the migration takes. HTTP findings include the route and the corrected status, DTO or validation. Coupling findings name the import, the layer and the port that replaces it.
 - An axis that did not run says why in its row ("docs-only diff").
 - In a public repository, security findings are left out of anything that will be posted; the report marks them "deliver privately".
-- No section praises the PR. The staff summary is four lines.
+- No section praises the PR. The staff summary is four lines; the biggest risk is the verifier's sentence, at most 40 words.
+- Coverage convention: raised = findings the reviewer returned; kept = those that are reflected in the report, alone or merged into another finding. Rejected ones are not kept. Name the finding a merged one went into.
+- A check that was not run, or run on a narrower scope than `evidence.md` asks (a lint on fewer directories, a suite that needs a service), says so in its row.
 
 Verdict rule:
 

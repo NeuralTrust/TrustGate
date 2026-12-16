@@ -1,7 +1,9 @@
 # Review axes
 
-Each reviewer owns exactly one axis. Stay in your lane: if you spot something
-for another axis, add it with `axis_hint` and keep going. Apply
+Each reviewer owns one axis (axes 7 and 8 share a reviewer). Stay in your lane:
+if you spot something for another axis, add it with `axis_hint` (an axis number)
+and keep going; a defect that axis 5 or 9 owns is not refiled at full length from
+axis 6, 7, 8 or 11 unless it has a cost of its own there. Apply
 [go-staff-bar.md](go-staff-bar.md) and, when the repo has one, the hotspots for
 your axis in `profiles/<repo>.md`.
 
@@ -23,6 +25,7 @@ diff does not contain?**
 - SQL: `rows.Err()` unchecked, rows or statements not closed, transaction not rolled back on every path, not-found mapped to a 500, multi-statement write outside a transaction.
 - Partial failure: a multi-step operation that fails halfway leaves state that the retry cannot repair. Is the operation idempotent?
 - Callers: grep every caller of a changed signature or changed behaviour, including other repos when the module is imported elsewhere.
+- Producer to consumer: when the change emits a new key or field into telemetry, events, a cache entry or a response, trace it to the record the consumer reads, in every engine or code path that serves it. Allowlists, projections, strippers and copy functions between the producer and the exported record can drop it. A test that reads the producer's own output proves nothing about the exported record.
 - Migrations: idempotent up and down, ordering, `NOT NULL` without a default on a populated table, locks taken on a large table.
 
 ## 2. Concurrency and lifecycle
@@ -47,7 +50,7 @@ diff does not contain?**
 
 ## 3. Project rules and contracts
 
-Use `profiles/<repo>.md` when present. Otherwise read, from the reviewed tree: `AGENTS.md`, `.agents/AGENTS.md`, `CLAUDE.md`, `.cursor/rules/*.mdc`, `CONTRIBUTING.md`, `.golangci.yml`, `.pre-commit-config.yaml`, the CI workflows and the `Makefile`. Flag only violations the diff introduces, and cite the rule source in every finding.
+Use `profiles/<repo>.md` when present. Otherwise read, from the reviewed tree: `AGENTS.md`, `.agents/AGENTS.md`, `.agents/AGENT.md`, `CLAUDE.md`, `.cursor/rules/*.mdc`, `CONTRIBUTING.md`, `.golangci.yml`, `.pre-commit-config.yaml`, the CI workflows and the `Makefile`. Flag only violations the diff introduces, and cite the rule source in every finding.
 
 - Architecture and layering rules of the repo: import direction, where interfaces, DTOs and wiring live, one-responsibility-per-file conventions.
 - Repo conventions for logging, configuration access, transactions and error mapping.
@@ -139,6 +142,7 @@ Goal: nothing an unauthenticated or malicious caller sends can cost more than mi
 - Input limits: body size, header size, item counts, string lengths, JSON depth, decompressed size (zip and gzip bombs), NUL bytes, Unicode normalisation and case folding where identity matters, timestamps bounded both ways.
 - Injection: SQL built by concatenation, shell or exec with user input, `text/template` producing HTML, log injection through unescaped newlines, paths joined with user input without `os.Root` or a prefix check.
 - SSRF: user-controlled URLs dialled without an allowlist, private and link-local ranges reachable, redirects not re-validated, DNS rebinding between check and dial.
+- Redaction decides on what it protects: a withhold, mask or redact decision is taken on the exact text that is exported (and its own raw source), never on a wider container such as the whole request body. Check both directions: the secret that slips through and the benign text that is dropped.
 - Leaks: no driver or decoder internals in response bodies; PII hashed or absent in logs; secrets shown once, stored hashed, never logged, never used as metric labels.
 - Crypto: `crypto/rand` for secrets, constant-time comparison, no `InsecureSkipVerify`, modern hashes for stored keys, no home-made schemes.
 - Fail closed: a missing dependency refuses to boot or refuses requests; it does not fall back to a weaker mode silently.
