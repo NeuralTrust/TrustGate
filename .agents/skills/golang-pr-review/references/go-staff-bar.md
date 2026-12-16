@@ -10,9 +10,10 @@ A senior review asks "is this code correct?". A staff review also answers:
 1. **Is this the right change?** The problem is understood, this is the simplest design that solves it, it lives in the right layer and repo, and nothing in the diff is unrelated to the claim.
 2. **Does it hold under concurrency, failure and partial rollout?** Not only on the happy path with one replica.
 3. **Is this an API we want to live with?** Constructors, options, errors and names get copied. A weak shape merged today is the house style in six months.
-4. **Is it proven?** A test fails when the change is reverted. A hot path has numbers.
-5. **Is it operable?** A failure at 03:00 is visible, attributable and reversible.
-6. **Can it be smaller?** Name what can be deleted.
+4. **Does it respect the architecture?** SOLID holds, every new import points the way the repo's architecture allows, no framework or library leaks into the core, and each design pattern is either earned or absent.
+5. **Is it proven?** A test fails when the change is reverted. A hot path has numbers.
+6. **Is it operable?** A failure at 03:00 is visible, attributable and reversible.
+7. **Can it be smaller?** Name what can be deleted.
 
 Write for the author: the exact line, the failure, the replacement code. A finding that says "consider" or "might" is not finished.
 
@@ -26,7 +27,8 @@ Write for the author: the exact line, the failure, the replacement code. A findi
 |---|---|---|
 | 2 Concurrency | `references/concurrency.md` | Concurrency Patterns |
 | 5 API design | `references/interfaces.md`, `references/generics.md` | Core Principles, Error Handling Patterns, Interface Design, Struct Design |
-| 6 Architecture | `references/project-structure.md` | Package Organization, Anti-Patterns to Avoid |
+| 6 Architecture and SOLID | `references/project-structure.md`, `references/interfaces.md` | Package Organization, Interface Design |
+| 11 Design patterns | `references/interfaces.md` | Struct Design, Anti-Patterns to Avoid |
 | 7 Memory | | Memory and Performance |
 | 10 Tests | `references/testing.md` | Go Tooling Integration |
 
