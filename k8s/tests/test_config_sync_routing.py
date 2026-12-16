@@ -45,6 +45,21 @@ class ConfigSyncRoutingTest(unittest.TestCase):
                 components.append("config-sync-public-enforce")
                 self._check(region, components, "enforce", "grpc-public")
 
+    def test_reserved_address(self) -> None:
+        # Data planes dial a fixed hostname, so the load balancer must keep the
+        # address reserved for it in cloud-infrastructure.
+        reserved = {
+            "dev": "10.0.0.28",
+            "prod": "34.22.134.169",
+            "prod-us": "34.148.144.221",
+        }
+        for region, address in reserved.items():
+            with self.subTest(region=region):
+                public = _render(region, [])[
+                    "Service", "agentgateway-configsync-external"
+                ]["spec"]
+                self.assertEqual(public.get("loadBalancerIP"), address)
+
     def _check(
         self, region: str, components: list[str], mode: str | None, target: int | str
     ) -> None:

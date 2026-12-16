@@ -10,6 +10,7 @@ metadata:
     component: admin
 spec:
   type: LoadBalancer
+  loadBalancerIP: 34.148.144.221
   selector:
     app.kubernetes.io/instance: agentgateway
     app.kubernetes.io/component: admin

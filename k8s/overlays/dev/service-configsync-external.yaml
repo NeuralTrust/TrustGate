@@ -5,9 +5,9 @@
 # serves. This Service hands the raw TLS handshake to the pod.
 #
 # The admin presents the cert-manager-issued Let's Encrypt cert for
-# agentgateway-configsync.dev.neuraltrust.ai (see config-sync-cert.yaml). Point a
-# public DNS-only (grey-cloud) A record for that hostname at this Service's
-# external IP once provisioned.
+# agentgateway-configsync.dev.neuraltrust.ai (see config-sync-cert.yaml). Its A
+# record is in the dev VPC's private zone (cloud-infrastructure,
+# gcp/foundation-dev.tfvars) and points at loadBalancerIP below.
 apiVersion: v1
 kind: Service
 metadata:
@@ -18,6 +18,7 @@ metadata:
     component: admin
 spec:
   type: LoadBalancer
+  loadBalancerIP: 10.0.0.28
   selector:
     app.kubernetes.io/instance: agentgateway
     app.kubernetes.io/component: admin

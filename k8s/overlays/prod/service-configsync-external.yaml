@@ -6,8 +6,8 @@
 #
 # The admin presents the cert-manager-issued Let's Encrypt cert for
 # agentgateway-configsync.neuraltrust.ai (see config-sync-cert.yaml). Point a
-# public DNS-only (grey-cloud) A record for that hostname at this Service's
-# external IP once provisioned.
+# DNS-only (grey-cloud) A record for that hostname at this Service's reserved
+# IP (loadBalancerIP below).
 apiVersion: v1
 kind: Service
 metadata:
@@ -18,6 +18,7 @@ metadata:
     component: admin
 spec:
   type: LoadBalancer
+  loadBalancerIP: 34.22.134.169
   selector:
     app.kubernetes.io/instance: agentgateway
     app.kubernetes.io/component: admin
