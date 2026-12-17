@@ -297,7 +297,8 @@ func roundedEstimate(value float64, metric string) (float64, string) {
 // share that elapsed while the response was draining, and so inside the
 // provider span rather than beside it. cut says a policy blocked the response
 // while it was draining; a block recorded after the client got the response
-// does not count, nor does a cut for content that could not be inspected.
+// does not count, nor does a cut its policy records as anything but a block:
+// a guardrail that failed closed, or a rewrite that could not be applied.
 type pluginFold struct {
 	chain      []events.PolicyEntry
 	totalMs    int64

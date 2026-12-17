@@ -231,7 +231,7 @@ func (p *Plugin) recordStreamOutcome(
 	}
 	in.Event.SetSLatency(seg.Report.GuardLatency)
 	setExtras(in.Event, data)
-	if found, ok := verdicts.detectionOf(data.Decision); ok {
+	if found, ok := verdicts.detectionOf(data.Decision, seg.Report.CutAtEval); ok {
 		in.Event.SetScore(found.score, found.label)
 	}
 	appplugins.SetDecisionFromOutcome(in.Event, data.Decision)
@@ -579,10 +579,12 @@ type streamPosition struct {
 }
 
 // streamDetection is the detection behind a decision, as the score label of the
-// span carries it. It holds no evidence.
+// span carries it, and the last block that decision came on. It holds no
+// evidence.
 type streamDetection struct {
-	label string
-	score float64
+	label   string
+	score   float64
+	lastSeq int
 }
 
 // streamVerdicts is, for each decision other than allowed that the blocks of a
@@ -590,21 +592,30 @@ type streamDetection struct {
 // finding is present with an empty detection.
 type streamVerdicts map[string]streamDetection
 
+// reported says TrustGuard found something that changed nothing for the client.
+// Only a stream that was not cut asks, so a blocking verdict counts: it came
+// after the client had left, and there was nothing left to cut.
 func (v streamVerdicts) reported() bool {
-	_, ok := v[decisionReported]
-	return ok
+	_, reported := v[decisionReported]
+	_, blocked := v[decisionBlocked]
+	return reported || blocked
 }
 
 // detectionOf returns the detection behind the decision the stream closed with.
-// A mask that could not be applied closes the stream as blocked, so a cut with
-// no blocking verdict is explained by the mask.
-func (v streamVerdicts) detectionOf(decision string) (streamDetection, bool) {
+// A mask that could not be applied cuts the stream on its own block and closes
+// it as blocked, so it explains that cut and not a later one, as a plan limit is.
+// A blocking verdict that cut nothing closes it as reported, and outranks what a
+// control in Monitor found.
+func (v streamVerdicts) detectionOf(decision string, cutAtEval int) (streamDetection, bool) {
 	if !scoreLabelWorthy(decision) {
 		return streamDetection{}, false
 	}
 	found := v[decision]
-	if found.label == "" && decision == decisionBlocked {
-		found = v[decisionTransformed]
+	if mask := v[decisionTransformed]; decision == decisionBlocked && found.label == "" && mask.lastSeq == cutAtEval {
+		found = mask
+	}
+	if blocked := v[decisionBlocked]; decision == decisionReported && blocked.label != "" {
+		found = blocked
 	}
 	return found, found.label != ""
 }
@@ -646,8 +657,9 @@ func (p *Plugin) noteStreamVerdict(ctx context.Context, in appplugins.ExecInput,
 	}
 	best := pos.verdicts[decision]
 	if found && (best.label == "" || score > best.score) {
-		best = streamDetection{label: label, score: score}
+		best.label, best.score = label, score
 	}
+	best.lastSeq = seg.Seq
 	pos.verdicts[decision] = best
 }
 

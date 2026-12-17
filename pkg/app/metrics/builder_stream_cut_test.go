@@ -45,6 +45,7 @@ func TestBuilder_AResponseCutMidStreamIsBlocked(t *testing.T) {
 		{name: "a finding that cut nothing", policies: []*trace.PluginAttrs{streamed("reported")}, code: 200, wantOutcome: "success", wantFlagged: true},
 		{name: "a mask", policies: []*trace.PluginAttrs{streamed("transformed")}, code: 200, wantOutcome: "success"},
 		{name: "cut because it could not be inspected", policies: []*trace.PluginAttrs{streamed("failed_closed")}, code: 200, wantOutcome: "success"},
+		{name: "cut because a rewrite could not be applied", policies: []*trace.PluginAttrs{streamed("rewrite_unapplied")}, code: 200, wantOutcome: "success"},
 		{name: "released uninspected", policies: []*trace.PluginAttrs{streamed("failed_open")}, code: 200, wantOutcome: "success"},
 		{name: "a block recorded after delivery", policies: []*trace.PluginAttrs{{Stage: "post_response", Decision: "block"}},
 			code: 200, wantOutcome: "success", wantFlagged: true},

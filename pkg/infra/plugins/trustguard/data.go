@@ -310,8 +310,8 @@ const (
 // per-block inspection and got no block, which is the one case where an event
 // with no findings would otherwise read as "inspected and clean".
 //
-// The strongest action wins: a cut, then a mask, then a finding TrustGuard only
-// reported, as a control in Monitor does.
+// The strongest action wins: a cut, then a mask, then a finding that changed
+// nothing for the client, as a control in Monitor reports.
 func streamOutcome(streamID string, r appplugins.StreamReport, verdicts streamVerdicts) guardData {
 	data := guardData{
 		Direction: directionOutput,

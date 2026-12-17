@@ -49,6 +49,11 @@ same lowest-latency equivalence group missed or refused its model and the
 gateway relayed the earlier attempt's answer; then these fields describe that
 earlier attempt, which is not the last entry of `trustgate.attempts`.
 
+`trustgate.status.outcome` has one exception: it is `blocked` when a guardrail
+policy cut a streamed response the client was already receiving. The attempt
+keeps its own outcome in `trustgate.attempts`, so measure provider success
+there.
+
 ## `trustgate.*` attributes
 
 | Attribute | Source |
@@ -80,7 +85,7 @@ earlier attempt, which is not the last entry of `trustgate.attempts`.
 | `trustgate.model_label` | `request.model_label` |
 | `trustgate.request_body_omitted` | `request.body_omitted`: `true` when the request had a body too large to carry (see [Events without a body](#events-without-a-body)); omitted otherwise |
 | `trustgate.model_display_name` | `request.model_display_name`: display name from the serving registry's `model_labels`, looked up by the model sent upstream, then the requested model, then the served model (e.g. a readable name for a Bedrock application inference profile ARN). Omitted when no label matches |
-| `trustgate.status.outcome` | `status.outcome` |
+| `trustgate.status.outcome` | `status.outcome`: the served attempt's, or `blocked` when a guardrail policy cut the streamed response |
 | `trustgate.status.reason` | `status.reason` (when set) |
 | `trustgate.status.is_timeout` | `status.is_timeout` (omitted when false) |
 | `trustgate.usage.total_tokens` | `usage.total_tokens` |
