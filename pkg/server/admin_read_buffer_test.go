@@ -39,7 +39,7 @@ func TestAdminServerAcceptsA32KiBBearerToken(t *testing.T) {
 			req := fasthttp.AcquireRequest()
 			resp := fasthttp.AcquireResponse()
 			req.SetRequestURI("http://x/")
-			req.Header.Set("Authorization", "Bearer "+strings.Repeat("a", 30*1024))
+			req.Header.Set("Authorization", "Bearer "+strings.Repeat("a", 32*1024))
 			c := &fasthttp.Client{Dial: func(string) (net.Conn, error) { return ln.Dial() }}
 			require.NoError(t, c.Do(req, resp))
 			require.Equal(t, want, resp.StatusCode())

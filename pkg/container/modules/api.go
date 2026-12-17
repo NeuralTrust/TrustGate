@@ -396,9 +396,6 @@ func API(c *container.Container) error {
 	if err := c.Provide(func(store *infraoauth.Store) appoauth.SessionGroups { return store }); err != nil {
 		return err
 	}
-	if err := c.Provide(func(store *infraoauth.Store) appoauth.DirectoryGroupsLookup { return store }); err != nil {
-		return err
-	}
 	if err := c.Provide(func(store *infraoauth.Store) appoauth.SubjectSessions { return store }); err != nil {
 		return err
 	}
