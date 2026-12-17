@@ -23,7 +23,10 @@ import (
 	"strings"
 	"testing"
 
+	consumerhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/consumer"
 	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
+	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
+	appconsumermocks "github.com/NeuralTrust/TrustGate/pkg/app/consumer/mocks"
 	gatewaymocks "github.com/NeuralTrust/TrustGate/pkg/app/gateway/mocks"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
@@ -53,9 +56,12 @@ func stubES256Token(payload string) string {
 	return encode([]byte(`{"alg":"ES256","kid":"k1"}`)) + "." + encode([]byte(payload)) + ".c2ln"
 }
 
-func userScopeApp(t *testing.T, scopes []string, owned bool) *fiber.App {
+func userScopeApp(t *testing.T, scopes []string, owned bool, opts ...func(*router.AdminRouterDeps)) *fiber.App {
 	t.Helper()
 	deps := fullAdminDeps(t)
+	for _, opt := range opts {
+		opt(&deps)
+	}
 	deps.AdminAuth = middleware.NewAdminAuthMiddleware(nil, nil, nil, false).WithUserTokens(stubUserVerifier{scopes: scopes})
 	// A route that gets past its scope guard reaches the ownership lookup,
 	// which fails here with 404 instead of panicking.
@@ -238,19 +244,54 @@ func TestAdminRouterUserTokenCannotManageOthersCredentials(t *testing.T) {
 	app := userScopeApp(t, []string{"gateways:admin", "llm-store:admin", "mcp:admin"}, true)
 	registryID := ids.New[ids.RegistryKind]().String()
 	for name, tc := range map[string]struct{ method, path, body string }{
-		"import values":                {http.MethodPut, "/registries/" + registryID + "/user-headers/values", `{"rows":[{"principal_sub":"bob","values":{"X-Token":"t"}}]}`},
-		"reset one owner":              {http.MethodDelete, "/registries/" + registryID + "/user-headers/values?principal_sub=bob", ``},
-		"bulk reset":                   {http.MethodDelete, "/registries/" + registryID + "/user-headers/values", ``},
-		"issue a link":                 {http.MethodPost, "/registries/" + registryID + "/user-headers/links", `{"principal_sub":"bob"}`},
-		"personal key budget":          {http.MethodPut, "/auths/" + ids.New[ids.AuthKind]().String() + "/budget", `null`},
-		"group key budget":             {http.MethodPut, "/key-groups/g1/budget", `{"max":1,"unit":"tokens","time_window":"calendar_day"}`},
-		"group key budget removal":     {http.MethodDelete, "/key-groups/g1/budget", ``},
-		"link a key to a consumer":     {http.MethodPost, "/consumers/" + ids.New[ids.ConsumerKind]().String() + "/auths/" + ids.New[ids.AuthKind]().String(), ``},
-		"unlink a key from a consumer": {http.MethodDelete, "/consumers/" + ids.New[ids.ConsumerKind]().String() + "/auths/" + ids.New[ids.AuthKind]().String(), ``},
+		"import values":            {http.MethodPut, "/registries/" + registryID + "/user-headers/values", `{"rows":[{"principal_sub":"bob","values":{"X-Token":"t"}}]}`},
+		"reset one owner":          {http.MethodDelete, "/registries/" + registryID + "/user-headers/values?principal_sub=bob", ``},
+		"bulk reset":               {http.MethodDelete, "/registries/" + registryID + "/user-headers/values", ``},
+		"issue a link":             {http.MethodPost, "/registries/" + registryID + "/user-headers/links", `{"principal_sub":"bob"}`},
+		"personal key budget":      {http.MethodPut, "/auths/" + ids.New[ids.AuthKind]().String() + "/budget", `null`},
+		"group key budget":         {http.MethodPut, "/key-groups/g1/budget", `{"max":1,"unit":"tokens","time_window":"calendar_day"}`},
+		"group key budget removal": {http.MethodDelete, "/key-groups/g1/budget", ``},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + tc.path
 			require.Equal(t, http.StatusForbidden, statusWithBody(t, app, tc.method, path, tc.body))
+		})
+	}
+}
+
+// A user token links and unlinks keys with the consumers write scope. The
+// personal-consumer refusal lives in the associator, so the handler must mark
+// the context for it.
+func TestAdminRouterUserTokenLinksKeysWithConsumersWriteScope(t *testing.T) {
+	for name, tc := range map[string]struct {
+		method     string
+		scopes     []string
+		wantStatus int
+		wantCalled bool
+	}{
+		"attach with the write scope": {http.MethodPost, []string{"gateways:write"}, http.StatusNoContent, true},
+		"detach with the write scope": {http.MethodDelete, []string{"gateways:write"}, http.StatusNoContent, true},
+		"attach with the read scope":  {http.MethodPost, []string{"gateways:read"}, http.StatusForbidden, false},
+		"detach with the read scope":  {http.MethodDelete, []string{"gateways:read"}, http.StatusForbidden, false},
+		"attach without any scope":    {http.MethodPost, nil, http.StatusForbidden, false},
+		"detach with another family":  {http.MethodDelete, []string{"mcp:write"}, http.StatusForbidden, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			associator := appconsumermocks.NewAssociator(t)
+			if tc.wantCalled {
+				marked := mock.MatchedBy(func(ctx context.Context) bool { return appconsumer.UserScopedFromContext(ctx) })
+				if tc.method == http.MethodPost {
+					associator.EXPECT().AttachAuth(marked, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+				} else {
+					associator.EXPECT().DetachAuth(marked, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+				}
+			}
+			app := userScopeApp(t, tc.scopes, true, func(d *router.AdminRouterDeps) {
+				d.ConsumerAssociation = consumerhttp.NewAssociationHandler(associator, nil)
+			})
+			path := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + "/consumers/" +
+				ids.New[ids.ConsumerKind]().String() + "/auths/" + ids.New[ids.AuthKind]().String()
+			require.Equal(t, tc.wantStatus, status(t, app, tc.method, path, es256Token))
 		})
 	}
 }

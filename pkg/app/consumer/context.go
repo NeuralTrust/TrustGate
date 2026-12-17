@@ -29,6 +29,7 @@ const (
 	ConsumerDataKey contextKey = "auth.consumer_data"
 	AuthIDKey       contextKey = "auth.auth_id"
 	ConsumerKey     contextKey = "auth.consumer"
+	UserScopedKey   contextKey = "auth.user_scoped"
 )
 
 func WithGatewayID(ctx context.Context, id ids.GatewayID) context.Context {
@@ -56,6 +57,16 @@ func WithData(ctx context.Context, data *Data) context.Context {
 func DataFromContext(ctx context.Context) (*Data, bool) {
 	data, ok := ctx.Value(ConsumerDataKey).(*Data)
 	return data, ok
+}
+
+// WithUserScoped marks ctx as a request made with a scoped user token.
+func WithUserScoped(ctx context.Context) context.Context {
+	return context.WithValue(ctx, UserScopedKey, true)
+}
+
+func UserScopedFromContext(ctx context.Context) bool {
+	v, _ := ctx.Value(UserScopedKey).(bool)
+	return v
 }
 
 func WithConsumer(ctx context.Context, consumer *RoutableConsumer) context.Context {
