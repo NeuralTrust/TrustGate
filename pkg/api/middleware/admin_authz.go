@@ -119,6 +119,19 @@ func (m *AdminAuthzMiddleware) DenyUserScoped() fiber.Handler {
 	}
 }
 
+// DenyUserToken refuses a person's scoped user token on routes the scope catalog
+// does not cover. A tenant service token passes and is held to its family scope
+// by the route's gateway guard.
+func (m *AdminAuthzMiddleware) DenyUserToken() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.IsUserToken() {
+			return m.forbidden(c, identity, "route is not covered by user token scopes")
+		}
+		return c.Next()
+	}
+}
+
 // DenyScopedServiceToken refuses a tenant ES256 service token, which carries
 // user scopes but is no person.
 func (m *AdminAuthzMiddleware) DenyScopedServiceToken() fiber.Handler {
@@ -242,6 +255,18 @@ func (m *AdminAuthzMiddleware) RequireInteractiveIdentity() fiber.Handler {
 	}
 }
 
+// RequireInteractiveOrTenantService is RequireInteractiveIdentity that also lets
+// a tenant service token through; its family scope is checked by the route.
+func (m *AdminAuthzMiddleware) RequireInteractiveOrTenantService() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.Kind != AdminIdentityPlatform && identity.IsMachine() && !identity.IsTenantServiceToken() {
+			return m.forbidden(c, identity, "credential is not a person")
+		}
+		return c.Next()
+	}
+}
+
 // RequireCatalogRegistryAccess guards the models catalog. When the query names
 // a registry (httpio.CatalogRegistryScope) the handler calls the provider with
 // that registry's credentials, so a tenant caller must own the gateway; a
@@ -255,7 +280,7 @@ func (m *AdminAuthzMiddleware) RequireCatalogRegistryAccess() fiber.Handler {
 		if identity.Kind == AdminIdentityPlatform {
 			return c.Next()
 		}
-		if identity.IsMachine() {
+		if identity.IsMachine() && !identity.IsTenantServiceToken() {
 			return m.forbidden(c, identity, "credential is not a person")
 		}
 		gatewayID, _, ok := httpio.CatalogRegistryScope(c)

@@ -74,3 +74,18 @@ func TestDeleteAuth_ConsoleDeletesAPersonalKey(t *testing.T) {
 	status, _ := doJSON(t, app, http.MethodDelete, "/gateways/"+gwID.String()+"/auths/"+key.ID.String(), "")
 	require.Equal(t, http.StatusNoContent, status)
 }
+
+// A tenant service token deletes another owner's personal key; the route's
+// gateways:write guard already ran.
+func TestDeleteAuth_TenantServiceTokenDeletesAPersonalKey(t *testing.T) {
+	gwID := ids.New[ids.GatewayKind]()
+	key := testAPIKeyAuth(t, gwID, "key", "bob")
+	svc := middleware.AdminIdentity{
+		Kind: middleware.AdminIdentityHuman, TenantID: "t1", Subject: "svc:app",
+		Scopes: []string{"gateways:write"}, UserScoped: true, ServiceToken: true,
+	}
+	app, deleter, _ := deleteAuthApp(t, svc)
+	deleter.EXPECT().Delete(mock.Anything, gwID, key.ID).Return(nil).Once()
+	status, _ := doJSON(t, app, http.MethodDelete, "/gateways/"+gwID.String()+"/auths/"+key.ID.String(), "")
+	require.Equal(t, http.StatusNoContent, status)
+}

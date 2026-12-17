@@ -188,7 +188,7 @@ func TestAdminRouterStoreDeniesBeforeGatewayLookup(t *testing.T) {
 	service := stubES256Token(`{"token_use":"service"}`)
 	require.Equal(t, http.StatusForbidden, status(t, app, http.MethodPost, base+"/users/bob/llm-key", es256Token))
 	for _, path := range []string{
-		"/principal/installs", "/principal/connect-link", "/principal/configure-link", "/users/bob/llm-key",
+		"/principal/installs", "/principal/connect-link", "/principal/configure-link",
 	} {
 		t.Run(path, func(t *testing.T) {
 			require.Equal(t, http.StatusForbidden, status(t, app, http.MethodPost, base+path, service))
@@ -212,6 +212,10 @@ func TestAdminRouterStoreDeniesBeforeGatewayLookup(t *testing.T) {
 		})
 	}
 	gateways.AssertNumberOfCalls(t, "FindByID", 0)
+
+	// A tenant service token with the scope is not refused for issuing a user key:
+	// it reaches the tenant lookup, which the stub fails.
+	require.Equal(t, http.StatusInternalServerError, status(t, app, http.MethodPost, base+"/users/bob/llm-key", service))
 }
 
 func statusWithBody(t *testing.T, app *fiber.App, method, path, body string) int {

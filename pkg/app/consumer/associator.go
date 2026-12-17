@@ -260,7 +260,7 @@ func (a *associator) DetachPolicy(ctx context.Context, gatewayID ids.GatewayID, 
 }
 
 // refuseUserTokenOnPersonal keeps personal keys with the console: a user token
-// may link keys only on application consumers.
+// may link keys only on application consumers; a tenant service token may.
 func refuseUserTokenOnPersonal(ctx context.Context, cons *domain.Consumer) error {
 	if cons.IsPersonal() && UserScopedFromContext(ctx) {
 		return fmt.Errorf("a user token cannot change the keys of a personal consumer: %w", commonerrors.ErrForbidden)

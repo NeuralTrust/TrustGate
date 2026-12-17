@@ -151,9 +151,10 @@ func (h *AssociationHandler) AttachAuth(c *fiber.Ctx) error {
 	return httpio.WriteNoContent(c)
 }
 
+// userScopedContext marks a person's user token; a tenant service token is not one.
 func userScopedContext(c *fiber.Ctx) context.Context {
 	ctx := c.UserContext()
-	if middleware.AdminIdentityFromContext(c).UserScoped {
+	if middleware.AdminIdentityFromContext(c).IsUserToken() {
 		return appconsumer.WithUserScoped(ctx)
 	}
 	return ctx
