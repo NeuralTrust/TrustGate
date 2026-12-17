@@ -26,6 +26,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func testTransport(t *testing.T) http.RoundTripper {
@@ -245,22 +248,42 @@ func TestGuardUnauthorizedReturnsSentinel(t *testing.T) {
 	}
 }
 
-func TestGuardUnavailableReturnsTypedError(t *testing.T) {
+func TestGuardClassifiesServiceUnavailable(t *testing.T) {
 	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(w, `{"error":"rate limit entitlements unavailable"}`)
-	}))
-	defer srv.Close()
+	for _, tc := range []struct {
+		name   string
+		body   string
+		reason string
+	}{
+		{"guard entitlements envelope", entitlementsUnavailableBody, failureReasonEntitlementsUnavailable},
+		{"bare entitlements error", `{"error":"rate limit entitlements unavailable"}`, failureReasonEntitlementsUnavailable},
+		{"empty body", "", failureReasonTransport},
+		{"html page", htmlUnavailableBody, failureReasonTransport},
+		{"plain text proxy error", "upstream connect error or disconnect/reset before headers. reset reason: connection failure", failureReasonTransport},
+		{"guard busy", `{"error":"too many evaluations are in flight; retry later"}`, failureReasonTransport},
+		{"guard usage state", `{"error":"the guard's usage state cannot be resolved; retry later"}`, failureReasonTransport},
+		{"non-string error", `{"error":123}`, failureReasonTransport},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
 
-	c := newTestClient(t, time.Second)
-	_, err := c.Guard(context.Background(), srv.URL, "k", "", sampleRequest(), false)
-	var unavailable *entitlementsUnavailableError
-	if !errors.As(err, &unavailable) {
-		t.Fatalf("err = %v, want *entitlementsUnavailableError", err)
-	}
-	if !bytes.Contains(unavailable.body, []byte(`entitlements unavailable`)) {
-		t.Fatalf("body = %s", unavailable.body)
+			c := newTestClient(t, time.Second)
+			_, err := c.Guard(context.Background(), srv.URL, "k", "", sampleRequest(), false)
+			require.Error(t, err)
+			assert.Equal(t, tc.reason, reasonOfError(context.Background(), err))
+			var unavailable *entitlementsUnavailableError
+			if tc.reason == failureReasonEntitlementsUnavailable {
+				require.ErrorAs(t, err, &unavailable)
+				assert.Equal(t, tc.body, string(unavailable.body), "the body is kept for the operator's log")
+				return
+			}
+			assert.False(t, errors.As(err, &unavailable))
+		})
 	}
 }
 

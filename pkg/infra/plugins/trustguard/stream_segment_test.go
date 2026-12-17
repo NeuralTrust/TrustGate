@@ -518,14 +518,18 @@ func TestInspectSegmentSortsAnswersFromFailures(t *testing.T) {
 		assert.Equal(t, typeRateLimited, verdict.Type)
 	})
 
-	for name, status := range map[string]int{
-		"forbidden":                  http.StatusForbidden,
-		"unauthorized after refresh": http.StatusUnauthorized,
-		"entitlements unavailable":   http.StatusServiceUnavailable,
+	for name, answer := range map[string]struct {
+		status int
+		raw    []byte
+	}{
+		"forbidden":                  {status: http.StatusForbidden},
+		"unauthorized after refresh": {status: http.StatusUnauthorized},
+		"entitlements unavailable":   {status: http.StatusServiceUnavailable, raw: []byte(entitlementsUnavailableBody)},
+		"proxy unavailable":          {status: http.StatusServiceUnavailable, raw: []byte(htmlUnavailableBody)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			g := &segmentGuard{status: status}
+			g := &segmentGuard{status: answer.status, rawBody: answer.raw}
 			p := newTestPlugin(t, adapter.NewRegistry(), newSegmentServer(t, g).URL)
 			for _, stored := range []string{"fail_open", "fail_closed"} {
 				set := streamingSettings(map[string]any{"on_error": stored})

@@ -111,7 +111,9 @@ func (e *rateLimitedError) reason() string {
 }
 
 // entitlementsUnavailableError is returned when TrustGuard evaluate cannot
-// resolve plan entitlements (HTTP 503). The plugin records the failure and
+// resolve plan entitlements: a 503 whose JSON error is "rate limit entitlements
+// unavailable". Any other 503, such as one from a load balancer or proxy in front
+// of TrustGuard, is a transport failure. The plugin records the failure and
 // continues: the buffered leg forwards the request, and a streamed block is
 // allowed.
 type entitlementsUnavailableError struct {
@@ -264,7 +266,7 @@ func (c *client) Guard(ctx context.Context, baseURL, token, traceID string, body
 	if res.StatusCode == http.StatusBadRequest && isInvalidAttachment(raw) {
 		return nil, &attachmentRejectedError{}
 	}
-	if res.StatusCode == http.StatusServiceUnavailable {
+	if res.StatusCode == http.StatusServiceUnavailable && isEntitlementsUnavailable(raw) {
 		return nil, &entitlementsUnavailableError{body: append([]byte(nil), raw...)}
 	}
 	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
@@ -283,13 +285,24 @@ func (c *client) Guard(ctx context.Context, baseURL, token, traceID string, body
 	return &out, nil
 }
 
-const invalidAttachmentMessage = "invalid attachment"
+const (
+	invalidAttachmentMessage       = "invalid attachment"
+	entitlementsUnavailableMessage = "rate limit entitlements unavailable"
+)
 
 func isInvalidAttachment(body []byte) bool {
+	return errorEnvelopeIs(body, invalidAttachmentMessage)
+}
+
+func isEntitlementsUnavailable(body []byte) bool {
+	return errorEnvelopeIs(body, entitlementsUnavailableMessage)
+}
+
+func errorEnvelopeIs(body []byte, message string) bool {
 	var envelope struct {
 		Error string `json:"error"`
 	}
-	return json.Unmarshal(body, &envelope) == nil && envelope.Error == invalidAttachmentMessage
+	return json.Unmarshal(body, &envelope) == nil && envelope.Error == message
 }
 
 func copyRateLimitHeaders(h http.Header) map[string][]string {

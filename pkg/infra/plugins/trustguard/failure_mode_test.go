@@ -192,11 +192,29 @@ func availabilityLegs() []failureLeg {
 		{"5xx", failureReasonTransport, func(t *testing.T) *Plugin {
 			return newTestPlugin(t, adapter.NewRegistry(), newServer(t, &fakeGuard{status: http.StatusInternalServerError}).URL)
 		}},
+		{"entitlements 503", failureReasonEntitlementsUnavailable, guardAnswering(http.StatusServiceUnavailable, entitlementsUnavailableBody)},
+		{"empty 503", failureReasonTransport, guardAnswering(http.StatusServiceUnavailable, "")},
+		{"html 503", failureReasonTransport, guardAnswering(http.StatusServiceUnavailable, htmlUnavailableBody)},
+		{"other json 503", failureReasonTransport, guardAnswering(http.StatusServiceUnavailable, `{"error":"too many evaluations are in flight; retry later"}`)},
 		{"timeout", failureReasonTimeout, func(t *testing.T) *Plugin {
 			f := &fakeGuard{response: GuardResponse{Status: statusAllow}, delay: 2 * time.Second}
 			return New(adapter.NewRegistry(), newServer(t, f).URL, 150*time.Millisecond, "test-client", "test-secret", nil,
 				withBaseTransport(testTransport(t)))
 		}},
+	}
+}
+
+const (
+	entitlementsUnavailableBody = `{"error":"rate limit entitlements unavailable","trace_id":"t-1","request_id":"r-1"}`
+	htmlUnavailableBody         = "<html><body><h1>503 Service Unavailable</h1></body></html>"
+)
+
+// guardAnswering is a TrustGuard whose evaluate answers status with raw as is,
+// the way TrustGuard itself or a proxy in front of it would.
+func guardAnswering(status int, raw string) func(t *testing.T) *Plugin {
+	return func(t *testing.T) *Plugin {
+		f := &fakeGuard{preflight: func(GuardRequest) (int, string) { return status, raw }}
+		return newTestPlugin(t, adapter.NewRegistry(), newServer(t, f).URL)
 	}
 }
 
@@ -278,7 +296,17 @@ func TestExecutePayloadTooLargeIsTheSameInBothModes(t *testing.T) {
 
 func TestInspectSegmentFailureModeOnAvailabilityFailures(t *testing.T) {
 	t.Parallel()
-	for _, status := range []int{http.StatusInternalServerError, http.StatusBadGateway} {
+	for _, answer := range []struct {
+		name   string
+		status int
+		raw    []byte
+	}{
+		{"500", http.StatusInternalServerError, nil},
+		{"502", http.StatusBadGateway, nil},
+		{"entitlements 503", http.StatusServiceUnavailable, []byte(entitlementsUnavailableBody)},
+		{"empty 503", http.StatusServiceUnavailable, []byte{}},
+		{"html 503", http.StatusServiceUnavailable, []byte(htmlUnavailableBody)},
+	} {
 		for _, tc := range []struct {
 			mode string
 			pm   policy.Mode
@@ -289,9 +317,9 @@ func TestInspectSegmentFailureModeOnAvailabilityFailures(t *testing.T) {
 			{"closed", policy.ModeEnforce, true},
 			{"closed", policy.ModeObserve, false},
 		} {
-			t.Run(http.StatusText(status)+"/"+tc.mode+"/"+string(tc.pm), func(t *testing.T) {
+			t.Run(answer.name+"/"+tc.mode+"/"+string(tc.pm), func(t *testing.T) {
 				t.Parallel()
-				g := &segmentGuard{status: status}
+				g := &segmentGuard{status: answer.status, rawBody: answer.raw}
 				p := newTestPlugin(t, adapter.NewRegistry(), newSegmentServer(t, g).URL)
 				set := withFailureMode(streamingSettings(nil), tc.mode)
 				verdict, err := p.InspectSegment(segmentTraceContext(), execInput(policy.StagePreResponse, tc.pm, set, segmentRequest(), nil),
