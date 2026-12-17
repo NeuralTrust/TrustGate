@@ -50,7 +50,31 @@ func (m *AdminAuthzMiddleware) RequireGatewayAccess(resource AdminResource) fibe
 // llm-store here, and each route then asks for its own family through
 // RequireStoreScope, which also checks the tenant.
 func (m *AdminAuthzMiddleware) RequireStoreGatewayAccess() fiber.Handler {
-	return m.guard(ResourceRegistries, "", false, ScopeFamilyMCP, ScopeFamilyLLMStore)
+	guard := m.guard(ResourceRegistries, "", false, ScopeFamilyMCP, ScopeFamilyLLMStore)
+	return func(c *fiber.Ctx) error {
+		// store:self reaches the group only; each route still asks for its scope.
+		if HoldsStoreSelf(AdminIdentityFromContext(c)) {
+			return c.Next()
+		}
+		return guard(c)
+	}
+}
+
+// RequireStoreSelfScope is RequireStoreScope for the caller's own Store routes
+// (/store/principal/*): a user token holding store:self passes too.
+func (m *AdminAuthzMiddleware) RequireStoreSelfScope(family string) fiber.Handler {
+	scoped := m.RequireStoreScope(family)
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if !HoldsStoreSelf(identity) {
+			return scoped(c)
+		}
+		gatewayID, err := httpio.ParseGatewayID(c)
+		if err != nil {
+			return httpio.WriteError(c, err)
+		}
+		return m.requireOwnership(c, identity, gatewayID)
+	}
 }
 
 // RequireStoreScope ends the Store guard on every Store route: the family's
@@ -90,6 +114,18 @@ func (m *AdminAuthzMiddleware) DenyUserScoped() fiber.Handler {
 		identity := AdminIdentityFromContext(c)
 		if identity.UserScoped {
 			return m.forbidden(c, identity, "route is not covered by user token scopes")
+		}
+		return c.Next()
+	}
+}
+
+// DenyScopedServiceToken refuses a tenant ES256 service token, which carries
+// user scopes but is no person.
+func (m *AdminAuthzMiddleware) DenyScopedServiceToken() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.UserScoped && identity.ServiceToken {
+			return m.forbidden(c, identity, "route is not covered by service token scopes")
 		}
 		return c.Next()
 	}

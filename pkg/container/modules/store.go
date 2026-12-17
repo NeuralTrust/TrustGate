@@ -239,6 +239,8 @@ type storePrincipalParams struct {
 	// Revoker asks the vendor to revoke a per-user token on uninstall. Absent,
 	// uninstall still deletes the local credential when Vault is set.
 	Revoker appstore.CredentialRevoker `optional:"true"`
+	// SubjectGroups holds the groups a user token's subject is in.
+	SubjectGroups appoauth.DirectoryGroupsLookup `optional:"true"`
 }
 
 // provideStorePrincipalHandler serves the Portal's admin preview of one user's
@@ -299,7 +301,7 @@ func provideStorePrincipalHandler(p storePrincipalParams) (*storehttp.PrincipalH
 			return nil, err
 		}
 	}
-	var handlerOpts []storehttp.PrincipalHandlerOption
+	handlerOpts := []storehttp.PrincipalHandlerOption{storehttp.WithSubjectGroups(p.SubjectGroups)}
 	// Revoking an account deletes it from the vault the preview reads it from;
 	// a plane without one offers no Disconnect.
 	if p.Vault != nil {

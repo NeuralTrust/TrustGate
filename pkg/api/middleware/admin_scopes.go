@@ -69,6 +69,9 @@ const (
 	ScopeFamilyMCP      = "mcp"
 )
 
+// ScopeStoreSelf lets a user act on their own Store state, on /store/principal/* only.
+const ScopeStoreSelf = "store:self"
+
 // userScopeFamilies maps each admin resource to the catalog family a scoped
 // user token needs. Resources that configure a gateway share gateways; the
 // registries are the LLM store. A resource missing here is denied.

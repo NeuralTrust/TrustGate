@@ -97,6 +97,16 @@ func (i AdminIdentity) AllowsScope(scope string) bool {
 	return i.UserScoped && grantsScope(i.Scopes, scope)
 }
 
+// IsUserToken reports whether the caller is a person signed in with a user token.
+func (i AdminIdentity) IsUserToken() bool {
+	return i.UserScoped && !i.ServiceToken
+}
+
+// HoldsStoreSelf reports whether a user token holds store:self.
+func HoldsStoreSelf(i AdminIdentity) bool {
+	return i.IsUserToken() && i.AllowsScope(ScopeStoreSelf)
+}
+
 // StoreAdminIdentity publishes the identity for downstream middleware and
 // handlers. The legacy tenant/user locals stay populated so existing handlers
 // keep working unchanged.

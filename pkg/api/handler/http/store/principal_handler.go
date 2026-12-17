@@ -20,6 +20,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
 	storerequest "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store/request"
 	storeresponse "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store/response"
+	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
 	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
 	appregistry "github.com/NeuralTrust/TrustGate/pkg/app/registry"
 	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
@@ -48,10 +49,18 @@ type PrincipalHandler struct {
 	// userHeaders serves a user's own per-user header values. Nil on planes
 	// without a vault, and the routes then report themselves unavailable.
 	userHeaders appstore.PrincipalUserHeaders
+	// subjectGroups holds the groups stored for a subject; a user token's
+	// groups come from here, never from the body.
+	subjectGroups appoauth.DirectoryGroupsLookup
 }
 
 // PrincipalHandlerOption configures NewPrincipalHandler.
 type PrincipalHandlerOption func(*PrincipalHandler)
+
+// WithSubjectGroups reads the groups stored for a user token's subject.
+func WithSubjectGroups(g appoauth.DirectoryGroupsLookup) PrincipalHandlerOption {
+	return func(h *PrincipalHandler) { h.subjectGroups = g }
+}
 
 // WithPrincipalDisconnector serves the revoke of a user's own linked account.
 func WithPrincipalDisconnector(d appstore.PrincipalDisconnector) PrincipalHandlerOption {
@@ -112,6 +121,9 @@ func (h *PrincipalHandler) Get(c *fiber.Ctx) error {
 	sub := strings.TrimSpace(c.Query("sub"))
 	if sub == "" {
 		return httpio.WriteError(c, fmt.Errorf("sub is required: %w", commonerrors.ErrValidation))
+	}
+	if err := requireSelfFor(c, sub); err != nil {
+		return httpio.WriteError(c, err)
 	}
 	state, err := h.preview.Preview(c.UserContext(), gatewayID, sub)
 	if err != nil {
@@ -216,9 +228,6 @@ func (h *PrincipalHandler) Disconnect(c *fiber.Ctx) error {
 // @Failure      422         {object}  httpio.ErrorBody  "Invalid request, or a user_header_values entry the instance refuses; nothing is installed"
 // @Router       /v1/gateways/{gateway_id}/store/principal/installs [post]
 func (h *PrincipalHandler) Install(c *fiber.Ctx) error {
-	if h.installer == nil {
-		return httpio.WriteError(c, fmt.Errorf("store installer: %w", commonerrors.ErrNotFound))
-	}
 	gatewayID, err := httpio.ParseGatewayID(c)
 	if err != nil {
 		return httpio.WriteError(c, err)
@@ -228,6 +237,16 @@ func (h *PrincipalHandler) Install(c *fiber.Ctx) error {
 		return httpio.WriteError(c, fmt.Errorf("invalid request body: %w", commonerrors.ErrValidation))
 	}
 	if err := validateInstall(req); err != nil {
+		return httpio.WriteError(c, err)
+	}
+	if err := requireUserTokenSelf(c, req.PrincipalSub); err != nil {
+		return httpio.WriteError(c, err)
+	}
+	if h.installer == nil {
+		return httpio.WriteError(c, fmt.Errorf("store installer: %w", commonerrors.ErrNotFound))
+	}
+	groups, err := h.groupsFor(c, gatewayID, req.Groups)
+	if err != nil {
 		return httpio.WriteError(c, err)
 	}
 	var registryID ids.RegistryID
@@ -243,7 +262,7 @@ func (h *PrincipalHandler) Install(c *fiber.Ctx) error {
 		GatewayID:    gatewayID,
 		PrincipalSub: req.PrincipalSub,
 		Code:         code,
-		Groups:       req.Groups,
+		Groups:       groups,
 		RegistryID:   registryID,
 		Reason:       strings.TrimSpace(req.Reason),
 		Actor:        callerActor(c),
@@ -361,13 +380,17 @@ func (h *PrincipalHandler) ConnectLink(c *fiber.Ctx) error {
 		}
 		registryID = parsed
 	}
+	groups, err := h.groupsFor(c, gatewayID, requestGroups(c, req.Groups))
+	if err != nil {
+		return httpio.WriteError(c, err)
+	}
 	// The link is the caller's own, so its page names them by their email.
 	ctx := appoauth.WithTicketOwnerEmail(c.UserContext(), callerEmail(c))
 	link, err := h.linker.LinkFor(ctx, appstore.PrincipalConnectRequest{
 		GatewayID:    gatewayID,
 		PrincipalSub: principalSub,
 		Code:         strings.TrimSpace(req.Code),
-		Groups:       requestGroups(c, req.Groups),
+		Groups:       groups,
 		RegistryID:   registryID,
 		ResumeURL:    strings.TrimSpace(req.ResumeURL),
 	})
@@ -433,12 +456,16 @@ func (h *PrincipalHandler) ConfigureLink(c *fiber.Ctx) error {
 		return httpio.WriteError(c,
 			fmt.Errorf("a configure link can only be minted for yourself: %w", commonerrors.ErrForbidden))
 	}
+	groups, err := h.groupsFor(c, gatewayID, req.Groups)
+	if err != nil {
+		return httpio.WriteError(c, err)
+	}
 	link, err := h.configurer.LinkFor(c.UserContext(), appstore.PrincipalConfigureRequest{
 		GatewayID:    gatewayID,
 		PrincipalSub: principalSub,
 		Code:         strings.TrimSpace(req.Code),
 		InstanceID:   strings.TrimSpace(req.InstanceID),
-		Groups:       req.Groups,
+		Groups:       groups,
 	})
 	if err != nil {
 		return httpio.WriteError(c, err)
@@ -449,4 +476,41 @@ func (h *PrincipalHandler) ConfigureLink(c *fiber.Ctx) error {
 		ConfigurePath: link.ConsumerPath + "/configure",
 		ExpiresAt:     time.Now().UTC().Add(appoauth.ConnectTicketTTL),
 	})
+}
+
+// requireUserTokenSelf refuses a user token acting on a principal other than its own sub.
+func requireUserTokenSelf(c *fiber.Ctx, principalSub string) error {
+	if !middleware.AdminIdentityFromContext(c).IsUserToken() {
+		return nil
+	}
+	if caller := callerSubject(c); caller == "" || caller != strings.TrimSpace(principalSub) {
+		return fmt.Errorf("a user token can only act on its own principal: %w", commonerrors.ErrForbidden)
+	}
+	return nil
+}
+
+// requireSelfFor is requireUserTokenSelf for a user token without mcp:read,
+// which may only read its own Store state.
+func requireSelfFor(c *fiber.Ctx, sub string) error {
+	if middleware.AdminIdentityFromContext(c).AllowsScope(middleware.ScopeFamilyMCP + ":read") {
+		return nil
+	}
+	return requireUserTokenSelf(c, sub)
+}
+
+// groupsFor returns the body groups, or for a user token the groups stored for
+// its subject. No stored groups is no groups.
+func (h *PrincipalHandler) groupsFor(c *fiber.Ctx, gatewayID ids.GatewayID, body []string) ([]string, error) {
+	identity := middleware.AdminIdentityFromContext(c)
+	if !identity.IsUserToken() {
+		return body, nil
+	}
+	if h.subjectGroups == nil {
+		return nil, nil
+	}
+	groups, _, _, err := h.subjectGroups.LookupDirectoryGroups(c.UserContext(), gatewayID.String(), identity.TenantID, callerSubject(c))
+	if err != nil {
+		return nil, fmt.Errorf("read subject groups: %w", err)
+	}
+	return groups, nil
 }
