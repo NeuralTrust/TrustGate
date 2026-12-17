@@ -67,7 +67,7 @@ func (h *Handler) List(c *fiber.Ctx) error {
 
 // Create godoc
 // @Summary      Register an OAuth client
-// @Description  Registers a confidential OAuth client for the gateway and returns its client_secret once: it is stored only as a digest and can never be read again. kind m365_copilot is Microsoft 365 Copilot signing people in to the MCP Store through a Teams Developer Portal OAuth client registration; it fixes the redirect URIs to Teams' OAuth redirects. The client authenticates to /oauth/token with client_secret_basic or client_secret_post, and PKCE stays required. A gateway holds at most 20 clients.
+// @Description  Registers a confidential OAuth client for the gateway and returns its client_secret once: it is stored only as a digest and can never be read again. kind m365_copilot is Microsoft 365 Copilot signing people in to the MCP Store through a Teams Developer Portal OAuth client registration; it fixes the redirect URIs to Teams' OAuth redirects. The client authenticates to /oauth/token with client_secret_basic or client_secret_post, and PKCE stays required. A gateway holds at most 20 clients. A tenant service token with the gateways:write scope is accepted.
 // @Tags         oauth-clients
 // @Accept       json
 // @Produce      json
@@ -77,7 +77,7 @@ func (h *Handler) List(c *fiber.Ctx) error {
 // @Success      201         {object}  response.IssuedOAuthClient
 // @Failure      400         {object}  httpio.ErrorBody
 // @Failure      401         {object}  httpio.ErrorBody
-// @Failure      403         {object}  httpio.ErrorBody  "A service credential, or no access to the gateway"
+// @Failure      403         {object}  httpio.ErrorBody  "A person user token, a gateway service credential, or no access to the gateway"
 // @Failure      404         {object}  httpio.ErrorBody  "No such gateway"
 // @Failure      422         {object}  httpio.ErrorBody  "No name, an unknown kind, or the gateway already holds 20 clients (validation_failed)"
 // @Router       /v1/gateways/{gateway_id}/oauth-clients [post]
@@ -105,7 +105,7 @@ func (h *Handler) Create(c *fiber.Ctx) error {
 
 // RotateSecret godoc
 // @Summary      Rotate an OAuth client's secret
-// @Description  Issues a new client_secret and returns it once. The previous secret stops working as soon as the change reaches the data planes, so the product holding it (the Teams Developer Portal registration) must be updated with the new one. Sessions already signed in keep their access token until it expires, and refresh with the new secret.
+// @Description  Issues a new client_secret and returns it once. The previous secret stops working as soon as the change reaches the data planes, so the product holding it (the Teams Developer Portal registration) must be updated with the new one. Sessions already signed in keep their access token until it expires, and refresh with the new secret. A tenant service token with the gateways:write scope is accepted.
 // @Tags         oauth-clients
 // @Produce      json
 // @Security     BearerAuth
@@ -114,7 +114,7 @@ func (h *Handler) Create(c *fiber.Ctx) error {
 // @Success      200         {object}  response.IssuedOAuthClient
 // @Failure      400         {object}  httpio.ErrorBody
 // @Failure      401         {object}  httpio.ErrorBody
-// @Failure      403         {object}  httpio.ErrorBody  "A service credential, or no access to the gateway"
+// @Failure      403         {object}  httpio.ErrorBody  "A person user token, a gateway service credential, or no access to the gateway"
 // @Failure      404         {object}  httpio.ErrorBody  "No such gateway or client"
 // @Router       /v1/gateways/{gateway_id}/oauth-clients/{client_id}/rotate-secret [post]
 func (h *Handler) RotateSecret(c *fiber.Ctx) error {
@@ -132,7 +132,7 @@ func (h *Handler) RotateSecret(c *fiber.Ctx) error {
 
 // Delete godoc
 // @Summary      Revoke an OAuth client
-// @Description  Deletes the client. Once the change reaches the data planes, its sign-ins, code exchanges and refreshes are refused, so every session it holds ends when its access token expires (at most an hour).
+// @Description  Deletes the client. Once the change reaches the data planes, its sign-ins, code exchanges and refreshes are refused, so every session it holds ends when its access token expires (at most an hour). A tenant service token with the gateways:write scope is accepted.
 // @Tags         oauth-clients
 // @Security     BearerAuth
 // @Param        gateway_id  path  string  true  "Gateway id"  format(uuid)
@@ -140,7 +140,7 @@ func (h *Handler) RotateSecret(c *fiber.Ctx) error {
 // @Success      204         "Client revoked"
 // @Failure      400         {object}  httpio.ErrorBody
 // @Failure      401         {object}  httpio.ErrorBody
-// @Failure      403         {object}  httpio.ErrorBody  "A service credential, or no access to the gateway"
+// @Failure      403         {object}  httpio.ErrorBody  "A person user token, a gateway service credential, or no access to the gateway"
 // @Failure      404         {object}  httpio.ErrorBody  "No such gateway or client"
 // @Router       /v1/gateways/{gateway_id}/oauth-clients/{client_id} [delete]
 func (h *Handler) Delete(c *fiber.Ctx) error {

@@ -65,7 +65,7 @@ func (h *BudgetHandler) List(c *fiber.Ctx) error {
 
 // Set godoc
 // @Summary      Set a group's budget
-// @Description  Creates or replaces the monthly budget of the directory group group_id (the console's DirectoryGroup id, the group_id its members' group keys carry). Limits are US dollars of priced cost over the UTC calendar month, reset on the 1st: monthly_limit_usd is the group's total, shared by every member; member_monthly_limit_usd is what each member may spend through their key for the group; member_overrides ({"<user id>": <dollars>}) replaces that per-member limit for the members it names. Null or absent is no limit, and at least one limit or override is required; a limit is a finite number of dollars, zero or more (zero allows no spend). A request is held to the first limit it has reached. action block answers such a request 429 budget_exceeded until the month turns; action alert lets it through and records the decision. Either way the console is told once per limit and month (event key_group_budget_reached on CONSOLE_EVENTS_URL). A replaced budget keeps the spend counted so far this month.
+// @Description  Creates or replaces the monthly budget of the directory group group_id (the console's DirectoryGroup id, the group_id its members' group keys carry). Limits are US dollars of priced cost over the UTC calendar month, reset on the 1st: monthly_limit_usd is the group's total, shared by every member; member_monthly_limit_usd is what each member may spend through their key for the group; member_overrides ({"<user id>": <dollars>}) replaces that per-member limit for the members it names. Null or absent is no limit, and at least one limit or override is required; a limit is a finite number of dollars, zero or more (zero allows no spend). A request is held to the first limit it has reached. action block answers such a request 429 budget_exceeded until the month turns; action alert lets it through and records the decision. Either way the console is told once per limit and month (event key_group_budget_reached on CONSOLE_EVENTS_URL). A replaced budget keeps the spend counted so far this month. A tenant service token with the gateways:write scope is accepted.
 // @Tags         key-groups
 // @Accept       json
 // @Produce      json
@@ -76,7 +76,7 @@ func (h *BudgetHandler) List(c *fiber.Ctx) error {
 // @Success      200         {object}  response.BudgetResponse
 // @Failure      400         {object}  httpio.ErrorBody
 // @Failure      401         {object}  httpio.ErrorBody
-// @Failure      403         {object}  httpio.ErrorBody  "A service credential, or no access to the gateway"
+// @Failure      403         {object}  httpio.ErrorBody  "A person user token, a gateway service credential, or no access to the gateway"
 // @Failure      404         {object}  httpio.ErrorBody  "No such gateway"
 // @Failure      422         {object}  httpio.ErrorBody  "No limit, a negative or non-finite limit, or an action other than alert or block (validation_failed)"
 // @Router       /v1/gateways/{gateway_id}/key-groups/{group_id}/budget [put]
@@ -105,7 +105,7 @@ func (h *BudgetHandler) Set(c *fiber.Ctx) error {
 
 // Delete godoc
 // @Summary      Clear a group's budget
-// @Description  Removes the budget of the directory group group_id: its keys are no longer held to a group or member limit. The spend counted this month is kept, so a budget set again later in the month starts from it.
+// @Description  Removes the budget of the directory group group_id: its keys are no longer held to a group or member limit. The spend counted this month is kept, so a budget set again later in the month starts from it. A tenant service token with the gateways:write scope is accepted.
 // @Tags         key-groups
 // @Security     BearerAuth
 // @Param        gateway_id  path  string  true  "Gateway id"  format(uuid)
@@ -113,7 +113,7 @@ func (h *BudgetHandler) Set(c *fiber.Ctx) error {
 // @Success      204
 // @Failure      400         {object}  httpio.ErrorBody
 // @Failure      401         {object}  httpio.ErrorBody
-// @Failure      403         {object}  httpio.ErrorBody  "A service credential, or no access to the gateway"
+// @Failure      403         {object}  httpio.ErrorBody  "A person user token, a gateway service credential, or no access to the gateway"
 // @Failure      404         {object}  httpio.ErrorBody  "The group has no budget, or no such gateway"
 // @Router       /v1/gateways/{gateway_id}/key-groups/{group_id}/budget [delete]
 func (h *BudgetHandler) Delete(c *fiber.Ctx) error {

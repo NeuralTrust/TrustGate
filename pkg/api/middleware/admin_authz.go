@@ -119,6 +119,19 @@ func (m *AdminAuthzMiddleware) DenyUserScoped() fiber.Handler {
 	}
 }
 
+// DenyUserToken refuses a person's scoped user token on routes the scope catalog
+// does not cover. A tenant service token passes and is held to its family scope
+// by the route's gateway guard.
+func (m *AdminAuthzMiddleware) DenyUserToken() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.IsUserToken() {
+			return m.forbidden(c, identity, "route is not covered by user token scopes")
+		}
+		return c.Next()
+	}
+}
+
 // DenyScopedServiceToken refuses a tenant ES256 service token, which carries
 // user scopes but is no person.
 func (m *AdminAuthzMiddleware) DenyScopedServiceToken() fiber.Handler {
@@ -228,14 +241,25 @@ func (m *AdminAuthzMiddleware) RequireGatewayCollectionAccess() fiber.Handler {
 // RequireInteractiveIdentity rejects non-platform services on routes that are not
 // gateway-scoped (catalogs, playground traces, config-sync) and on
 // gateway-scoped routes that act only on the calling user (the caller's
-// personal LLM key) or that a person runs for another user (an admin creating
-// a user's personal key). A machine credential is deliberately narrow: anything
-// it cannot be bound to a gateway for is out of its reach, and it is no user,
-// so it holds nothing of its own and issues nothing in anyone's name.
+// personal LLM key). A machine credential is deliberately narrow: anything it
+// cannot be bound to a gateway for is out of its reach, and it is no user, so
+// it holds nothing of its own.
 func (m *AdminAuthzMiddleware) RequireInteractiveIdentity() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
 		if identity.Kind != AdminIdentityPlatform && identity.IsMachine() {
+			return m.forbidden(c, identity, "credential is not a person")
+		}
+		return c.Next()
+	}
+}
+
+// RequireInteractiveOrTenantService is RequireInteractiveIdentity that also lets
+// a tenant service token through; its family scope is checked by the route.
+func (m *AdminAuthzMiddleware) RequireInteractiveOrTenantService() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.Kind != AdminIdentityPlatform && identity.IsRestrictedMachine() {
 			return m.forbidden(c, identity, "credential is not a person")
 		}
 		return c.Next()
@@ -255,7 +279,7 @@ func (m *AdminAuthzMiddleware) RequireCatalogRegistryAccess() fiber.Handler {
 		if identity.Kind == AdminIdentityPlatform {
 			return c.Next()
 		}
-		if identity.IsMachine() {
+		if identity.IsRestrictedMachine() {
 			return m.forbidden(c, identity, "credential is not a person")
 		}
 		gatewayID, _, ok := httpio.CatalogRegistryScope(c)

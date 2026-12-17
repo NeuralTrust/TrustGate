@@ -68,6 +68,12 @@ func (i AdminIdentity) IsMachine() bool {
 	return i.IsService() || i.ServiceToken
 }
 
+// IsRestrictedMachine reports whether the caller is a service credential other
+// than a tenant service token.
+func (i AdminIdentity) IsRestrictedMachine() bool {
+	return i.IsMachine() && !i.IsTenantServiceToken()
+}
+
 func (i AdminIdentity) auditKind() string {
 	if !i.ServiceToken {
 		return string(i.Kind)

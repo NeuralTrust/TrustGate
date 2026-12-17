@@ -54,7 +54,7 @@ func (h *DeleteAuthHandler) Handle(c *fiber.Ctx) error {
 	if err != nil {
 		return httpio.WriteError(c, err)
 	}
-	if identity := middleware.AdminIdentityFromContext(c); identity.UserScoped {
+	if identity := middleware.AdminIdentityFromContext(c); identity.IsUserToken() {
 		a, err := h.finder.FindByID(c.UserContext(), gatewayID, id)
 		if err != nil {
 			return httpio.WriteError(c, err)
