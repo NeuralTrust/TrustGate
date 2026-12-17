@@ -259,18 +259,18 @@ func (a *associator) DetachPolicy(ctx context.Context, gatewayID ids.GatewayID, 
 	return nil
 }
 
-// consumerSummaryInGateway reads only the identity, gateway, type, audience and
-// active flag of a consumer: its registries, policies, model policies and auth
-// ids come back empty, so no rule here may read them.
 // refuseUserTokenOnPersonal keeps personal keys with the console: a user token
 // may link keys only on application consumers.
 func refuseUserTokenOnPersonal(ctx context.Context, cons *domain.Consumer) error {
 	if cons.IsPersonal() && UserScopedFromContext(ctx) {
-		return fmt.Errorf("a user token cannot link keys to a personal consumer: %w", commonerrors.ErrForbidden)
+		return fmt.Errorf("a user token cannot change the keys of a personal consumer: %w", commonerrors.ErrForbidden)
 	}
 	return nil
 }
 
+// consumerSummaryInGateway reads only the identity, gateway, type, audience and
+// active flag of a consumer: its registries, policies, model policies and auth
+// ids come back empty, so no rule here may read them.
 func (a *associator) consumerSummaryInGateway(ctx context.Context, gatewayID ids.GatewayID, consumerID ids.ConsumerID) (*domain.Consumer, error) {
 	cons, err := a.links.FindSummaryByID(ctx, consumerID)
 	if err != nil {

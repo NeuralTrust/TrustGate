@@ -151,7 +151,6 @@ func (h *AssociationHandler) AttachAuth(c *fiber.Ctx) error {
 	return httpio.WriteNoContent(c)
 }
 
-// userScopedContext is the request context, marked when a user token made it.
 func userScopedContext(c *fiber.Ctx) context.Context {
 	ctx := c.UserContext()
 	if middleware.AdminIdentityFromContext(c).UserScoped {
