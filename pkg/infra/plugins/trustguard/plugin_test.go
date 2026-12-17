@@ -504,27 +504,38 @@ func TestExecuteRateLimitDoesNotFailOpen(t *testing.T) {
 	}
 }
 
-// Entitlements TrustGuard cannot load are a failure of the guard, not its
-// answer: they fail open like any other failure, whatever on_error a stored
-// policy still carries.
+// A 503 is a failure of the guard, not its answer: it fails open like any other
+// failure, whatever on_error a stored policy still carries. Only TrustGuard's own
+// entitlements answer is recorded as entitlements_unavailable; a 503 from
+// anything in front of it is transport.
 func TestExecuteUnavailableFailsOpen(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		raw    string
+		reason string
+	}{
+		{"entitlements", entitlementsUnavailableBody, failureReasonEntitlementsUnavailable},
+		{"proxy", htmlUnavailableBody, failureReasonTransport},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := guardAnswering(http.StatusServiceUnavailable, tc.raw)(t)
 
-	f := &fakeGuard{status: http.StatusServiceUnavailable}
-	p := newTestPlugin(t, adapter.NewRegistry(), newServer(t, f).URL)
+			event, span := newEvent()
+			in := execInputWithEvent(policy.StagePreRequest, policy.ModeEnforce, settings(""), requestContext(), nil, event)
+			res, err := p.Execute(context.Background(), in)
+			require.NoError(t, err)
+			assertFailedOpen(t, res, span, tc.reason)
 
-	event, span := newEvent()
-	in := execInputWithEvent(policy.StagePreRequest, policy.ModeEnforce, settings(""), requestContext(), nil, event)
-	res, err := p.Execute(context.Background(), in)
-	require.NoError(t, err)
-	assertFailedOpen(t, res, span, failureReasonEntitlementsUnavailable)
-
-	set := settings("")
-	set["on_error"] = "fail_closed"
-	event, span = newEvent()
-	res, err = p.Execute(context.Background(), execInputWithEvent(policy.StagePreRequest, policy.ModeEnforce, set, requestContext(), nil, event))
-	require.NoError(t, err)
-	assertFailedOpen(t, res, span, failureReasonEntitlementsUnavailable)
+			set := settings("")
+			set["on_error"] = "fail_closed"
+			event, span = newEvent()
+			res, err = p.Execute(context.Background(), execInputWithEvent(policy.StagePreRequest, policy.ModeEnforce, set, requestContext(), nil, event))
+			require.NoError(t, err)
+			assertFailedOpen(t, res, span, tc.reason)
+		})
+	}
 }
 
 func TestExecuteServerErrorStillFailsOpen(t *testing.T) {

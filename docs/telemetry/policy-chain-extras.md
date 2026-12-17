@@ -274,7 +274,7 @@ The entry carries **no `decision`** (never allowed, blocked or `flagged`). Opt-i
 | `transport` | The call failed, or returned a non-2xx status other than the ones below. `availability` |
 | `timeout` | No answer within `TRUSTGUARD_TIMEOUT` |
 | `unauthorized` | `/v1/evaluate` answered 401 (after one token refresh) or 403, or `/v1/token` answered 400, 401 or 403 |
-| `entitlements_unavailable` | `/v1/evaluate` answered 503 |
+| `entitlements_unavailable` | `/v1/evaluate` answered 503 with `{"error":"rate limit entitlements unavailable"}`; any other 503 (a load balancer or proxy in front of TrustGuard, or another TrustGuard refusal) is `transport` |
 | `credentials_missing` | No `TRUSTGUARD_CLIENT_ID` / `TRUSTGUARD_CLIENT_SECRET` on the gateway |
 | `base_url_missing` | No `TRUSTGUARD_BASE_URL` on the gateway |
 | `transform_failed` | TrustGuard asked for a mask the gateway could not write back; `degraded_reason` says which step (`transform_no_payload`, `transform_unsupported_path`, `transform_encode_failed`). `input`: a mode that blocks refuses the call and cuts a stream (`decision: blocked`). Observe never reaches it |
