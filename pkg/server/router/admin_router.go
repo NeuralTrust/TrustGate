@@ -344,7 +344,7 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 			store.Get("/principal/llm-keys", interactive, llmSelf, r.deps.StoreLLMKey.List)
 			store.Post("/principal/llm-keys/:auth_id/rotate", interactive, llmSelf, r.deps.StoreLLMKey.RotateKey)
 			store.Delete("/principal/llm-keys/:auth_id", interactive, llmSelf, r.deps.StoreLLMKey.RevokeKey)
-			// An admin issuing a user's key for them: a person in the console, never a machine.
+			// An admin issuing a user's key for them: a console user or a tenant service token.
 			store.Post("/users/:user_id/llm-key", denyUserToken, interactiveOrService, llmStore, r.deps.StoreLLMKey.CreateForUser)
 		}
 	}
@@ -379,16 +379,15 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 	auths.Post("/:id/rotate", r.deps.RotateAuth.Handle)
 	// Budgets apply to personal keys only, which belong to other people.
 	auths.Put("/:id/budget", denyUserToken, r.deps.UpdateAuthBudget.Handle)
-	// A service credential with auths:write must not write groups onto someone
-	// else's session. Every caller of these two routes is a console JWT
-	// (a person, or the platform token the functional tests mint).
+	// A gateway service credential with auths:write must not write groups onto
+	// someone else's session; a console user or a tenant service token may.
 	directoryGroups := interactiveOrService
 	if r.deps.UpdateAuthOwnerGroups != nil {
 		auths.Put("/:id/groups", denyUserToken, directoryGroups, r.deps.UpdateAuthOwnerGroups.Handle)
 	}
 	auths.Delete("/:id", r.deps.DeleteAuth.Handle)
 	// One /subjects group. Gateway access is on the group. Both routes refuse
-	// a service credential: a groups push and offboarding present a console JWT.
+	// a gateway service credential; a console user or tenant service token may.
 	if r.deps.UpdateSubjectGroups != nil || r.deps.DeleteSubjectSessions != nil {
 		subjects := gw.Group("/:gateway_id/subjects", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceAuths))
 		if r.deps.UpdateSubjectGroups != nil {

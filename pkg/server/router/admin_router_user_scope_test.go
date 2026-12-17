@@ -360,3 +360,77 @@ func TestAdminRouterUserTokenLinksKeysWithConsumersWriteScope(t *testing.T) {
 		})
 	}
 }
+
+type stubAppServiceVerifier struct{ scopes []string }
+
+func (s stubAppServiceVerifier) Verify(context.Context, string) (*usertoken.ServiceClaims, error) {
+	return &usertoken.ServiceClaims{Subject: "svc:app", TenantID: "t1", Scopes: s.scopes}, nil
+}
+
+func serviceTokenApp(t *testing.T, scopes []string, owned bool) *fiber.App {
+	t.Helper()
+	deps := fullAdminDeps(t)
+	deps.AdminAuth = middleware.NewAdminAuthMiddleware(nil, nil, nil, false).
+		WithUserTokens(stubUserVerifier{scopes: scopes}).
+		WithServiceTokens(stubAppServiceVerifier{scopes: scopes})
+	gateways := gatewaymocks.NewFinder(t)
+	if owned {
+		gateways.EXPECT().FindByID(mock.Anything, mock.Anything).Maybe().Return(
+			&gatewaydomain.Gateway{ID: ids.New[ids.GatewayKind](), Metadata: gatewaydomain.WithTenantID(nil, "t1")}, nil)
+	} else {
+		gateways.EXPECT().FindByID(mock.Anything, mock.Anything).Maybe().Return(nil, gatewaydomain.ErrNotFound)
+	}
+	deps.AdminAuthz = middleware.NewAdminAuthzMiddleware(nil, gateways)
+	app := fiber.New()
+	app.Use(recover.New())
+	require.NoError(t, router.NewAdminRouter(deps).BuildRoutes(app))
+	return app
+}
+
+// The tenant service token reaches every console-write route its family scope
+// covers, and nothing else; a person user token stays out of the routes the
+// scope catalog does not cover.
+func TestAdminRouterTenantServiceToken(t *testing.T) {
+	gw := "/v1/gateways/" + ids.New[ids.GatewayKind]().String()
+	authID := ids.New[ids.AuthKind]().String()
+	consumerID := ids.New[ids.ConsumerKind]().String()
+	service := stubES256Token(`{"token_use":"service"}`)
+
+	type route struct {
+		method, path, scope string
+		gateway             bool // behind a gateway ownership check
+		personDenied        bool // a person user token with every scope gets 403
+	}
+	routes := []route{
+		{http.MethodPut, gw + "/auths/" + authID + "/budget", "gateways:write", true, true},
+		{http.MethodPut, gw + "/auths/" + authID + "/groups", "gateways:write", true, true},
+		{http.MethodDelete, gw + "/auths/" + authID, "gateways:write", true, false},
+		{http.MethodPut, gw + "/subjects/bob/groups", "gateways:write", true, true},
+		{http.MethodDelete, gw + "/subjects/bob/sessions", "gateways:write", true, true},
+		{http.MethodPut, gw + "/key-groups/g1/budget", "gateways:write", true, true},
+		{http.MethodDelete, gw + "/key-groups/g1/budget", "gateways:write", true, true},
+		{http.MethodPost, gw + "/oauth-clients", "gateways:write", true, true},
+		{http.MethodPost, gw + "/oauth-clients/c1/rotate-secret", "gateways:write", true, true},
+		{http.MethodDelete, gw + "/oauth-clients/c1", "gateways:write", true, true},
+		{http.MethodPost, gw + "/store/users/bob/llm-key", "llm-store:write", true, true},
+		{http.MethodPost, gw + "/consumers/" + consumerID + "/auths/" + authID, "gateways:write", true, false},
+		{http.MethodDelete, gw + "/consumers/" + consumerID + "/auths/" + authID, "gateways:write", true, false},
+		{http.MethodGet, "/v1/providers-catalog", "llm-store:read", false, false},
+		{http.MethodGet, "/v1/models-catalog", "llm-store:read", false, false},
+		{http.MethodGet, "/v1/mcp-servers-catalog", "mcp:read", false, false},
+	}
+	all := []string{"gateways:admin", "llm-store:admin", "mcp:admin"}
+	for _, rt := range routes {
+		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
+			require.Contains(t, []int{http.StatusForbidden}, status(t, serviceTokenApp(t, []string{"analytics:read"}, true), rt.method, rt.path, service), "missing scope")
+			got := status(t, serviceTokenApp(t, []string{rt.scope}, true), rt.method, rt.path, service)
+			require.NotContains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, got, "family scope")
+			if rt.gateway {
+				require.Equal(t, http.StatusNotFound, status(t, serviceTokenApp(t, []string{rt.scope}, false), rt.method, rt.path, service), "another tenant")
+			}
+			if rt.personDenied {
+				require.Equal(t, http.StatusForbidden, status(t, serviceTokenApp(t, all, true), rt.method, rt.path, es256Token), "person user token")
+			}
+		})
+	}
+}

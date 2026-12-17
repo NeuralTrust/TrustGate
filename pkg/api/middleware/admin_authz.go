@@ -241,10 +241,9 @@ func (m *AdminAuthzMiddleware) RequireGatewayCollectionAccess() fiber.Handler {
 // RequireInteractiveIdentity rejects non-platform services on routes that are not
 // gateway-scoped (catalogs, playground traces, config-sync) and on
 // gateway-scoped routes that act only on the calling user (the caller's
-// personal LLM key) or that a person runs for another user (an admin creating
-// a user's personal key). A machine credential is deliberately narrow: anything
-// it cannot be bound to a gateway for is out of its reach, and it is no user,
-// so it holds nothing of its own and issues nothing in anyone's name.
+// personal LLM key). A machine credential is deliberately narrow: anything it
+// cannot be bound to a gateway for is out of its reach, and it is no user, so
+// it holds nothing of its own.
 func (m *AdminAuthzMiddleware) RequireInteractiveIdentity() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
@@ -260,7 +259,7 @@ func (m *AdminAuthzMiddleware) RequireInteractiveIdentity() fiber.Handler {
 func (m *AdminAuthzMiddleware) RequireInteractiveOrTenantService() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
-		if identity.Kind != AdminIdentityPlatform && identity.IsMachine() && !identity.IsTenantServiceToken() {
+		if identity.Kind != AdminIdentityPlatform && identity.IsRestrictedMachine() {
 			return m.forbidden(c, identity, "credential is not a person")
 		}
 		return c.Next()
@@ -280,7 +279,7 @@ func (m *AdminAuthzMiddleware) RequireCatalogRegistryAccess() fiber.Handler {
 		if identity.Kind == AdminIdentityPlatform {
 			return c.Next()
 		}
-		if identity.IsMachine() && !identity.IsTenantServiceToken() {
+		if identity.IsRestrictedMachine() {
 			return m.forbidden(c, identity, "credential is not a person")
 		}
 		gatewayID, _, ok := httpio.CatalogRegistryScope(c)

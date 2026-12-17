@@ -7232,7 +7232,8 @@ paths:
     delete:
       description: 'Removes the budget of the directory group group_id: its keys are
         no longer held to a group or member limit. The spend counted this month is
-        kept, so a budget set again later in the month starts from it.'
+        kept, so a budget set again later in the month starts from it. A tenant service
+        token with the gateways:write scope is accepted.'
       parameters:
       - description: Gateway id
         format: uuid
@@ -7257,7 +7258,8 @@ paths:
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "403":
-          description: A service credential, or no access to the gateway
+          description: A person user token, a gateway service credential, or no access
+            to the gateway
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "404":
@@ -7285,7 +7287,7 @@ paths:
         until the month turns; action alert lets it through and records the decision.
         Either way the console is told once per limit and month (event key_group_budget_reached
         on CONSOLE_EVENTS_URL). A replaced budget keeps the spend counted so far this
-        month.'
+        month. A tenant service token with the gateways:write scope is accepted.'
       parameters:
       - description: Gateway id
         format: uuid
@@ -7320,7 +7322,8 @@ paths:
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "403":
-          description: A service credential, or no access to the gateway
+          description: A person user token, a gateway service credential, or no access
+            to the gateway
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "404":
@@ -7429,7 +7432,8 @@ paths:
         MCP Store through a Teams Developer Portal OAuth client registration; it fixes
         the redirect URIs to Teams'' OAuth redirects. The client authenticates to
         /oauth/token with client_secret_basic or client_secret_post, and PKCE stays
-        required. A gateway holds at most 20 clients.'
+        required. A gateway holds at most 20 clients. A tenant service token with
+        the gateways:write scope is accepted.'
       parameters:
       - description: Gateway id
         format: uuid
@@ -7459,7 +7463,8 @@ paths:
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "403":
-          description: A service credential, or no access to the gateway
+          description: A person user token, a gateway service credential, or no access
+            to the gateway
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "404":
@@ -7480,7 +7485,8 @@ paths:
     delete:
       description: Deletes the client. Once the change reaches the data planes, its
         sign-ins, code exchanges and refreshes are refused, so every session it holds
-        ends when its access token expires (at most an hour).
+        ends when its access token expires (at most an hour). A tenant service token
+        with the gateways:write scope is accepted.
       parameters:
       - description: Gateway id
         format: uuid
@@ -7505,7 +7511,8 @@ paths:
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "403":
-          description: A service credential, or no access to the gateway
+          description: A person user token, a gateway service credential, or no access
+            to the gateway
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "404":
@@ -7523,7 +7530,8 @@ paths:
         stops working as soon as the change reaches the data planes, so the product
         holding it (the Teams Developer Portal registration) must be updated with
         the new one. Sessions already signed in keep their access token until it expires,
-        and refresh with the new secret.
+        and refresh with the new secret. A tenant service token with the gateways:write
+        scope is accepted.
       parameters:
       - description: Gateway id
         format: uuid
@@ -7552,7 +7560,8 @@ paths:
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "403":
-          description: A service credential, or no access to the gateway
+          description: A person user token, a gateway service credential, or no access
+            to the gateway
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "404":
@@ -10426,8 +10435,8 @@ paths:
         call the key makes is shown under; absent, it is recorded when the console
         next reconciles the key. Which users an admin may issue keys for is the console''s
         call; TrustGate checks only that the gateway is the caller''s tenant''s. Needs
-        a signed-in tenant user: a service credential or a platform token answers
-        403.'
+        a tenant console user or a tenant service token: a person user token, a gateway
+        service credential or a platform token answers 403.'
       parameters:
       - description: Gateway id
         format: uuid
@@ -10461,8 +10470,8 @@ paths:
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "403":
-          description: 'Not a signed-in tenant user: service credential, platform
-            token or no user id'
+          description: 'Not a tenant console user or tenant service token: person
+            user token, gateway service credential, platform token or no tenant'
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "404":
@@ -10498,7 +10507,8 @@ paths:
         call does not change session expiry and does not revoke a session. Authentication
         is a console JWT, the same interactive identity required for PUT /auths/{id}/groups.
         A service credential is refused. The org matched on each record is the console
-        token''s tenant_id.'
+        token''s tenant_id. A tenant service token with the gateways:write scope is
+        accepted.'
       parameters:
       - description: Gateway id
         format: uuid
@@ -10565,7 +10575,8 @@ paths:
         as are personal keys, grants, installs and config. An access token already
         issued from one of these sessions keeps working until it expires. Authentication
         is the admin credential. The org matched on each record is the console token''s
-        tenant_id. A service credential is refused.'
+        tenant_id. A service credential is refused. A tenant service token with the
+        gateways:write scope is accepted.'
       parameters:
       - description: Gateway id
         format: uuid
