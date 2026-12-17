@@ -2310,7 +2310,11 @@ func (s ServerConfig) ProxyBodyLimitBytes() int {
 	if s.ProxyBodyLimitMiB <= 0 {
 		return ProxyRequestBodyLimit
 	}
-	return int(s.ProxyBodyLimitMiB) << 20
+	mib := s.ProxyBodyLimitMiB
+	if maxMiB := int64(ProxyRequestBodyLimit >> 20); mib > maxMiB {
+		mib = maxMiB
+	}
+	return int(mib) << 20
 }
 
 // ProxyBodyBudgetBytes is ProxyBodyBudgetMiB in bytes, or the default when it
