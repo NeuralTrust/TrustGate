@@ -184,6 +184,25 @@ func TestAdminAuth_UserToken_ValidBuildsHumanIdentity(t *testing.T) {
 	require.EqualValues(t, 1, a.count(t, "ES256", "ok"))
 }
 
+func TestAdminAuth_UserToken_CarriesGroupsClaim(t *testing.T) {
+	f := newJWKSFixture(t)
+	a := newUserTokenApp(t, f, true)
+	claims := userClaims()
+	claims["groups"] = []string{"admins", "dev"}
+
+	require.Equal(t, fiber.StatusOK, a.status(t, f.sign(t, userKID, claims)))
+	require.Equal(t, []string{"admins", "dev"}, a.gotID.Groups)
+}
+
+func TestAdminAuth_UserToken_MalformedGroupsIs401(t *testing.T) {
+	f := newJWKSFixture(t)
+	a := newUserTokenApp(t, f, true)
+	claims := userClaims()
+	claims["groups"] = "admins"
+
+	require.Equal(t, fiber.StatusUnauthorized, a.status(t, f.sign(t, userKID, claims)))
+}
+
 func TestAdminAuth_UserToken_HS256StillWorks(t *testing.T) {
 	f := newJWKSFixture(t)
 	a := newUserTokenApp(t, f, true)

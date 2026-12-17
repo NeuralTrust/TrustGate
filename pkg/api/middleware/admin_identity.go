@@ -46,6 +46,8 @@ type AdminIdentity struct {
 	Subject   string
 	Email     string
 	Scopes    []string
+	// Groups are the directory groups a user token carries; never set for other callers.
+	Groups []string
 	// UserScoped marks a user token that carries its own scope grants (the
 	// ES256 token). Its scopes are enforced; console users are not scoped.
 	UserScoped bool

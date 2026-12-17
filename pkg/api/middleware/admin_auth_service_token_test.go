@@ -46,6 +46,7 @@ func serviceTokenClaims(tenant, scope string) golangjwt.MapClaims {
 	c["scope"] = scope
 	delete(c, "deployments")
 	delete(c, "email")
+	c["groups"] = []string{"ignored"}
 	if tenant == "" {
 		delete(c, "tenant_id")
 	} else {

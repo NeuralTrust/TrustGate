@@ -49,18 +49,10 @@ type PrincipalHandler struct {
 	// userHeaders serves a user's own per-user header values. Nil on planes
 	// without a vault, and the routes then report themselves unavailable.
 	userHeaders appstore.PrincipalUserHeaders
-	// subjectGroups holds the groups stored for a subject; a user token's
-	// groups come from here, never from the body.
-	subjectGroups appoauth.DirectoryGroupsLookup
 }
 
 // PrincipalHandlerOption configures NewPrincipalHandler.
 type PrincipalHandlerOption func(*PrincipalHandler)
-
-// WithSubjectGroups reads the groups stored for a user token's subject.
-func WithSubjectGroups(g appoauth.DirectoryGroupsLookup) PrincipalHandlerOption {
-	return func(h *PrincipalHandler) { h.subjectGroups = g }
-}
 
 // WithPrincipalDisconnector serves the revoke of a user's own linked account.
 func WithPrincipalDisconnector(d appstore.PrincipalDisconnector) PrincipalHandlerOption {
@@ -246,10 +238,7 @@ func (h *PrincipalHandler) Install(c *fiber.Ctx) error {
 	if h.installer == nil {
 		return httpio.WriteError(c, fmt.Errorf("store installer: %w", commonerrors.ErrNotFound))
 	}
-	groups, err := h.groupsFor(c, gatewayID, req.Groups)
-	if err != nil {
-		return httpio.WriteError(c, err)
-	}
+	groups := groupsFor(c, req.Groups)
 	var registryID ids.RegistryID
 	if raw := strings.TrimSpace(req.InstanceID); raw != "" {
 		parsed, err := ids.Parse[ids.RegistryKind](raw)
@@ -377,10 +366,7 @@ func (h *PrincipalHandler) ConnectLink(c *fiber.Ctx) error {
 		}
 		registryID = parsed
 	}
-	groups, err := h.groupsFor(c, gatewayID, requestGroups(c, req.Groups))
-	if err != nil {
-		return httpio.WriteError(c, err)
-	}
+	groups := groupsFor(c, requestGroups(c, req.Groups))
 	// The link is the caller's own, so its page names them by their email.
 	ctx := appoauth.WithTicketOwnerEmail(c.UserContext(), callerEmail(c))
 	link, err := h.linker.LinkFor(ctx, appstore.PrincipalConnectRequest{
@@ -450,10 +436,7 @@ func (h *PrincipalHandler) ConfigureLink(c *fiber.Ctx) error {
 	if err := requireCallerIs(c, principalSub, "a configure link can only be minted for yourself"); err != nil {
 		return httpio.WriteError(c, err)
 	}
-	groups, err := h.groupsFor(c, gatewayID, req.Groups)
-	if err != nil {
-		return httpio.WriteError(c, err)
-	}
+	groups := groupsFor(c, req.Groups)
 	link, err := h.configurer.LinkFor(c.UserContext(), appstore.PrincipalConfigureRequest{
 		GatewayID:    gatewayID,
 		PrincipalSub: principalSub,
@@ -497,19 +480,12 @@ func requireSelfFor(c *fiber.Ctx, sub string) error {
 	return requireUserTokenSelf(c, sub)
 }
 
-// groupsFor returns the body groups, or for a user token the groups stored for
-// its subject. No stored groups is no groups.
-func (h *PrincipalHandler) groupsFor(c *fiber.Ctx, gatewayID ids.GatewayID, body []string) ([]string, error) {
+// groupsFor returns the body groups, or for a user token the groups in its
+// groups claim. No claim is no groups.
+func groupsFor(c *fiber.Ctx, body []string) []string {
 	identity := middleware.AdminIdentityFromContext(c)
 	if !identity.IsUserToken() {
-		return body, nil
+		return body
 	}
-	if h.subjectGroups == nil {
-		return nil, nil
-	}
-	groups, _, _, err := h.subjectGroups.LookupDirectoryGroups(c.UserContext(), gatewayID.String(), identity.TenantID, callerSubject(c))
-	if err != nil {
-		return nil, fmt.Errorf("read subject groups: %w", err)
-	}
-	return groups, nil
+	return identity.Groups
 }

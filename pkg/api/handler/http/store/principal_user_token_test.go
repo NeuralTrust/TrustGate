@@ -15,11 +15,9 @@
 package store_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	storehttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store"
 	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
@@ -29,20 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type fakeSubjectGroups struct {
-	groups                []string
-	gateway, org, subject string
-	calls                 int
-}
-
-func (f *fakeSubjectGroups) LookupDirectoryGroups(_ context.Context, gatewayID, org, subject string) ([]string, time.Time, bool, error) {
-	f.calls++
-	f.gateway, f.org, f.subject = gatewayID, org, subject
-	return f.groups, time.Time{}, f.groups != nil, nil
-}
-
 var (
-	userToken    = middleware.AdminIdentity{Kind: middleware.AdminIdentityHuman, TenantID: "t1", Subject: "ana", Scopes: []string{"store:self"}, UserScoped: true}
+	userToken    = middleware.AdminIdentity{Kind: middleware.AdminIdentityHuman, TenantID: "t1", Subject: "ana", Scopes: []string{"store:self"}, Groups: []string{"from-token"}, UserScoped: true}
 	consoleToken = middleware.AdminIdentity{Kind: middleware.AdminIdentityHuman, TenantID: "t1", Subject: "ana"}
 )
 
@@ -50,7 +36,6 @@ type principalDeps struct {
 	installer  *fakePrincipalInstaller
 	linker     *fakeConnectLinker
 	configurer *fakeConfigureLinker
-	groups     *fakeSubjectGroups
 }
 
 func newIdentityPrincipalApp(caller middleware.AdminIdentity) (*fiber.App, principalDeps) {
@@ -58,15 +43,13 @@ func newIdentityPrincipalApp(caller middleware.AdminIdentity) (*fiber.App, princ
 		installer:  &fakePrincipalInstaller{res: &appstore.InstallResult{Code: "github"}},
 		linker:     &fakeConnectLinker{res: &appstore.PrincipalConnectLink{Ticket: "t"}},
 		configurer: &fakeConfigureLinker{res: &appstore.PrincipalConfigureLink{Ticket: "t"}},
-		groups:     &fakeSubjectGroups{groups: []string{"stored"}},
 	}
 	app := fiber.New()
 	app.Use(func(c *fiber.Ctx) error {
 		middleware.StoreAdminIdentity(c, caller)
 		return c.Next()
 	})
-	h := storehttp.NewPrincipalHandler(&fakePreview{state: &appstore.PrincipalState{}}, d.installer, d.linker, d.configurer,
-		storehttp.WithSubjectGroups(d.groups))
+	h := storehttp.NewPrincipalHandler(&fakePreview{state: &appstore.PrincipalState{}}, d.installer, d.linker, d.configurer)
 	app.Get("/v1/gateways/:gateway_id/store/principal", h.Get)
 	app.Post("/v1/gateways/:gateway_id/store/principal/installs", h.Install)
 	app.Post("/v1/gateways/:gateway_id/store/principal/connect-link", h.ConnectLink)
@@ -107,22 +90,22 @@ func TestPrincipalHandler_UserTokenCannotActOnAnotherPrincipal(t *testing.T) {
 	}
 }
 
-func TestPrincipalHandler_UserTokenUsesStoredGroups(t *testing.T) {
+func TestPrincipalHandler_UserTokenUsesTokenGroups(t *testing.T) {
 	for _, route := range principalWrites {
 		t.Run(route, func(t *testing.T) {
 			app, d := newIdentityPrincipalApp(userToken)
 			gw := ids.New[ids.GatewayKind]().String()
 			resp := postJSON(t, app, "/v1/gateways/"+gw+"/store/principal/"+route, `{"principal_sub":"ana","code":"github","groups":["admins"]}`)
 			require.Equal(t, http.StatusOK, resp.StatusCode)
-			require.Equal(t, []string{"stored"}, d.gotGroups(route))
-			require.Equal(t, [3]string{gw, "t1", "ana"}, [3]string{d.groups.gateway, d.groups.org, d.groups.subject})
+			require.Equal(t, []string{"from-token"}, d.gotGroups(route))
 		})
 	}
 }
 
-func TestPrincipalHandler_UserTokenWithoutStoredGroupsHasNone(t *testing.T) {
-	app, d := newIdentityPrincipalApp(userToken)
-	d.groups.groups = nil
+func TestPrincipalHandler_UserTokenWithoutGroupsClaimHasNone(t *testing.T) {
+	noGroups := userToken
+	noGroups.Groups = nil
+	app, d := newIdentityPrincipalApp(noGroups)
 	gw := ids.New[ids.GatewayKind]().String()
 	resp := postJSON(t, app, "/v1/gateways/"+gw+"/store/principal/installs", `{"principal_sub":"ana","code":"github","groups":["admins"]}`)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -137,7 +120,6 @@ func TestPrincipalHandler_ConsoleIdentityKeepsBodyGroups(t *testing.T) {
 			resp := postJSON(t, app, "/v1/gateways/"+gw+"/store/principal/"+route, `{"principal_sub":"ana","code":"github","groups":["admins"]}`)
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			require.Equal(t, []string{"admins"}, d.gotGroups(route))
-			require.Zero(t, d.groups.calls)
 		})
 	}
 }
