@@ -154,16 +154,38 @@ func TestApplyDirectoryGroupsUpdatesOnlyTheMatchingSessions(t *testing.T) {
 	}
 }
 
-func TestApplyDirectoryGroupsWithNoSessionWritesNothing(t *testing.T) {
+func TestApplyDirectoryGroupsWithNoSessionStoresTheList(t *testing.T) {
 	t.Parallel()
-	store, mr := newSessionStore(t)
-	before := append([]string(nil), mr.Keys()...)
-	updated, err := store.ApplyDirectoryGroups(context.Background(), "org-1", "gw-1", "user-1", []string{"eng"})
-	if err != nil || updated != 0 {
-		t.Fatalf("updated %d err %v", updated, err)
+	tests := []struct {
+		name  string
+		input []string
+		want  []string
+	}{
+		{"groups", []string{"eng", "sre"}, []string{"eng", "sre"}},
+		{"empty push", []string{}, []string{}},
 	}
-	if strings.Join(mr.Keys(), ",") != strings.Join(before, ",") {
-		t.Fatalf("no-op wrote keys: %v", mr.Keys())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			store, mr := newSessionStore(t)
+			ctx := context.Background()
+			updated, err := store.ApplyDirectoryGroups(ctx, "org-1", "gw-1", "user-1", tt.input)
+			if err != nil || updated != 0 {
+				t.Fatalf("updated %d err %v", updated, err)
+			}
+			got, _, ok, err := store.LookupDirectoryGroups(ctx, "gw-1", "org-1", "user-1")
+			if err != nil || !ok || !sameList(got, tt.want) {
+				t.Fatalf("lookup = %v ok %v err %v, want %v", got, ok, err, tt.want)
+			}
+			for _, k := range mr.Keys() {
+				if mr.TTL(k) != 0 {
+					t.Fatalf("key %s expires in %v", k, mr.TTL(k))
+				}
+			}
+			if _, _, ok, _ := store.LookupDirectoryGroups(ctx, "gw-1", "org-1", "other"); ok {
+				t.Fatal("another subject sees the list")
+			}
+		})
 	}
 }
 

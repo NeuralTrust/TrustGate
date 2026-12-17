@@ -92,9 +92,9 @@ func (s *Store) unindexSession(ctx context.Context, refreshToken, gatewayID, sub
 }
 
 // ApplyDirectoryGroups adds directory to the login claim on default-IdP
-// refresh records for org, gatewayID and subject. No matching record is a
-// success that writes nothing past the index lookup. A failure returns before
-// the first session write when it happens on the read.
+// refresh records for org, gatewayID and subject, and stores the list for the
+// subject even when no session matches. A failure returns before the first
+// session write when it happens on the read.
 func (s *Store) ApplyDirectoryGroups(ctx context.Context, org, gatewayID, subject string, directory []string) (int, error) {
 	if org == "" || gatewayID == "" || subject == "" {
 		return 0, nil
@@ -104,12 +104,8 @@ func (s *Store) ApplyDirectoryGroups(ctx context.Context, org, gatewayID, subjec
 	if err != nil {
 		return 0, fmt.Errorf("oauth flow store: list sessions: %w", err)
 	}
-	if len(digests) == 0 {
-		return 0, nil
-	}
 
 	var updates []sessionUpdate
-	var indexTTL time.Duration
 	for _, digest := range digests {
 		key := sessionPrefix + digest
 		raw, err := s.rdb.Get(ctx, key).Bytes()
@@ -137,23 +133,17 @@ func (s *Store) ApplyDirectoryGroups(ctx context.Context, org, gatewayID, subjec
 			return 0, fmt.Errorf("oauth flow store: encode session: %w", err)
 		}
 		updates = append(updates, sessionUpdate{key: key, raw: encoded})
-		if ttl, err := s.rdb.TTL(ctx, key).Result(); err == nil && ttl > indexTTL {
-			indexTTL = ttl
-		}
-	}
-	if len(updates) == 0 {
-		return s.dropIndexIfEmpty(ctx, index)
 	}
 	body, err := json.Marshal(directoryGroupsValue{Groups: directory, At: time.Now().UTC()})
 	if err != nil {
 		return 0, fmt.Errorf("oauth flow store: encode directory groups: %w", err)
 	}
-	ttl := indexTTL
-	if ttl <= 0 {
-		ttl = sessionTTL
-	}
-	if err := s.rdb.Set(ctx, directoryGroupsKey(gatewayID, org, subject), body, ttl).Err(); err != nil {
+	// No expiry: the list is read with or without a session, and the next push replaces it.
+	if err := s.rdb.Set(ctx, directoryGroupsKey(gatewayID, org, subject), body, 0).Err(); err != nil {
 		return 0, fmt.Errorf("oauth flow store: save directory groups: %w", err)
+	}
+	if len(updates) == 0 {
+		return s.dropIndexIfEmpty(ctx, index)
 	}
 	written := 0
 	for _, update := range updates {
