@@ -309,7 +309,10 @@ const (
 // evals_total of zero is a skip, not a clean pass: the policy asked for
 // per-block inspection and got no block, which is the one case where an event
 // with no findings would otherwise read as "inspected and clean".
-func streamOutcome(streamID string, r appplugins.StreamReport) guardData {
+//
+// The strongest action wins: a cut, then a mask, then a finding TrustGuard only
+// reported, as a control in Monitor does.
+func streamOutcome(streamID string, r appplugins.StreamReport, verdicts streamVerdicts) guardData {
 	data := guardData{
 		Direction: directionOutput,
 		Decision:  decisionAllowed,
@@ -351,6 +354,8 @@ func streamOutcome(streamID string, r appplugins.StreamReport) guardData {
 		// The guard applies a mask or cuts, so with no cut every mask this
 		// entry produced reached the client, as a buffered mask does.
 		data.Decision = decisionTransformed
+	case verdicts.reported():
+		data.Decision = decisionReported
 	}
 	return data
 }

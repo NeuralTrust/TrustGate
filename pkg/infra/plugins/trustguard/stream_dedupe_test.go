@@ -149,23 +149,29 @@ func TestFindingFingerprintRefusesAFindingWithNoIdentity(t *testing.T) {
 	}
 }
 
-func TestStreamFingerprintsOnlyInAlertOnly(t *testing.T) {
+func TestStreamFingerprintsOnlyWhatLeavesTheTextAsItWas(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		mode policy.Mode
-		want int
+		name   string
+		mode   policy.Mode
+		status string
+		want   int
 	}{
-		{name: "enforce stops the stream on its first verdict and reads no key back", mode: policy.ModeEnforce},
-		{name: "throttle blocks too", mode: policy.ModeThrottle},
-		{name: "observe keeps calling over a cumulative payload", mode: policy.ModeObserve, want: 2},
+		{name: "enforce stops the stream on its first verdict and reads no key back", mode: policy.ModeEnforce, status: statusBlock},
+		{name: "enforce masks a transform away", mode: policy.ModeEnforce, status: statusTransform},
+		{name: "throttle blocks too", mode: policy.ModeThrottle, status: statusBlock},
+		{name: "enforce keeps streaming over a report", mode: policy.ModeEnforce, status: statusReport, want: 2},
+		{name: "throttle keeps streaming over a report", mode: policy.ModeThrottle, status: statusReport, want: 2},
+		{name: "observe keeps calling over a cumulative payload", mode: policy.ModeObserve, status: statusBlock, want: 2},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, unidentified := streamFingerprints(tt.mode, []GuardFinding{injectionFinding(), piiFinding()})
+			got, unidentified := streamFingerprints(tt.mode, &GuardResponse{
+				Status: tt.status, Findings: []GuardFinding{injectionFinding(), piiFinding()},
+			})
 			assert.Len(t, got, tt.want)
 			assert.Zero(t, unidentified)
 		})
@@ -179,11 +185,11 @@ func TestStreamFingerprintsOnlyInAlertOnly(t *testing.T) {
 func TestStreamFingerprintsCollapsesRepeatsAndCountsTheUnidentified(t *testing.T) {
 	t.Parallel()
 
-	got, unidentified := streamFingerprints(policy.ModeObserve, []GuardFinding{
+	got, unidentified := streamFingerprints(policy.ModeObserve, &GuardResponse{Status: statusBlock, Findings: []GuardFinding{
 		injectionFinding(),
 		injectionFinding(),
 		{Evidence: map[string]any{"matched_text": "unidentified"}},
-	})
+	}})
 	assert.Equal(t, []string{findingFingerprint(injectionFinding())}, got)
 	assert.Equal(t, 1, unidentified)
 }
@@ -337,7 +343,9 @@ func TestInspectSegmentClosingPublishesTheStreamsFindingsOnce(t *testing.T) {
 	event, span := newEvent()
 	in := dedupeExecInput(event, policy.ModeObserve)
 
-	mine, _ := streamFingerprints(policy.ModeObserve, []GuardFinding{injectionFinding(), piiFinding()})
+	mine, _ := streamFingerprints(policy.ModeObserve, &GuardResponse{
+		Status: statusBlock, Findings: []GuardFinding{injectionFinding(), piiFinding()},
+	})
 	require.Len(t, mine, 2)
 
 	_, err := p.InspectSegment(segmentTraceContext(), in, appplugins.StreamSegment{

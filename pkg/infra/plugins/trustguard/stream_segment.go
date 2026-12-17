@@ -143,7 +143,8 @@ func (p *Plugin) inspectSegment(
 		return p.segmentFailure(ctx, in, cfg, seg, err)
 	}
 	p.streamRecovered(ctx, in, seg)
-	fingerprints, unidentified := streamFingerprints(in.Mode, resp.Findings)
+	p.noteStreamVerdict(ctx, in, seg, resp)
+	fingerprints, unidentified := streamFingerprints(in.Mode, resp)
 	verdict, err := segmentVerdict(in.Mode, seg, resp)
 	if err != nil {
 		var unappliable *transformUnappliableError
@@ -200,19 +201,23 @@ func (p *Plugin) recordStreamOutcome(
 			failure, _ = v.(*streamFailure)
 		}
 	}
-	p.forgetStreamPosition(ctx, in, seg)
+	verdicts := p.takeStreamVerdicts(ctx, in, seg)
 	if in.Event == nil {
 		return
 	}
-	data := streamOutcome(segmentStreamID(gatewayTraceID(ctx), seg), seg.Report)
+	data := streamOutcome(segmentStreamID(gatewayTraceID(ctx), seg), seg.Report, verdicts)
 	if p.failClosed(in) && (data.FailedClosed || failure != nil) {
 		data.FailureMode = pluginutil.FailureModeClosed
 	}
 	// A stream that was cut reports blocked even if earlier blocks failed
-	// open; those still count in trustguard_evaluate_failures_total.
+	// open; those still count in trustguard_evaluate_failures_total. A reported
+	// finding keeps its decision too, so a block that went uninspected does not
+	// hide it, and the failure travels beside it.
 	failedOpen := failure != nil && data.Decision != decisionBlocked && data.Decision != decisionFailedClosed
 	if failedOpen {
-		data.Decision = decisionFailedOpen
+		if data.Decision != decisionReported {
+			data.Decision = decisionFailedOpen
+		}
 		data.FailedOpen = true
 		data.FailureReason = failure.reason
 		data.FailureClass = string(failure.class)
@@ -226,6 +231,9 @@ func (p *Plugin) recordStreamOutcome(
 	}
 	in.Event.SetSLatency(seg.Report.GuardLatency)
 	setExtras(in.Event, data)
+	if found, ok := verdicts.detectionOf(data.Decision); ok {
+		in.Event.SetScore(found.score, found.label)
+	}
 	appplugins.SetDecisionFromOutcome(in.Event, data.Decision)
 	if seg.ReportsStream {
 		recordStreamEvals(ctx, seg.Report, failedOpen)
@@ -561,11 +569,86 @@ func (p *Plugin) sweepStreamFailures(now time.Time) {
 	})
 }
 
-// streamPosition is how many evaluates one policy has sent for one stream.
+// streamPosition is how many evaluates one policy has sent for one stream, and
+// what the ones TrustGuard answered decided.
 type streamPosition struct {
-	mu   sync.Mutex
-	sent int
-	at   time.Time
+	mu       sync.Mutex
+	sent     int
+	at       time.Time
+	verdicts streamVerdicts
+}
+
+// streamDetection is the detection behind a decision, as the score label of the
+// span carries it. It holds no evidence.
+type streamDetection struct {
+	label string
+	score float64
+}
+
+// streamVerdicts is, for each decision other than allowed that the blocks of a
+// stream reached, its most confident detection. A decision with no identifiable
+// finding is present with an empty detection.
+type streamVerdicts map[string]streamDetection
+
+func (v streamVerdicts) reported() bool {
+	_, ok := v[decisionReported]
+	return ok
+}
+
+// detectionOf returns the detection behind the decision the stream closed with.
+// A mask that could not be applied closes the stream as blocked, so a cut with
+// no blocking verdict is explained by the mask.
+func (v streamVerdicts) detectionOf(decision string) (streamDetection, bool) {
+	if !scoreLabelWorthy(decision) {
+		return streamDetection{}, false
+	}
+	found := v[decision]
+	if found.label == "" && decision == decisionBlocked {
+		found = v[decisionTransformed]
+	}
+	return found, found.label != ""
+}
+
+// streamBlockDecision is the decision the buffered leg would record for this
+// status, with a mask that a mode that blocks applies counted as transformed.
+func streamBlockDecision(status string, mode policy.Mode) string {
+	if classifyGuardStatus(status) == guardStatusTransform && appplugins.Blocks(mode) {
+		return decisionTransformed
+	}
+	return guardOutcomeDecision(status, mode)
+}
+
+// noteStreamVerdict remembers what TrustGuard decided on one block, so the
+// closing segment can publish a finding that neither cut nor rewrote the
+// stream. The guard's report cannot carry it: the guard never sees it.
+func (p *Plugin) noteStreamVerdict(ctx context.Context, in appplugins.ExecInput, seg appplugins.StreamSegment, resp *GuardResponse) {
+	decision := streamBlockDecision(resp.Status, in.Mode)
+	if decision == decisionAllowed {
+		return
+	}
+	key, ok := streamFailureKey(ctx, in, seg)
+	if !ok {
+		return
+	}
+	v, ok := p.streamBlocks.Load(key)
+	if !ok {
+		return
+	}
+	pos, _ := v.(*streamPosition)
+	if pos == nil {
+		return
+	}
+	label, score, found := primaryFinding(resp.Findings)
+	pos.mu.Lock()
+	defer pos.mu.Unlock()
+	if pos.verdicts == nil {
+		pos.verdicts = make(streamVerdicts, 1)
+	}
+	best := pos.verdicts[decision]
+	if found && (best.label == "" || score > best.score) {
+		best = streamDetection{label: label, score: score}
+	}
+	pos.verdicts[decision] = best
 }
 
 // nextStreamBlock returns the 1-based position of the evaluate about to be sent
@@ -593,12 +676,25 @@ func (p *Plugin) nextStreamBlock(ctx context.Context, in appplugins.ExecInput, s
 	return n
 }
 
-// forgetStreamPosition drops the stream's counter when its closing segment
-// arrives, so a finished stream leaves nothing behind.
-func (p *Plugin) forgetStreamPosition(ctx context.Context, in appplugins.ExecInput, seg appplugins.StreamSegment) {
-	if key, ok := streamFailureKey(ctx, in, seg); ok {
-		p.streamBlocks.Delete(key)
+// takeStreamVerdicts drops the stream's entry when its closing segment arrives,
+// so a finished stream leaves nothing behind, and returns what its blocks
+// decided.
+func (p *Plugin) takeStreamVerdicts(ctx context.Context, in appplugins.ExecInput, seg appplugins.StreamSegment) streamVerdicts {
+	key, ok := streamFailureKey(ctx, in, seg)
+	if !ok {
+		return nil
 	}
+	v, ok := p.streamBlocks.LoadAndDelete(key)
+	if !ok {
+		return nil
+	}
+	pos, _ := v.(*streamPosition)
+	if pos == nil {
+		return nil
+	}
+	pos.mu.Lock()
+	defer pos.mu.Unlock()
+	return pos.verdicts
 }
 
 // sweepStreamBlocks drops counters untouched for longer than streamFailureTTL,
