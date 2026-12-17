@@ -69,6 +69,9 @@ const (
 	ScopeFamilyMCP      = "mcp"
 )
 
+// ScopeMCPRead is the read scope of the MCP family.
+const ScopeMCPRead = ScopeFamilyMCP + ":read"
+
 // ScopeStoreSelf lets a user act on their own Store state, on /store/principal/* only.
 const ScopeStoreSelf = "store:self"
 

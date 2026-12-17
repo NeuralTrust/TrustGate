@@ -102,8 +102,13 @@ func (i AdminIdentity) IsUserToken() bool {
 	return i.UserScoped && !i.ServiceToken
 }
 
+// IsTenantServiceToken reports whether the caller is a tenant ES256 service token, which carries user scopes.
+func (i AdminIdentity) IsTenantServiceToken() bool {
+	return i.UserScoped && i.ServiceToken
+}
+
 // HoldsStoreSelf reports whether a user token holds store:self.
-func HoldsStoreSelf(i AdminIdentity) bool {
+func (i AdminIdentity) HoldsStoreSelf() bool {
 	return i.IsUserToken() && i.AllowsScope(ScopeStoreSelf)
 }
 

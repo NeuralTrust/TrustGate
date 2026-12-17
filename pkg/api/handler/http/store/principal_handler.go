@@ -110,6 +110,7 @@ func validateInstall(r storerequest.Install) error {
 // @Param        sub         query     string  true  "Principal subject (the user id the gateway sees)"
 // @Success      200         {object}  storeresponse.Principal
 // @Failure      401         {object}  httpio.ErrorBody
+// @Failure      403         {object}  httpio.ErrorBody  "A user token without mcp:read asking for a sub other than its own"
 // @Failure      404         {object}  httpio.ErrorBody
 // @Failure      422         {object}  httpio.ErrorBody
 // @Router       /v1/gateways/{gateway_id}/store/principal [get]
@@ -222,7 +223,7 @@ func (h *PrincipalHandler) Disconnect(c *fiber.Ctx) error {
 // @Param        body        body      storerequest.Install  true  "Who and what"
 // @Success      200         {object}  storeresponse.Install
 // @Failure      401         {object}  httpio.ErrorBody
-// @Failure      403         {object}  httpio.ErrorBody  "user_header_values sent for someone other than the signed-in caller"
+// @Failure      403         {object}  httpio.ErrorBody  "user_header_values sent for someone other than the signed-in caller, or principal_sub is not the caller of a user token"
 // @Failure      404         {object}  httpio.ErrorBody
 // @Failure      409         {object}  httpio.ErrorBody  "The principal's access level is None"
 // @Failure      422         {object}  httpio.ErrorBody  "Invalid request, or a user_header_values entry the instance refuses; nothing is installed"
@@ -364,13 +365,9 @@ func (h *PrincipalHandler) ConnectLink(c *fiber.Ctx) error {
 	if strings.TrimSpace(req.Code) == "" {
 		return httpio.WriteError(c, fmt.Errorf("code is required: %w", commonerrors.ErrValidation))
 	}
-	// A connect ticket is a bearer capability to complete OAuth as its
-	// principal and store the resulting credential under their name. Nobody can
-	// consent to an upstream on someone else's behalf, so this is the caller's
-	// own link or nothing — an admin previewing a user's Portal included.
-	caller := callerSubject(c)
-	if caller == "" || caller != principalSub {
-		return httpio.WriteError(c, fmt.Errorf("a connect link can only be minted for yourself: %w", commonerrors.ErrForbidden))
+	// A connect ticket completes OAuth as its principal: the caller's own link or nothing.
+	if err := requireCallerIs(c, principalSub, "a connect link can only be minted for yourself"); err != nil {
+		return httpio.WriteError(c, err)
 	}
 	var registryID ids.RegistryID
 	if raw := strings.TrimSpace(req.InstanceID); raw != "" {
@@ -449,12 +446,9 @@ func (h *PrincipalHandler) ConfigureLink(c *fiber.Ctx) error {
 	if strings.TrimSpace(req.Code) == "" {
 		return httpio.WriteError(c, fmt.Errorf("code is required: %w", commonerrors.ErrValidation))
 	}
-	// The ticket authorizes writing this principal's own configuration, and the
-	// browser that redeems it is unauthenticated — so, like the connect link, it
-	// is minted for the caller and nobody else.
-	if caller := callerSubject(c); caller == "" || caller != principalSub {
-		return httpio.WriteError(c,
-			fmt.Errorf("a configure link can only be minted for yourself: %w", commonerrors.ErrForbidden))
+	// Like the connect link, minted for the caller and nobody else.
+	if err := requireCallerIs(c, principalSub, "a configure link can only be minted for yourself"); err != nil {
+		return httpio.WriteError(c, err)
 	}
 	groups, err := h.groupsFor(c, gatewayID, req.Groups)
 	if err != nil {
@@ -483,8 +477,13 @@ func requireUserTokenSelf(c *fiber.Ctx, principalSub string) error {
 	if !middleware.AdminIdentityFromContext(c).IsUserToken() {
 		return nil
 	}
+	return requireCallerIs(c, principalSub, "a user token can only act on its own principal")
+}
+
+// requireCallerIs refuses any principal_sub that is not the authenticated caller.
+func requireCallerIs(c *fiber.Ctx, principalSub, msg string) error {
 	if caller := callerSubject(c); caller == "" || caller != strings.TrimSpace(principalSub) {
-		return fmt.Errorf("a user token can only act on its own principal: %w", commonerrors.ErrForbidden)
+		return fmt.Errorf("%s: %w", msg, commonerrors.ErrForbidden)
 	}
 	return nil
 }
@@ -492,7 +491,7 @@ func requireUserTokenSelf(c *fiber.Ctx, principalSub string) error {
 // requireSelfFor is requireUserTokenSelf for a user token without mcp:read,
 // which may only read its own Store state.
 func requireSelfFor(c *fiber.Ctx, sub string) error {
-	if middleware.AdminIdentityFromContext(c).AllowsScope(middleware.ScopeFamilyMCP + ":read") {
+	if middleware.AdminIdentityFromContext(c).AllowsScope(middleware.ScopeMCPRead) {
 		return nil
 	}
 	return requireUserTokenSelf(c, sub)

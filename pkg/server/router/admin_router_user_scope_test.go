@@ -24,10 +24,12 @@ import (
 	"testing"
 
 	consumerhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/consumer"
+	storehttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store"
 	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
 	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	appconsumermocks "github.com/NeuralTrust/TrustGate/pkg/app/consumer/mocks"
 	gatewaymocks "github.com/NeuralTrust/TrustGate/pkg/app/gateway/mocks"
+	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/usertoken"
@@ -229,6 +231,38 @@ func TestAdminRouterUserTokenCannotDelegateStoreOperations(t *testing.T) {
 		app := userScopeApp(t, scopes, true)
 		path := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + "/store/principal/installs"
 		require.Equal(t, http.StatusForbidden, statusWithBody(t, app, http.MethodPost, path, `{"principal_sub":"bob","code":"github"}`))
+	}
+}
+
+type stubPrincipalActions struct{}
+
+func (stubPrincipalActions) InstallFor(context.Context, appstore.OnBehalfInstallRequest) (*appstore.InstallResult, error) {
+	return &appstore.InstallResult{}, nil
+}
+
+func (stubPrincipalActions) LinkFor(context.Context, appstore.PrincipalConnectRequest) (*appstore.PrincipalConnectLink, error) {
+	return &appstore.PrincipalConnectLink{}, nil
+}
+
+type stubConfigureLinker struct{}
+
+func (stubConfigureLinker) LinkFor(context.Context, appstore.PrincipalConfigureRequest) (*appstore.PrincipalConfigureLink, error) {
+	return &appstore.PrincipalConfigureLink{}, nil
+}
+
+// A user token with mcp:write acts for its own sub on installs and links, and only its own.
+func TestAdminRouterMCPWriteTokenActsOnlyForItself(t *testing.T) {
+	actions := stubPrincipalActions{}
+	app := userScopeApp(t, []string{"mcp:write"}, true, func(d *router.AdminRouterDeps) {
+		d.StorePrincipal = storehttp.NewPrincipalHandler(nil, actions, actions, stubConfigureLinker{})
+	})
+	base := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + "/store/principal/"
+	for _, route := range []string{"installs", "connect-link", "configure-link"} {
+		t.Run(route, func(t *testing.T) {
+			body := func(sub string) string { return `{"principal_sub":"` + sub + `","code":"github"}` }
+			require.Equal(t, http.StatusOK, statusWithBody(t, app, http.MethodPost, base+route, body("u1")))
+			require.Equal(t, http.StatusForbidden, statusWithBody(t, app, http.MethodPost, base+route, body("bob")))
+		})
 	}
 }
 

@@ -290,7 +290,6 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 		interactive := r.deps.AdminAuthz.RequireInteractiveIdentity()
 		mcpStore := r.deps.AdminAuthz.RequireStoreScope(middleware.ScopeFamilyMCP)
 		llmStore := r.deps.AdminAuthz.RequireStoreScope(middleware.ScopeFamilyLLMStore)
-		// The caller's own Store routes also take store:self.
 		mcpSelf := r.deps.AdminAuthz.RequireStoreSelfScope(middleware.ScopeFamilyMCP)
 		llmSelf := r.deps.AdminAuthz.RequireStoreSelfScope(middleware.ScopeFamilyLLMStore)
 		if r.deps.StoreRequests != nil {
@@ -331,6 +330,7 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 			store.Get("/llm-availability", llmStore, r.deps.StoreLLMAvailability.Get)
 		}
 		if r.deps.StoreLLMKey != nil {
+			// store:self covers the caller's own keys only.
 			store.Get("/principal/llm-key", interactive, llmSelf, r.deps.StoreLLMKey.Get)
 			store.Post("/principal/llm-key", interactive, llmSelf, r.deps.StoreLLMKey.Create)
 			store.Post("/principal/llm-key/rotate", interactive, llmSelf, r.deps.StoreLLMKey.Rotate)

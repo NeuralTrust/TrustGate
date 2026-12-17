@@ -53,7 +53,7 @@ func (m *AdminAuthzMiddleware) RequireStoreGatewayAccess() fiber.Handler {
 	guard := m.guard(ResourceRegistries, "", false, ScopeFamilyMCP, ScopeFamilyLLMStore)
 	return func(c *fiber.Ctx) error {
 		// store:self reaches the group only; each route still asks for its scope.
-		if HoldsStoreSelf(AdminIdentityFromContext(c)) {
+		if AdminIdentityFromContext(c).HoldsStoreSelf() {
 			return c.Next()
 		}
 		return guard(c)
@@ -66,7 +66,7 @@ func (m *AdminAuthzMiddleware) RequireStoreSelfScope(family string) fiber.Handle
 	scoped := m.RequireStoreScope(family)
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
-		if !HoldsStoreSelf(identity) {
+		if !identity.HoldsStoreSelf() {
 			return scoped(c)
 		}
 		gatewayID, err := httpio.ParseGatewayID(c)
@@ -124,7 +124,7 @@ func (m *AdminAuthzMiddleware) DenyUserScoped() fiber.Handler {
 func (m *AdminAuthzMiddleware) DenyScopedServiceToken() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
-		if identity.UserScoped && identity.ServiceToken {
+		if identity.IsTenantServiceToken() {
 			return m.forbidden(c, identity, "route is not covered by service token scopes")
 		}
 		return c.Next()
