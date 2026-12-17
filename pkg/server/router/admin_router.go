@@ -314,10 +314,11 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 		}
 		if r.deps.StorePrincipal != nil {
 			store.Get("/principal", mcpStore, r.deps.StorePrincipal.Get)
-			// These take the recipient and their groups from the body: the console's.
+			// Install takes the recipient and their groups from the body: the console's.
 			store.Post("/principal/installs", denyUserScoped, mcpStore, r.deps.StorePrincipal.Install)
-			store.Post("/principal/connect-link", denyUserScoped, mcpStore, r.deps.StorePrincipal.ConnectLink)
-			store.Post("/principal/configure-link", denyUserScoped, mcpStore, r.deps.StorePrincipal.ConfigureLink)
+			// The links are minted only for the caller, so a user token may ask for its own.
+			store.Post("/principal/connect-link", interactive, mcpStore, r.deps.StorePrincipal.ConnectLink)
+			store.Post("/principal/configure-link", interactive, mcpStore, r.deps.StorePrincipal.ConfigureLink)
 			store.Delete("/principal/connections/:registry_id", interactive, mcpStore, r.deps.StorePrincipal.Disconnect)
 			store.Get("/principal/user-headers", interactive, mcpStore, r.deps.StorePrincipal.UserHeaders)
 			store.Put("/principal/user-headers/:registry_id", interactive, mcpStore, r.deps.StorePrincipal.SaveUserHeaders)

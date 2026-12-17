@@ -185,9 +185,12 @@ func TestAdminRouterStoreDeniesBeforeGatewayLookup(t *testing.T) {
 		"/principal/installs", "/principal/connect-link", "/principal/configure-link", "/users/bob/llm-key",
 	} {
 		t.Run(path, func(t *testing.T) {
-			for _, token := range []string{es256Token, service} {
-				require.Equal(t, http.StatusForbidden, status(t, app, http.MethodPost, base+path, token))
-			}
+			require.Equal(t, http.StatusForbidden, status(t, app, http.MethodPost, base+path, service))
+		})
+	}
+	for _, path := range []string{"/principal/installs", "/users/bob/llm-key"} {
+		t.Run("user "+path, func(t *testing.T) {
+			require.Equal(t, http.StatusForbidden, status(t, app, http.MethodPost, base+path, es256Token))
 		})
 	}
 	for _, route := range [][2]string{
@@ -221,15 +224,13 @@ func statusWithBody(t *testing.T, app *fiber.App, method, path, body string) int
 	return res.StatusCode
 }
 
-// Store operations that take the recipient or the groups from the body are the
-// console's: a user token, even for itself, cannot name groups it is not in.
+// An install takes the recipient and the groups from the body: it is the
+// console's, and a user token, even for itself, cannot name groups it is not in.
 func TestAdminRouterUserTokenCannotDelegateStoreOperations(t *testing.T) {
 	app := userScopeApp(t, []string{"gateways:admin", "llm-store:admin", "mcp:admin"}, true)
 	for name, tc := range map[string]struct{ path, body string }{
-		"install for another user":           {"/store/principal/installs", `{"principal_sub":"bob","code":"github"}`},
-		"install with groups it is not in":   {"/store/principal/installs", `{"principal_sub":"u1","code":"github","groups":["admins"]}`},
-		"connect link with foreign groups":   {"/store/principal/connect-link", `{"principal_sub":"u1","code":"github","groups":["admins"]}`},
-		"configure link with foreign groups": {"/store/principal/configure-link", `{"principal_sub":"u1","code":"github","groups":["admins"]}`},
+		"install for another user":         {"/store/principal/installs", `{"principal_sub":"bob","code":"github"}`},
+		"install with groups it is not in": {"/store/principal/installs", `{"principal_sub":"u1","code":"github","groups":["admins"]}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + tc.path
@@ -293,5 +294,30 @@ func TestAdminRouterUserTokenLinksKeysWithConsumersWriteScope(t *testing.T) {
 				ids.New[ids.ConsumerKind]().String() + "/auths/" + ids.New[ids.AuthKind]().String()
 			require.Equal(t, tc.wantStatus, status(t, app, tc.method, path, es256Token))
 		})
+	}
+}
+
+// The connect and configure links are minted only for the caller, so a user
+// token holding the mcp write scope may ask for them; the guard refuses it
+// without. A passing token reaches the ownership lookup, which answers 404.
+func TestAdminRouterUserTokenMintsItsOwnStoreLinks(t *testing.T) {
+	for _, path := range []string{"/store/principal/connect-link", "/store/principal/configure-link"} {
+		for name, tc := range map[string]struct {
+			scopes []string
+			want   int
+		}{
+			"mcp write":     {[]string{"mcp:write"}, http.StatusNotFound},
+			"mcp admin":     {[]string{"mcp:admin"}, http.StatusNotFound},
+			"mcp read":      {[]string{"mcp:read"}, http.StatusForbidden},
+			"llm-store":     {[]string{"llm-store:write"}, http.StatusForbidden},
+			"gateways only": {[]string{"gateways:write"}, http.StatusForbidden},
+			"no scope":      {nil, http.StatusForbidden},
+		} {
+			t.Run(path+" "+name, func(t *testing.T) {
+				app := userScopeApp(t, tc.scopes, false)
+				url := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + path
+				require.Equal(t, tc.want, status(t, app, http.MethodPost, url, es256Token))
+			})
+		}
 	}
 }

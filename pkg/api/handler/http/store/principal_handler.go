@@ -20,6 +20,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
 	storerequest "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store/request"
 	storeresponse "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store/response"
+	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
 	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
 	appregistry "github.com/NeuralTrust/TrustGate/pkg/app/registry"
 	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
@@ -382,8 +383,17 @@ func (h *PrincipalHandler) ConnectLink(c *fiber.Ctx) error {
 	})
 }
 
+// bodyGroups drops body groups for a user token: it carries none, and the
+// caller must not name groups it is not in.
+func bodyGroups(c *fiber.Ctx, groups []string) []string {
+	if middleware.AdminIdentityFromContext(c).UserScoped {
+		return nil
+	}
+	return groups
+}
+
 func requestGroups(c *fiber.Ctx, groups []string) []string {
-	if len(groups) > 0 {
+	if groups = bodyGroups(c, groups); len(groups) > 0 {
 		return groups
 	}
 	if principal := identity.PrincipalFromContext(c.UserContext()); principal != nil {
@@ -438,7 +448,7 @@ func (h *PrincipalHandler) ConfigureLink(c *fiber.Ctx) error {
 		PrincipalSub: principalSub,
 		Code:         strings.TrimSpace(req.Code),
 		InstanceID:   strings.TrimSpace(req.InstanceID),
-		Groups:       req.Groups,
+		Groups:       bodyGroups(c, req.Groups),
 	})
 	if err != nil {
 		return httpio.WriteError(c, err)

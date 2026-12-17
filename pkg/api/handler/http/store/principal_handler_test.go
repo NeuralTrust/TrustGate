@@ -24,6 +24,7 @@ import (
 	"time"
 
 	storehttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store"
+	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
 	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
@@ -483,5 +484,34 @@ func TestPrincipalHandler_ConfigureLink_UnavailableWithoutALinker(t *testing.T) 
 		`{"principal_sub":"ana","code":"com.snowflake/mcp"}`)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("want 404, got %d", resp.StatusCode)
+	}
+}
+
+// A user token carries no groups, so the groups in the body must not reach the
+// link: the caller cannot name groups it is not in.
+func TestPrincipalHandler_Links_IgnoreBodyGroupsForAUserToken(t *testing.T) {
+	gw := ids.New[ids.GatewayKind]()
+	connect := &fakeConnectLinker{res: &appstore.PrincipalConnectLink{Ticket: "t", ConsumerPath: "/store/mcp"}}
+	configure := &fakeConfigureLinker{res: &appstore.PrincipalConfigureLink{Ticket: "t", ConsumerPath: "/store/mcp"}}
+	h := storehttp.NewPrincipalHandler(&fakePreview{}, nil, connect, configure)
+	app := fiber.New()
+	app.Use(func(c *fiber.Ctx) error {
+		c.Locals(string(infracontext.UserIDContextKey), "ana")
+		middleware.StoreAdminIdentity(c, middleware.AdminIdentity{Subject: "ana", UserScoped: true})
+		return c.Next()
+	})
+	app.Post("/:gateway_id/connect", h.ConnectLink)
+	app.Post("/:gateway_id/configure", h.ConfigureLink)
+	body := `{"principal_sub":"ana","code":"github","groups":["admins"]}`
+	for _, path := range []string{"connect", "configure"} {
+		if resp := postJSON(t, app, "/"+gw.String()+"/"+path, body); resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: want 200, got %d", path, resp.StatusCode)
+		}
+	}
+	if connect.got == nil || len(connect.got.Groups) != 0 {
+		t.Fatalf("connect groups: %+v", connect.got)
+	}
+	if configure.got == nil || len(configure.got.Groups) != 0 {
+		t.Fatalf("configure groups: %+v", configure.got)
 	}
 }
