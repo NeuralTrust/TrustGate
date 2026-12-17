@@ -27,13 +27,21 @@ const (
 	trustGuardBlockWord              = "sql-injection-flag"
 	trustGuardErrorWord              = "guard-boom-flag"
 	trustGuardMaskWord               = "mask-me-flag"
+	trustGuardReportWord             = "monitor-me-flag"
 	trustGuardMaskToken              = "[MASKED_PII]"
 
-	trustGuardBlockReason = "prompt_injection"
+	trustGuardBlockReason  = "prompt_injection"
+	trustGuardReportSignal = "email_address"
 
 	trustGuardBlockResponse = `{"status":"block","findings":[{"source":{"kind":"detector","plugin":"prompt_guard"},` +
 		`"signal":{"type":"` + trustGuardBlockReason + `"},"outcome":{"action":"block"}}],` +
 		`"trace_id":"tg-trace-1","request_id":"tg-req-1"}`
+
+	// trustGuardReportResponse is what a control in Monitor answers: the finding,
+	// and nothing for the gateway to enforce.
+	trustGuardReportResponse = `{"status":"report","findings":[{"source":{"kind":"detector","plugin":"data_loss_prevention"},` +
+		`"signal":{"type":"` + trustGuardReportSignal + `","confidence":0.9},"outcome":{"action":"report"}}],` +
+		`"trace_id":"tg-trace-4","request_id":"tg-req-4"}`
 
 	// trustGuardBlockedClientBody is blockBody's rendering of trustGuardBlockResponse
 	// on the output leg, which a buffered refusal returns. A streamed block
@@ -428,6 +436,10 @@ func (s *trustGuardStub) handleGuard(w http.ResponseWriter, r *http.Request) {
 		masked := strings.ReplaceAll(text, trustGuardMaskWord, trustGuardMaskToken)
 		payload, _ := json.Marshal(map[string]string{"input": masked})
 		_, _ = io.WriteString(w, `{"status":"transform","transformed_payload":`+string(payload)+`,"findings":[{"source":{"kind":"detector","plugin":"data_loss_prevention"},"signal":{"type":"pii"},"outcome":{"action":"transform"}}],"trace_id":"tg-trace-3","request_id":"tg-req-3"}`)
+		return
+	}
+	if strings.Contains(text, trustGuardReportWord) {
+		_, _ = io.WriteString(w, trustGuardReportResponse)
 		return
 	}
 	// "allow" is the evaluate status. "allowed" is a gateway decision, not a

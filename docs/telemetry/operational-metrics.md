@@ -23,6 +23,7 @@ Set `OPS_METRICS_ENABLED=true` (default `false`) to record operational metrics t
 ### Product-event pipeline
 
 - `agentgateway.telemetry.dropped_events` (`{event}`): events that never reached an exporter. `reason`: `closed` (after shutdown began), `queue_full`, `panic` (exporter task panicked).
+- `agentgateway.telemetry.omitted_bodies` (`{body}`): request bodies left out of an event, which is then queued for export as usual. `reason`: `too_large` (over 8 MiB). What such an event loses is listed in the OTLP metadata contract, under *Events without a body*.
 - `agentgateway.telemetry.exporters.configured` (`{exporter}`): gauge of default exporters per `data_class` (`metadata`, `raw`); `0` for a class with none.
 
 ### `trustgate_search`

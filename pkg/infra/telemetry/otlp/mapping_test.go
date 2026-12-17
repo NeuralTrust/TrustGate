@@ -291,6 +291,18 @@ func TestEventToRecord_StatusTimeoutOmittedWhenFalse(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestEventToRecord_BodyOmittedIsMarkedOnTheMetadataRecord(t *testing.T) {
+	t.Parallel()
+	_, ok := attrsOf(eventToRecord(fullEvent()))["trustgate.request_body_omitted"]
+	assert.False(t, ok, "omitted when the body was carried")
+
+	evt := fullEvent()
+	evt.Request.Body, evt.Request.Preview, evt.Request.BodyOmitted = "", "", true
+	assert.True(t, attrsOf(eventToRecord(evt))["trustgate.request_body_omitted"].AsBool())
+	_, onRaw := attrsOf(rawEventToRecord(evt))["trustgate.request_body_omitted"]
+	assert.False(t, onRaw, "the raw record carries bodies and join keys only")
+}
+
 func TestEventToRecord_NoUsage(t *testing.T) {
 	t.Parallel()
 	evt := fullEvent()

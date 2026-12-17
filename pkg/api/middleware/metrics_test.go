@@ -16,6 +16,7 @@ package middleware_test
 
 import (
 	"bufio"
+	"bytes"
 	"io"
 	"net/http/httptest"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
 	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	appgateway "github.com/NeuralTrust/TrustGate/pkg/app/gateway"
+	appmetrics "github.com/NeuralTrust/TrustGate/pkg/app/metrics"
 	appmetricsmocks "github.com/NeuralTrust/TrustGate/pkg/app/metrics/mocks"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
@@ -89,6 +91,54 @@ func TestMetricsMiddleware_ProcessesNonStreamingRequest(t *testing.T) {
 	assert.Equal(t, "/v1/chat/completions", gotReq.Path)
 	assert.Equal(t, gatewayID.String(), gotReq.GatewayID)
 	assert.Equal(t, fiber.StatusOK, gotResp.StatusCode)
+}
+
+func TestMetricsMiddleware_CopiesOnlyBodiesAnEventCarries(t *testing.T) {
+	type seen struct {
+		req, resp int
+		model     string
+	}
+	size := func(body []byte, omitted bool) int {
+		if omitted {
+			return -1
+		}
+		return len(body)
+	}
+	for _, tt := range []struct {
+		name string
+		size int
+		want int
+	}{
+		{name: "at the event limit", size: appmetrics.MaxEventBodyBytes, want: appmetrics.MaxEventBodyBytes},
+		{name: "over it, reported as omitted", size: appmetrics.MaxEventBodyBytes + 1, want: -1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const prefix, suffix = `{"model":"gpt-x","pad":"`, `"}`
+			body := append([]byte(prefix), bytes.Repeat([]byte("a"), tt.size-len(prefix)-len(suffix))...)
+			body = append(body, suffix...)
+
+			worker := appmetricsmocks.NewWorker(t)
+			got := make(chan seen, 1)
+			worker.EXPECT().
+				Process(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				Run(func(_ *trace.RequestTrace, req *infracontext.RequestContext, resp *infracontext.ResponseContext, _ time.Time, _ time.Time, _ []telemetrydomain.ExporterConfig) {
+					got <- seen{req: size(req.Body, req.BodyOmitted), resp: len(resp.Body), model: req.RequestedModel}
+				}).
+				Return().
+				Once()
+			cfg := &config.Config{}
+			cfg.Telemetry.Enabled = true
+			app := fiber.New(fiber.Config{BodyLimit: 2 * appmetrics.MaxEventBodyBytes})
+			app.Use(middleware.NewMetricsMiddleware(worker, nil, cfg).Middleware())
+			app.Post("/v1/chat/completions", func(c *fiber.Ctx) error { return c.Send(c.Body()) })
+
+			resp, err := app.Test(httptest.NewRequest(fiber.MethodPost, "/v1/chat/completions", bytes.NewReader(body)), -1)
+			require.NoError(t, err)
+			require.Equal(t, fiber.StatusOK, resp.StatusCode)
+			require.Equal(t, seen{req: tt.want, resp: tt.size, model: "gpt-x"}, <-got,
+				"the model is read from the whole body even when the event leaves the body out, and the response body is kept")
+		})
+	}
 }
 
 func TestMetricsMiddleware_TraceIDMatchesTraceIDHeader(t *testing.T) {

@@ -1904,3 +1904,136 @@ func TestLoadConfig_RegistrationQuota(t *testing.T) {
 		t.Fatalf("invalid registration quota limit: %v", err)
 	}
 }
+
+func TestGetUserTokenConfig(t *testing.T) {
+	// Isolate from the process environment; each subtest sets what it needs.
+	for _, key := range []string{"USER_TOKEN_ISSUER", "USER_TOKEN_JWKS_URL", "USER_TOKEN_AUDIENCE"} {
+		t.Setenv(key, "")
+	}
+	t.Run("off and audience defaults", func(t *testing.T) {
+		cfg := getUserTokenConfig()
+		if cfg.Enabled() || cfg.Audience != "trustgate" || cfg.JWKSTimeout != 2*time.Second {
+			t.Errorf("got %+v, want disabled with audience trustgate and a 2s jwks timeout", cfg)
+		}
+		if err := cfg.validate(); err != nil {
+			t.Errorf("empty config must validate: %v", err)
+		}
+	})
+	t.Run("enabled", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_ISSUER", "https://auth.test")
+		t.Setenv("USER_TOKEN_JWKS_URL", "https://auth.test/jwks")
+		t.Setenv("USER_TOKEN_AUDIENCE", "custom")
+		cfg := getUserTokenConfig()
+		if !cfg.Enabled() || cfg.Audience != "custom" || cfg.validate() != nil {
+			t.Errorf("got %+v, want enabled", cfg)
+		}
+	})
+	t.Run("jwks url must be absolute http(s)", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_ISSUER", "https://auth.test")
+		t.Setenv("USER_TOKEN_JWKS_URL", "auth.test/jwks")
+		if err := getUserTokenConfig().validate(); err == nil {
+			t.Error("a relative jwks url must fail validation")
+		}
+	})
+	t.Run("jwks url alone is refused", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_JWKS_URL", "https://auth.test/jwks")
+		if err := getUserTokenConfig().validate(); err == nil {
+			t.Error("jwks url without issuer must fail validation")
+		}
+	})
+	t.Run("half configured is refused", func(t *testing.T) {
+		t.Setenv("USER_TOKEN_ISSUER", "https://auth.test")
+		if err := getUserTokenConfig().validate(); err == nil {
+			t.Error("issuer without jwks url must fail validation")
+		}
+	})
+}
+
+func TestProxyBodyBudget(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     string
+		want    int64
+		wantErr bool
+	}{
+		{name: "unset uses the default", want: 256 << 20},
+		{name: "zero uses the default", env: "0", want: 256 << 20},
+		{name: "explicit", env: "1024", want: 1024 << 20},
+		{name: "unparsable falls back to the default", env: "lots", want: 256 << 20},
+		{name: "negative falls back to the default", env: "-5", want: 256 << 20},
+		{name: "below the raw and decoded largest body", env: "255", want: 255 << 20, wantErr: true},
+		{name: "at the maximum", env: "1048576", want: 1 << 40},
+		{name: "past the maximum", env: "1048577", wantErr: true},
+		{name: "absurdly large", env: "9223372036854775807", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SERVER_PROXY_BODY_BUDGET_MIB", tc.env)
+			cfg := postgresValid()
+			cfg.Server.ProxyBodyBudgetMiB = getServerConfig().ProxyBodyBudgetMiB
+			err := cfg.Validate()
+			if tc.wantErr {
+				if !stderrors.Is(err, errors.ErrInvalidConfig) || !strings.Contains(err.Error(), "SERVER_PROXY_BODY_BUDGET_MIB") {
+					t.Fatalf("expected ErrInvalidConfig naming SERVER_PROXY_BODY_BUDGET_MIB, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected validation error: %v", err)
+			}
+			if got := cfg.Server.ProxyBodyBudgetBytes(); got != tc.want {
+				t.Fatalf("ProxyBodyBudgetBytes() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProxyBodyLimit(t *testing.T) {
+	tests := []struct {
+		name, limit, budget string
+		want                int
+		wantErr             string
+	}{
+		{name: "unset is 128 MiB", want: 128 << 20},
+		{name: "zero is 128 MiB", limit: "0", want: 128 << 20},
+		{name: "back to the old limit", limit: "8", want: 8 << 20},
+		{name: "in between", limit: "32", want: 32 << 20},
+		{name: "spaces around it are fine", limit: " 8 ", want: 8 << 20},
+		{name: "unparsable is refused, not read as 128", limit: "8MiB", wantErr: `SERVER_PROXY_BODY_LIMIT_MIB must be a whole number of MiB between 8 and 128, got "8MiB"`},
+		{name: "negative is refused", limit: "-1", wantErr: "SERVER_PROXY_BODY_LIMIT_MIB"},
+		{name: "below 8", limit: "7", wantErr: "SERVER_PROXY_BODY_LIMIT_MIB"},
+		{name: "past 128", limit: "129", wantErr: "SERVER_PROXY_BODY_LIMIT_MIB"},
+		{name: "a lower limit lowers the least budget", limit: "8", budget: "16", want: 8 << 20},
+		{name: "the budget must hold the largest body twice", limit: "32", budget: "63", wantErr: "SERVER_PROXY_BODY_BUDGET_MIB"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SERVER_PROXY_BODY_LIMIT_MIB", tc.limit)
+			t.Setenv("SERVER_PROXY_BODY_BUDGET_MIB", tc.budget)
+			cfg := postgresValid()
+			server := getServerConfig()
+			cfg.Server.ProxyBodyLimitMiB, cfg.Server.ProxyBodyBudgetMiB = server.ProxyBodyLimitMiB, server.ProxyBodyBudgetMiB
+			err := cfg.Validate()
+			if tc.wantErr != "" {
+				if !stderrors.Is(err, errors.ErrInvalidConfig) || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected ErrInvalidConfig naming %s, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected validation error: %v", err)
+			}
+			if got := cfg.Server.ProxyBodyLimitBytes(); got != tc.want {
+				t.Fatalf("ProxyBodyLimitBytes() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProxyBodyBudget_NegativeSetInCodeIsRefused(t *testing.T) {
+	cfg := postgresValid()
+	cfg.Server.ProxyBodyBudgetMiB = -1
+	if err := cfg.Validate(); !stderrors.Is(err, errors.ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for a negative budget, got %v", err)
+	}
+}

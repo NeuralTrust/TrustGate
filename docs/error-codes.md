@@ -83,7 +83,7 @@ Which guardrail findings map to which code:
 | `trustgate_model_not_supported` | 404 | No registry serves the requested model. |
 | `trustgate_method_not_allowed` | 405 | The route does not accept this HTTP method. |
 | `trustgate_invalid_request` | 400 | The request is not valid for this route. |
-| `trustgate_invalid_request_body` | 400 | The request body could not be decoded. |
+| `trustgate_invalid_request_body` | 400 | The request body could not be read or decoded: it was malformed, compressed wrongly or shorter than declared. |
 | `trustgate_invalid_model` | 400 | The model reference is malformed. |
 | `trustgate_model_not_chat_capable` | 400 | The model does not support chat. |
 | `trustgate_context_length_exceeded` | 400 | The request exceeds the model's context window. |
@@ -95,6 +95,43 @@ Which guardrail findings map to which code:
 | `trustgate_unsupported_content_encoding` | 415 | The request body uses a Content-Encoding the gateway does not decode. |
 | `trustgate_wrong_data_plane` | 421 | The gateway is served by its own data plane; send the request to that data plane's proxy. |
 | `trustgate_request_headers_too_large` | 431 | The request headers exceed the gateway's limit. |
+
+The LLM proxy accepts request bodies up to 128 MiB
+(`SERVER_PROXY_BODY_LIMIT_MIB`, 8 to 128), counted after a gzip or deflate body
+is decoded; the message of the 413 states the limit, and a request
+with `Expect: 100-continue` is refused before it sends the body. The admin, MCP
+and agent listeners keep 8 MiB.
+
+The first 8 MiB of a proxy request body, raw and decoded, are read before the
+request is authenticated, as on every listener, and must arrive within
+`SERVER_READ_TIMEOUT` (default 60s). A route that reads the body before
+authentication, such as the diagnostics endpoints, still gets at most those
+8 MiB, and 413 past them. The rest is read only once the request is
+authenticated, against a per-pod memory budget (`SERVER_PROXY_BODY_BUDGET_MIB`,
+default 256, at least twice the body limit) held until the response, streamed or
+not, is written. While one tenant has more than one body in the budget, they
+hold at most half of it together, so one tenant, across all its keys and
+gateways, cannot take it all from the others; a tenant's second body waits, or gets the 503 below, until its share
+frees up.
+A body of known length reserves what it has past its first 8 MiB before it is
+read; one sent chunked, and the decoding of a gzip or deflate body, are charged
+1 MiB at a time as they grow, and twice their size while put together; a
+compressed body is let go, and no longer charged, once decoded. A request
+waits up to 5 seconds for room, or none when the bodies holding the budget are
+all themselves waiting for more of it, then gets 503
+`trustgate_service_unavailable` with a `Retry-After` of 5 to 9 seconds; a
+smaller body that fits is not held behind a larger one waiting, and a decoding
+waits without holding a decoder slot. Decoding takes one of a fixed number of
+slots and is refused at once with 503 and `Retry-After: 1` when none is free,
+as before. That part must keep arriving at about 2 Mbit/s: within 10 seconds,
+plus one second for every 256 KiB already read, or the answer is 408
+`trustgate_request_timeout`. When the gateway refuses the body of an
+authenticated request the client is still sending, it reads and discards up to
+256 MiB of it, at the same pace, before it closes the connection, so a client
+that uploads before it reads still gets the answer; it does so on at most 192
+connections at once. Other refusals close the connection after the answer, as
+for a body over the limit: a client still sending may see the connection reset
+instead of the answer.
 
 The three 402 codes come from tenant plan usage and are returned only when
 usage enforcement is on (`USAGE_SYSTEM_ENABLED`, off by default; on data planes
@@ -110,7 +147,7 @@ NeuralTrust's usage service.
 | `trustgate_backend_error` | 502 | The upstream call failed. |
 | `trustgate_provider_credential_error` | 502 | The gateway could not obtain the provider credential. |
 | `trustgate_no_backend_available` | 503 | No healthy backend can serve the model. |
-| `trustgate_service_unavailable` | 503 | A dependency of the gateway is unavailable. |
+| `trustgate_service_unavailable` | 503 | A dependency of the gateway is unavailable, or the gateway is at capacity for large or compressed request bodies; a capacity refusal carries `Retry-After`. |
 | `trustgate_rate_limit_unavailable` | 503 | The rate-limit store is unavailable and the limit fails closed. |
 | `trustgate_budget_unavailable` | 503 | The token budget store is unavailable and the limit fails closed. |
 | `trustgate_secret_unavailable` | 503 | A secret the route needs could not be resolved. |

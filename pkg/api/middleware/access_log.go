@@ -70,7 +70,7 @@ func (m *AccessLogMiddleware) Middleware() fiber.Handler {
 		}
 		if identity := AdminIdentityFromContext(c); identity.Kind != "" {
 			attrs = append(attrs,
-				slog.String("identity_kind", string(identity.Kind)),
+				slog.String("identity_kind", identity.auditKind()),
 				slog.String("token_issuer", identity.Issuer),
 			)
 		}

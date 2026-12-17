@@ -51,7 +51,6 @@ const (
 var (
 	errChainedEncoding     = errors.New("chained content encodings are not supported")
 	errUnsupportedEncoding = errors.New("unsupported content encoding")
-	errDecodedTooLarge     = errors.New("decoded body exceeds the limit")
 )
 
 var decoders = map[string]func(io.Reader) (io.ReadCloser, error){
@@ -62,12 +61,12 @@ var decoders = map[string]func(io.Reader) (io.ReadCloser, error){
 
 func mcpRequestBodyLimit(h *fasthttp.RequestHeader) int {
 	if !h.IsPost() && !h.IsPut() {
-		return bodyLimit
+		return defaultBodyLimit
 	}
 	uri := fasthttp.AcquireURI()
 	defer fasthttp.ReleaseURI(uri)
 	if err := uri.Parse(h.Host(), h.RequestURI()); err != nil {
-		return bodyLimit
+		return defaultBodyLimit
 	}
 	path := strings.TrimRight(string(uri.PathOriginal()), "/")
 	if h.IsPost() && strings.EqualFold(path, appoauth.RegisterBasePath) {
@@ -79,25 +78,18 @@ func mcpRequestBodyLimit(h *fasthttp.RequestHeader) int {
 			return appoauth.MaxRegistrationBodyBytes
 		}
 	}
-	return bodyLimit
+	return defaultBodyLimit
 }
 
 // decodeRequestBody decodes a compressed request body before any handler reads
-// it. withCodes marks the LLM proxy listener, whose own errors carry a stable
-// code (pkg/domain/errcode).
-func decodeRequestBody(limit, concurrency int, logger *slog.Logger, mcp, withCodes bool) fiber.Handler {
+// it.
+func decodeRequestBody(limit, concurrency int, logger *slog.Logger, mcp bool) fiber.Handler {
 	slots := make(chan struct{}, concurrency)
-	reject := func(c *fiber.Ctx, status int, legacy string, code errcode.Code, message, coding string) error {
-		if !withCodes {
-			code = ""
-		}
-		return rejectBody(c, logger, status, legacy, code, message, coding)
-	}
 	return func(c *fiber.Ctx) error {
 		req := c.Request()
 		coding, err := requestContentCoding(&req.Header)
 		if err != nil {
-			return reject(c, fiber.StatusUnsupportedMediaType, "unsupported_content_encoding", errcode.UnsupportedEncoding, err.Error(), coding)
+			return rejectBody(c, logger, fiber.StatusUnsupportedMediaType, "unsupported_content_encoding", "", err.Error(), coding)
 		}
 		if coding == "" || len(req.Body()) == 0 {
 			req.Header.Del(fiber.HeaderContentEncoding)
@@ -108,19 +100,19 @@ func decodeRequestBody(limit, concurrency int, logger *slog.Logger, mcp, withCod
 		case slots <- struct{}{}:
 		default:
 			c.Set(fiber.HeaderRetryAfter, "1")
-			return reject(c, fiber.StatusServiceUnavailable, "decoder_busy", errcode.ServiceUnavailable, "too many compressed requests in flight", coding)
+			return rejectBody(c, logger, fiber.StatusServiceUnavailable, "decoder_busy", "", "too many compressed requests in flight", coding)
 		}
 		requestLimit := limit
 		if mcp {
 			requestLimit = min(requestLimit, mcpRequestBodyLimit(&req.Header))
 		}
-		body, err := decodeBody(req.Body(), decoders[coding], requestLimit)
+		body, err := decodeBody(req.Body(), decoders[coding], requestLimit, requestLimit, nil, nil)
 		<-slots
 		switch {
-		case errors.Is(err, errDecodedTooLarge):
-			return reject(c, fiber.StatusRequestEntityTooLarge, errTooLargeName, errcode.RequestTooLarge, errTooLargeMessage, coding)
+		case errors.Is(err, errBodyTooLarge):
+			return rejectBody(c, logger, fiber.StatusRequestEntityTooLarge, errTooLargeName, "", errTooLargeMessage, coding)
 		case err != nil:
-			return reject(c, fiber.StatusBadRequest, "invalid_compressed_body", errcode.InvalidRequestBody, "invalid compressed request body", coding)
+			return rejectBody(c, logger, fiber.StatusBadRequest, "invalid_compressed_body", "", "invalid compressed request body", coding)
 		}
 
 		req.SetBodyRaw(body)
@@ -155,51 +147,57 @@ func requestContentCoding(h *fasthttp.RequestHeader) (string, error) {
 	}
 }
 
-// decodeBody never holds more than limit+1 decoded bytes, whatever the
-// compression ratio of the input.
-func decodeBody(raw []byte, open func(io.Reader) (io.ReadCloser, error), limit int) ([]byte, error) {
+// decodeBody decodes raw, refusing more than limit decoded bytes whatever the
+// compression ratio. Its first free decoded bytes cost nothing; each block past
+// them is charged through grow before it is decoded. release, when not nil,
+// runs once a decoding past free has been read whole, after decodeBody has let
+// go of raw, so the caller can drop it too before the decoding is copied.
+func decodeBody(raw []byte, open func(io.Reader) (io.ReadCloser, error), limit, free int, grow func(int) error, release func()) ([]byte, error) {
+	sizeHint := min(free+1, max(decodeChunk, 4*len(raw)))
 	r, err := open(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = r.Close() }()
-
-	out := make([]byte, 0, min(limit+1, max(decodeChunk, 4*len(raw))))
-	for {
-		if len(out) == cap(out) {
-			if cap(out) > limit {
-				return nil, errDecodedTooLarge
-			}
-			grown := make([]byte, len(out), min(limit+1, 2*cap(out)))
-			copy(grown, out)
-			out = grown
-		}
-		n, err := r.Read(out[len(out):cap(out)])
-		out = out[:len(out)+n]
-		if errors.Is(err, io.EOF) {
-			if len(out) > limit {
-				return nil, errDecodedTooLarge
-			}
-			return out, nil
-		}
-		if err != nil {
-			return nil, err
+	closeDecoder := func() {
+		if r != nil {
+			_ = r.Close()
+			r = nil
 		}
 	}
+	defer closeDecoder()
+	head, over, err := readPast(r, make([]byte, 0, sizeHint), free)
+	switch {
+	case err != nil:
+		return nil, err
+	case !over:
+		return head, nil
+	case free >= limit:
+		return nil, errBodyTooLarge
+	}
+	return readTail(r, head, limit, grow, func() {
+		closeDecoder()
+		if release != nil {
+			release()
+		}
+	})
 }
+
+// maxLoggedCoding bounds the Content-Encoding a refusal logs, which the client
+// chose.
+const maxLoggedCoding = 64
 
 // rejectBody answers a refused request body. A non-empty code is the stable
 // code the body and the errcode.Header header carry.
-func rejectBody(c *fiber.Ctx, logger *slog.Logger, status int, legacy string, code errcode.Code, message, coding string) error {
+func rejectBody(c *fiber.Ctx, logger *slog.Logger, status int, legacy string, code errcode.Code, message, coding string, attrs ...any) error {
 	if logger != nil {
-		logger.Warn("request body decoding rejected",
+		logger.Warn("request body rejected", append([]any{
 			slog.Int("status", status),
 			slog.String("reason", legacy),
-			slog.String("content_encoding", coding),
+			slog.String("content_encoding", coding[:min(len(coding), maxLoggedCoding)]),
 			slog.String("method", c.Method()),
 			slog.String("path", c.Path()),
 			slog.String("remote_ip", c.IP()),
-		)
+		}, attrs...)...)
 	}
 	body := httpio.ErrorBody{Error: legacy, Message: message, Code: string(code)}
 	if code != "" {

@@ -1263,6 +1263,7 @@ func (g *streamGuard) closeAfterAbort(ctx context.Context, final appplugins.Stre
 		callCtx, cancel := context.WithTimeout(base, abortFinalDeadline)
 		defer cancel()
 		outcome, err := runner.RunStreamSegment(callCtx, in, final)
+		closing.Findings = withFindings(closing.Findings, outcome)
 		if err != nil || (outcome != nil && outcome.FailedEntries > 0) {
 			closing.Report.GuardCalls--
 			if logger != nil {
@@ -1287,6 +1288,21 @@ func (g *streamGuard) closeAfterAbort(ctx context.Context, final appplugins.Stre
 		return
 	}
 	g.detach(run)
+}
+
+// withFindings returns findings plus the ones outcome adds, on a slice of its
+// own so a detached call never writes to the guard's.
+func withFindings(findings []appplugins.StreamFinding, outcome *appplugins.SegmentOutcome) []appplugins.StreamFinding {
+	if outcome == nil {
+		return findings
+	}
+	all := slices.Clone(findings)
+	for _, fp := range outcome.Fingerprints {
+		if !slices.Contains(all, fp) {
+			all = append(all, fp)
+		}
+	}
+	return all
 }
 
 // budget spends max_accumulated_bytes across everything one call carries, as a

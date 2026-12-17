@@ -44,15 +44,18 @@ func TestProxyListenerRefusalsCarryTheStableCode(t *testing.T) {
 		encoding string
 		status   int
 		code     string
+		limit    int
+		cfg      config.ServerConfig
 	}{
-		{"proxy: body over the limit", ProxyServerName, oversized, "", http.StatusRequestEntityTooLarge, "trustgate_request_too_large"},
-		{"proxy: corrupt gzip body", ProxyServerName, []byte("not gzip"), "gzip", http.StatusBadRequest, "trustgate_invalid_request_body"},
-		{"admin: body over the limit keeps fiber's answer", "admin", oversized, "", http.StatusRequestEntityTooLarge, ""},
+		{"proxy: body over the limit", ProxyServerName, oversized, "", http.StatusRequestEntityTooLarge, "trustgate_request_too_large", config.ProxyRequestBodyLimit, config.ServerConfig{}},
+		{"proxy: corrupt gzip body", ProxyServerName, []byte("not gzip"), "gzip", http.StatusBadRequest, "trustgate_invalid_request_body", config.ProxyRequestBodyLimit, config.ServerConfig{}},
+		{"admin: body over the limit keeps fiber's answer", "admin", oversized, "", http.StatusRequestEntityTooLarge, "", defaultBodyLimit, config.ServerConfig{}},
+		{"proxy: body over a lowered limit", ProxyServerName, oversized, "", http.StatusRequestEntityTooLarge, "trustgate_request_too_large", 8 << 20, config.ServerConfig{ProxyBodyLimitMiB: 8}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			app := NewBaseServer(tt.server, ":0", config.ServerConfig{}, slog.New(slog.DiscardHandler)).Router
+			app := NewBaseServer(tt.server, ":0", tt.cfg, slog.New(slog.DiscardHandler)).Router
 			app.Post("/*", func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
 			ln := fasthttputil.NewInmemoryListener()
 			go func() { _ = app.Listener(ln) }()
@@ -62,11 +65,12 @@ func TestProxyListenerRefusalsCarryTheStableCode(t *testing.T) {
 
 			if tt.body == nil {
 				// An oversized request is refused from its Content-Length, before
-				// the body is read, so only the head is sent.
+				// the body is read. fasthttp hands a streamed body to the handler
+				// once its first 8 KiB arrive, so only those follow the head.
 				conn, err := ln.Dial()
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = conn.Close() })
-				_, err = fmt.Fprintf(conn, "POST /cons1234/v1/chat/completions HTTP/1.1\r\nHost: gateway.test\r\nContent-Length: %d\r\n\r\n", bodyLimit+1)
+				_, err = fmt.Fprintf(conn, "POST /cons1234/v1/chat/completions HTTP/1.1\r\nHost: gateway.test\r\nContent-Length: %d\r\n\r\n%s", tt.limit+1, strings.Repeat("a", 8<<10))
 				require.NoError(t, err)
 				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 				require.NoError(t, err)
@@ -77,6 +81,8 @@ func TestProxyListenerRefusalsCarryTheStableCode(t *testing.T) {
 					var body map[string]any
 					require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 					require.Equal(t, tt.code, body["code"])
+					require.Equal(t, fmt.Sprintf("request body too large (max %d MiB)", tt.limit>>20), body["message"])
+					require.True(t, resp.Close, "the connection is closed after the answer")
 				}
 				return
 			}

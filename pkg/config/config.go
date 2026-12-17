@@ -44,6 +44,9 @@ const (
 	defaultServerReadTimeout  = 60 * time.Second
 	defaultServerWriteTimeout = 60 * time.Second
 	defaultServerIdleTimeout  = 120 * time.Second
+	defaultProxyBodyBudgetMiB = 256
+	maxProxyBodyBudgetMiB     = 1 << 20
+	minProxyBodyLimitMiB      = 8
 	defaultGatewayBaseDomain  = "llm.neuraltrust.ai"
 	defaultMCPBaseDomain      = "mcp.neuraltrust.ai"
 	// defaultStoredSecretsEncryptionEnabled stores MCP and auth credentials
@@ -195,6 +198,8 @@ const (
 	defaultAdminM2MAudience           = "trustgate-admin"
 	defaultAdminM2MMaxTokenTTL        = 24 * time.Hour
 	defaultAdminPlatformClaimRequired = true
+	defaultUserTokenAudience          = "trustgate"
+	defaultUserTokenJWKSTimeout       = 2 * time.Second
 	maxAdminTokenMaxTTL               = 24 * time.Hour
 )
 
@@ -228,6 +233,7 @@ type Config struct {
 	MCPConnectRateLimit MCPConnectRateLimitConfig
 	RegistrationQuota   MCPOAuthRegistrationQuotaConfig
 	AdminM2M            AdminM2MConfig
+	UserToken           UserTokenConfig
 	Usage               UsageConfig
 	ManagedRegistries   ManagedRegistriesConfig
 	SecretStores        SecretStoresConfig
@@ -376,6 +382,37 @@ func (c AdminM2MConfig) Enabled() bool {
 	return c.Issuer != "" && c.Audience != "" && len(c.PublicKeys) > 0
 }
 
+// UserTokenConfig verifies the ES256 user token published through a JWKS. The
+// path is off until both Issuer and JWKSURL are set.
+type UserTokenConfig struct {
+	Issuer   string
+	JWKSURL  string
+	Audience string
+	// JWKSTimeout bounds one JWKS fetch: the issuer runs in-cluster, so a slow answer fails fast.
+	JWKSTimeout time.Duration
+}
+
+// Enabled reports whether user tokens can be verified at all.
+func (c UserTokenConfig) Enabled() bool {
+	return c.Issuer != "" && c.JWKSURL != ""
+}
+
+func (c UserTokenConfig) validate() error {
+	if (c.Issuer == "") != (c.JWKSURL == "") {
+		return fmt.Errorf("%w: USER_TOKEN_ISSUER and USER_TOKEN_JWKS_URL must be set together", errors.ErrInvalidConfig)
+	}
+	if !c.Enabled() {
+		return nil
+	}
+	if c.Audience == "" {
+		return fmt.Errorf("%w: USER_TOKEN_AUDIENCE must not be empty when user tokens are enabled", errors.ErrInvalidConfig)
+	}
+	if u, err := url.Parse(c.JWKSURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%w: USER_TOKEN_JWKS_URL must be an absolute http(s) URL", errors.ErrInvalidConfig)
+	}
+	return nil
+}
+
 const (
 	ConfigSyncAuthModeShared    = "shared"
 	ConfigSyncAuthModeSigned    = "signed"
@@ -481,6 +518,11 @@ type ConfigSyncConfig struct {
 	DeploymentType string
 }
 
+// ProxyRequestBodyLimit is the largest request body, after decoding, the LLM
+// proxy listener can be set to accept (SERVER_PROXY_BODY_LIMIT_MIB), and the
+// one it accepts by default.
+const ProxyRequestBodyLimit = 128 << 20
+
 type ServerConfig struct {
 	AdminPort int
 	// AdminHost is SERVER_ADMIN_HOST, the address the admin API listens on.
@@ -492,14 +534,23 @@ type ServerConfig struct {
 	// SERVER_ADMIN_TLS_KEY_FILE) are a PEM certificate chain and key the admin
 	// API serves HTTPS with (TLS 1.2 or later). Both or neither: without them it
 	// answers plain HTTP, for a deployment that terminates TLS in front of it.
-	AdminTLSCertFile  string
-	AdminTLSKeyFile   string
-	ProxyPort         int
-	MCPPort           int
-	AgentPort         int
-	ReadTimeout       time.Duration
-	WriteTimeout      time.Duration
-	IdleTimeout       time.Duration
+	AdminTLSCertFile string
+	AdminTLSKeyFile  string
+	ProxyPort        int
+	MCPPort          int
+	AgentPort        int
+	ReadTimeout      time.Duration
+	WriteTimeout     time.Duration
+	IdleTimeout      time.Duration
+	// ProxyBodyBudgetMiB (SERVER_PROXY_BODY_BUDGET_MIB) bounds the memory the
+	// proxy listener holds at once for request bodies past their first 8 MiB,
+	// raw and decoded, until their response is written. Zero uses the default.
+	// A body that does not fit in time is answered 503 with Retry-After.
+	ProxyBodyBudgetMiB int64
+	// ProxyBodyLimitMiB (SERVER_PROXY_BODY_LIMIT_MIB) is the largest request
+	// body, after decoding, the proxy listener accepts: 8 to 128. Zero uses
+	// 128; a value that is not a whole number fails validation.
+	ProxyBodyLimitMiB int64
 	SecretKey         string
 	GatewayBaseDomain string
 	MCPBaseDomain     string
@@ -967,6 +1018,7 @@ func LoadConfig() (*Config, error) {
 		MCPConnectRateLimit: mcpConnectRateLimit,
 		RegistrationQuota:   MCPOAuthRegistrationQuotaConfig{MaxClients: registrationMax, Enforced: registrationEnforced},
 		AdminM2M:            getAdminM2MConfig(),
+		UserToken:           getUserTokenConfig(),
 		Usage:               getUsageConfig(),
 		ManagedRegistries:   ManagedRegistriesConfig{OpenAIAPIKey: getEnv("MANAGED_OPENAI_API_KEY", "")},
 		SecretStores:        secretStores,
@@ -984,17 +1036,19 @@ func LoadConfig() (*Config, error) {
 
 func getServerConfig() ServerConfig {
 	return ServerConfig{
-		AdminPort:        getEnvInt("SERVER_ADMIN_PORT", defaultServerAdminPort),
-		AdminHost:        strings.TrimSpace(getEnv("SERVER_ADMIN_HOST", "")),
-		AdminTLSCertFile: strings.TrimSpace(getEnv("SERVER_ADMIN_TLS_CERT_FILE", "")),
-		AdminTLSKeyFile:  strings.TrimSpace(getEnv("SERVER_ADMIN_TLS_KEY_FILE", "")),
-		ProxyPort:        getEnvInt("SERVER_PROXY_PORT", defaultServerProxyPort),
-		MCPPort:          getEnvInt("SERVER_MCP_PORT", defaultServerMCPPort),
-		AgentPort:        getEnvInt("SERVER_AGENT_PORT", defaultServerAgentPort),
-		ReadTimeout:      getEnvDuration("SERVER_READ_TIMEOUT", defaultServerReadTimeout),
-		WriteTimeout:     getEnvDuration("SERVER_WRITE_TIMEOUT", defaultServerWriteTimeout),
-		IdleTimeout:      getEnvDuration("SERVER_IDLE_TIMEOUT", defaultServerIdleTimeout),
-		SecretKey:        getEnv("SERVER_SECRET_KEY", ""),
+		AdminPort:          getEnvInt("SERVER_ADMIN_PORT", defaultServerAdminPort),
+		AdminHost:          strings.TrimSpace(getEnv("SERVER_ADMIN_HOST", "")),
+		AdminTLSCertFile:   strings.TrimSpace(getEnv("SERVER_ADMIN_TLS_CERT_FILE", "")),
+		AdminTLSKeyFile:    strings.TrimSpace(getEnv("SERVER_ADMIN_TLS_KEY_FILE", "")),
+		ProxyPort:          getEnvInt("SERVER_PROXY_PORT", defaultServerProxyPort),
+		MCPPort:            getEnvInt("SERVER_MCP_PORT", defaultServerMCPPort),
+		AgentPort:          getEnvInt("SERVER_AGENT_PORT", defaultServerAgentPort),
+		ReadTimeout:        getEnvDuration("SERVER_READ_TIMEOUT", defaultServerReadTimeout),
+		WriteTimeout:       getEnvDuration("SERVER_WRITE_TIMEOUT", defaultServerWriteTimeout),
+		IdleTimeout:        getEnvDuration("SERVER_IDLE_TIMEOUT", defaultServerIdleTimeout),
+		ProxyBodyBudgetMiB: getEnvInt64("SERVER_PROXY_BODY_BUDGET_MIB", defaultProxyBodyBudgetMiB),
+		ProxyBodyLimitMiB:  proxyBodyLimitMiBFromEnv(),
+		SecretKey:          getEnv("SERVER_SECRET_KEY", ""),
 		GatewayBaseDomain: getEnv(
 			"GATEWAY_BASE_DOMAIN",
 			defaultGatewayBaseDomain,
@@ -1533,6 +1587,15 @@ func (c RateLimitConfig) Validate() error {
 	return nil
 }
 
+func getUserTokenConfig() UserTokenConfig {
+	return UserTokenConfig{
+		Issuer:      strings.TrimSpace(getEnv("USER_TOKEN_ISSUER", "")),
+		JWKSURL:     strings.TrimSpace(getEnv("USER_TOKEN_JWKS_URL", "")),
+		Audience:    strings.TrimSpace(getEnv("USER_TOKEN_AUDIENCE", defaultUserTokenAudience)),
+		JWKSTimeout: defaultUserTokenJWKSTimeout,
+	}
+}
+
 func getAdminM2MConfig() AdminM2MConfig {
 	return AdminM2MConfig{
 		Issuer:                getEnv("ADMIN_M2M_ISSUER", ""),
@@ -1736,6 +1799,9 @@ func (c *Config) Validate() error {
 	if err := c.Server.validateAdminListener(); err != nil {
 		return err
 	}
+	if err := c.Server.validateProxyBodyBudget(); err != nil {
+		return err
+	}
 	if err := c.validateServerSecretKey(); err != nil {
 		return err
 	}
@@ -1807,6 +1873,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.validateSecretStores(); err != nil {
+		return err
+	}
+	if err := c.UserToken.validate(); err != nil {
 		return err
 	}
 	return nil
@@ -2198,6 +2267,59 @@ func (s ServerConfig) validateAdminListener() error {
 		return fmt.Errorf("%w: SERVER_ADMIN_TLS_CERT_FILE and SERVER_ADMIN_TLS_KEY_FILE must be set together", errors.ErrInvalidConfig)
 	}
 	return nil
+}
+
+func (s ServerConfig) validateProxyBodyBudget() error {
+	if s.ProxyBodyLimitMiB != 0 && (s.ProxyBodyLimitMiB < minProxyBodyLimitMiB || s.ProxyBodyLimitMiB > ProxyRequestBodyLimit>>20) {
+		got := strconv.FormatInt(s.ProxyBodyLimitMiB, 10)
+		if raw, ok := os.LookupEnv("SERVER_PROXY_BODY_LIMIT_MIB"); ok && s.ProxyBodyLimitMiB < 0 {
+			got = strconv.Quote(sanitizeLogValue(raw))
+		}
+		return fmt.Errorf("%w: SERVER_PROXY_BODY_LIMIT_MIB must be a whole number of MiB between %d and %d, got %s",
+			errors.ErrInvalidConfig, minProxyBodyLimitMiB, ProxyRequestBodyLimit>>20, got)
+	}
+	if s.ProxyBodyBudgetMiB == 0 {
+		return nil
+	}
+	minBudget := 2 * int64(s.ProxyBodyLimitBytes()>>20)
+	if s.ProxyBodyBudgetMiB < minBudget || s.ProxyBodyBudgetMiB > maxProxyBodyBudgetMiB {
+		return fmt.Errorf("%w: SERVER_PROXY_BODY_BUDGET_MIB must be between %d (twice SERVER_PROXY_BODY_LIMIT_MIB: the largest request body while it is put together) and %d, got %d",
+			errors.ErrInvalidConfig, minBudget, maxProxyBodyBudgetMiB, s.ProxyBodyBudgetMiB)
+	}
+	return nil
+}
+
+// proxyBodyLimitMiBFromEnv reads SERVER_PROXY_BODY_LIMIT_MIB. A value that is
+// not a whole number reads as -1, which Validate refuses: the setting exists to
+// lower the limit, and falling back to the largest one would undo that.
+func proxyBodyLimitMiBFromEnv() int64 {
+	value := strings.TrimSpace(os.Getenv("SERVER_PROXY_BODY_LIMIT_MIB"))
+	if value == "" {
+		return ProxyRequestBodyLimit >> 20
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return -1
+	}
+	return parsed
+}
+
+// ProxyBodyLimitBytes is ProxyBodyLimitMiB in bytes, or ProxyRequestBodyLimit
+// when it is unset.
+func (s ServerConfig) ProxyBodyLimitBytes() int {
+	if s.ProxyBodyLimitMiB <= 0 || s.ProxyBodyLimitMiB > int64(ProxyRequestBodyLimit>>20) {
+		return ProxyRequestBodyLimit
+	}
+	return int(s.ProxyBodyLimitMiB) << 20
+}
+
+// ProxyBodyBudgetBytes is ProxyBodyBudgetMiB in bytes, or the default when it
+// is unset.
+func (s ServerConfig) ProxyBodyBudgetBytes() int64 {
+	if s.ProxyBodyBudgetMiB <= 0 {
+		return defaultProxyBodyBudgetMiB << 20
+	}
+	return s.ProxyBodyBudgetMiB << 20
 }
 
 // AdminAddr is the host:port the admin API listens on.

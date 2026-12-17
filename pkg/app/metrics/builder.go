@@ -23,6 +23,8 @@ import (
 	"time"
 
 	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
+	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/bedrocknative"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
@@ -142,8 +144,17 @@ func (b *Builder) Build(
 
 	b.fillRequest(evt, req, served)
 	evt.Request.ModelDisplayName = modelDisplayName(evt, req, served)
+	if evt.Request.ModelDisplayName == "" {
+		evt.Request.ModelDisplayName = b.opaqueARNDisplayName(ctx, req, served)
+	}
 	b.fillResponse(evt, resp, served, totalMs)
 	b.fillStatus(evt, resp, served, requestTrace)
+	// A response cut mid-stream already answered 200 and its provider attempt
+	// succeeded, so neither says the client did not get it whole. A refusal
+	// with an error code says so by itself.
+	if policies.cut && evt.Status.Code < http.StatusBadRequest {
+		evt.Status.Outcome = statusOutcomeBlocked
+	}
 	b.fillUsageAndCost(ctx, evt, served, req)
 	b.fillSavings(ctx, evt, served)
 	b.fillSavingSources(ctx, evt, served, req, policies.chain)
@@ -284,13 +295,17 @@ func roundedEstimate(value float64, metric string) (float64, string) {
 // pluginFold aggregates the policy spans of one request. totalMs covers every
 // stage; asyncMs is the share the client never waited for; streamedMs is the
 // share that elapsed while the response was draining, and so inside the
-// provider span rather than beside it.
+// provider span rather than beside it. cut says a policy blocked the response
+// while it was draining; a block recorded after the client got the response
+// does not count, nor does a cut its policy records as anything but a block:
+// a guardrail that failed closed, or a rewrite that could not be applied.
 type pluginFold struct {
 	chain      []events.PolicyEntry
 	totalMs    int64
 	asyncMs    int64
 	streamedMs int64
 	flagged    bool
+	cut        bool
 	security   []string
 }
 
@@ -349,6 +364,7 @@ func (b *Builder) foldPluginSpans(requestTrace *trace.RequestTrace) pluginFold {
 	var asyncMs int64
 	var streamedMs int64
 	anyFlagged := false
+	cut := false
 	seenLabels := make(map[string]struct{})
 	var security []string
 	for _, span := range requestTrace.Spans() {
@@ -371,6 +387,7 @@ func (b *Builder) foldPluginSpans(requestTrace *trace.RequestTrace) pluginFold {
 		// also async: the two accumulators cannot both take the same span.
 		if attrs.Streamed {
 			streamedMs += latencyMs
+			cut = cut || attrs.Decision == appplugins.SpanDecisionFromOutcome(appplugins.DecisionBlocked)
 		}
 		if flagged {
 			anyFlagged = true
@@ -400,6 +417,7 @@ func (b *Builder) foldPluginSpans(requestTrace *trace.RequestTrace) pluginFold {
 		asyncMs:    asyncMs,
 		streamedMs: streamedMs,
 		flagged:    anyFlagged,
+		cut:        cut,
 		security:   security,
 	}
 }
@@ -678,6 +696,7 @@ func (b *Builder) fillRequest(evt *events.Event, req *infracontext.RequestContex
 		RequestedModel: req.RequestedModel,
 		Body:           events.SanitizeBody(req.Body, req.Headers),
 		Headers:        events.RedactHeaders(req.Headers),
+		BodyOmitted:    req.BodyOmitted,
 	}
 	if served != nil {
 		evt.Request.Provider = served.Provider
@@ -740,6 +759,35 @@ func modelDisplayName(evt *events.Event, req *infracontext.RequestContext, serve
 		return registrydomain.ModelDisplayName(labels, sent, evt.Request.Model)
 	}
 	return registrydomain.ModelDisplayName(labels, sent, requested, intent.Model, evt.Request.Model)
+}
+
+// opaqueARNDisplayName names the model behind a Bedrock application inference
+// profile or provisioned throughput ARN that no label names. The model is the
+// resolver's answer the proxy already recorded on the request for pricing, from
+// the resolver's cache: nothing is looked up here, so an ARN that did not
+// resolve (a missing IAM permission, a timeout) keeps no name. The span's model
+// is not used: a streamed answer overwrites it with whatever model the response
+// echoes, resolved or not. The catalog's display name wins over the bare ID.
+func (b *Builder) opaqueARNDisplayName(ctx context.Context, req *infracontext.RequestContext, served *trace.LLMAttrs) string {
+	if served == nil || req == nil || req.ResolvedModel == "" || req.BedrockNative == nil {
+		return ""
+	}
+	sent := served.SentModel
+	if sent != req.BedrockNative.ModelID {
+		return ""
+	}
+	if _, opaque := bedrocknative.ParseOpaqueBedrockARN(sent); !opaque {
+		return ""
+	}
+	model := req.ResolvedModel
+	if b.pricing != nil && served.Provider != "" {
+		for _, slug := range appcatalog.SlugCandidates(model) {
+			if price := b.pricing.Resolve(ctx, served.Provider, slug); price.Found && price.ModelLabel != "" {
+				return price.ModelLabel
+			}
+		}
+	}
+	return model
 }
 
 func (b *Builder) decodeRequest(req *infracontext.RequestContext) *adapter.CanonicalRequest {

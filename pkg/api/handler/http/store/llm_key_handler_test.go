@@ -104,9 +104,10 @@ func TestLLMKeyHandler_RefusesCallersWithoutATenantUser(t *testing.T) {
 	t.Parallel()
 	gw := ids.New[ids.GatewayKind]()
 	for name, identity := range map[string]middleware.AdminIdentity{
-		"service credential": {Kind: middleware.AdminIdentityService, TenantID: "t1", GatewayID: gw.String(), Subject: "svc", Scopes: []string{"registries:read", "registries:write"}},
-		"platform token":     {Kind: middleware.AdminIdentityPlatform, Subject: "alice"},
-		"no subject":         {Kind: middleware.AdminIdentityHuman, TenantID: "t1"},
+		"service credential":   {Kind: middleware.AdminIdentityService, TenantID: "t1", GatewayID: gw.String(), Subject: "svc", Scopes: []string{"registries:read", "registries:write"}},
+		"platform token":       {Kind: middleware.AdminIdentityPlatform, Subject: "alice"},
+		"tenant service token": {Kind: middleware.AdminIdentityHuman, TenantID: "t1", Subject: "svc:datacore", UserScoped: true, ServiceToken: true},
+		"no subject":           {Kind: middleware.AdminIdentityHuman, TenantID: "t1"},
 	} {
 		app := newLLMKeyApp(appauthmocks.NewPersonalKeys(t), identity)
 		for _, route := range [][2]string{{http.MethodGet, ""}, {http.MethodPost, ""}, {http.MethodPost, "/rotate"}, {http.MethodDelete, ""}} {

@@ -103,7 +103,7 @@ func doEncodedPath(t *testing.T, app *fiber.App, path string, body []byte, encod
 func TestDecodeRequestBody(t *testing.T) {
 	t.Parallel()
 	payload := []byte(`{"name":"alice"}`)
-	oversized := append(append([]byte(`{"name":"`), bytes.Repeat([]byte("a"), bodyLimit)...), []byte(`"}`)...)
+	oversized := append(append([]byte(`{"name":"`), bytes.Repeat([]byte("a"), defaultBodyLimit)...), []byte(`"}`)...)
 
 	tests := []struct {
 		name       string
@@ -197,7 +197,7 @@ func TestDecodeRequestBody_Chunked(t *testing.T) {
 func TestDecodeRequestBody_RejectsWhenDecoderSlotsAreTaken(t *testing.T) {
 	t.Parallel()
 	app := fiber.New()
-	app.Use(decodeRequestBody(bodyLimit, 0, slog.New(slog.DiscardHandler), false, false))
+	app.Use(decodeRequestBody(defaultBodyLimit, 0, slog.New(slog.DiscardHandler), false))
 	app.Post("/echo", func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
 
 	resp := doEncoded(t, app, gzipBytes(t, []byte(`{"name":"alice"}`)), "gzip")
@@ -205,40 +205,6 @@ func TestDecodeRequestBody_RejectsWhenDecoderSlotsAreTaken(t *testing.T) {
 	require.Equal(t, fiber.StatusServiceUnavailable, resp.StatusCode)
 	require.Equal(t, "1", resp.Header.Get(fiber.HeaderRetryAfter))
 	require.Empty(t, resp.Header.Get("X-NeuralTrust-Error-Code"), "only the proxy listener adds the code")
-}
-
-func TestDecodeRequestBody_ProxyRefusalsCarryTheStableCode(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		limit    int
-		slots    int
-		body     []byte
-		encoding string
-		status   int
-		code     string
-	}{
-		{"unsupported encoding", bodyLimit, 1, []byte("x"), "br", fiber.StatusUnsupportedMediaType, "trustgate_unsupported_content_encoding"},
-		{"decoder busy", bodyLimit, 0, gzipBytes(t, []byte(`{}`)), "gzip", fiber.StatusServiceUnavailable, "trustgate_service_unavailable"},
-		{"decoded too large", 4, 1, gzipBytes(t, []byte(`{"name":"alice"}`)), "gzip", fiber.StatusRequestEntityTooLarge, "trustgate_request_too_large"},
-		{"corrupt body", bodyLimit, 1, []byte("not gzip"), "gzip", fiber.StatusBadRequest, "trustgate_invalid_request_body"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			app := fiber.New()
-			app.Use(decodeRequestBody(tt.limit, tt.slots, slog.New(slog.DiscardHandler), false, true))
-			app.Post("/echo", func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
-
-			resp := doEncoded(t, app, tt.body, tt.encoding)
-			defer func() { _ = resp.Body.Close() }()
-			require.Equal(t, tt.status, resp.StatusCode)
-			require.Equal(t, tt.code, resp.Header.Get("X-NeuralTrust-Error-Code"))
-			var body map[string]any
-			require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
-			require.Equal(t, tt.code, body["code"])
-		})
-	}
 }
 
 func TestDecodeRequestBody_ErrorBodyCarriesACode(t *testing.T) {
@@ -258,10 +224,10 @@ func TestDecodeBody_HoldsAtMostTheLimit(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	_, err := decodeBody(raw, decoders["gzip"], limit)
+	_, err := decodeBody(raw, decoders["gzip"], limit, limit, nil, nil)
 	runtime.ReadMemStats(&after)
 
-	require.ErrorIs(t, err, errDecodedTooLarge)
+	require.ErrorIs(t, err, errBodyTooLarge)
 	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(4*limit), "decoding must stop near the limit, not inflate the whole input")
 }
 

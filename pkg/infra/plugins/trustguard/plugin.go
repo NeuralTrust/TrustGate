@@ -184,9 +184,9 @@ type Plugin struct {
 	streamSweptAt  atomic.Int64
 
 	// streamBlocks holds, per stream and policy, a *streamPosition: how many
-	// evaluates were sent for it so far. It is keyed like streamFailures, the
-	// closing segment takes it out, and entries a closing never reached expire
-	// after streamFailureTTL.
+	// evaluates were sent for it so far and what they decided. It is keyed like
+	// streamFailures, the closing segment takes it out, and entries a closing
+	// never reached expire after streamFailureTTL.
 	streamBlocks        sync.Map
 	streamBlocksSweptAt atomic.Int64
 }

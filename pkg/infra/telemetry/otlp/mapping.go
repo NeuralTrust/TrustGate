@@ -139,7 +139,10 @@ const (
 	attrRetentionPlan        = "trustgate.retention.plan"
 	attrRequestBody          = "trustgate.request.body"
 	attrRequestPreview       = "trustgate.request.preview"
-	attrResponseBody         = "trustgate.response.body"
+	// Not under trustgate.request.body: consumers split the metadata and raw
+	// streams on that key.
+	attrRequestBodyOmitted = "trustgate.request_body_omitted"
+	attrResponseBody       = "trustgate.response.body"
 	// The two correlation attributes are named after their trustgate_raw
 	// columns: DataCore's raw view reads trustgate.<column> for any column
 	// it has no special case for.
@@ -301,6 +304,9 @@ func eventToRecord(evt *events.Event) otellog.Record {
 	appendStr(attrRequestedModel, evt.Request.RequestedModel)
 	appendStr(attrModelLabel, evt.Request.ModelLabel)
 	appendStr(attrModelDisplayName, evt.Request.ModelDisplayName)
+	if evt.Request.BodyOmitted {
+		attrs = append(attrs, attribute.Bool(attrRequestBodyOmitted, true))
+	}
 	appendStr(attrStatusOutcome, evt.Status.Outcome)
 	appendStr(attrStatusReason, evt.Status.Reason)
 	if evt.Status.IsTimeout {

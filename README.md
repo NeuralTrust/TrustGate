@@ -58,6 +58,24 @@ and [architecture](docs/architecture/README.md).
 - **Yours to run.** Self-hosted: one binary that runs each plane as its own
   process, backed by Postgres and Redis.
 
+### User tokens
+
+The admin API accepts the console HS256 token and, when enabled, an ES256 user
+token (with a `kid`) signed by the auth service and published through a JWKS.
+The tenant of an ES256 caller is its `tenant_id` claim, and its `scope` claim
+(`gateways`, `llm-store`, `mcp`; `:read`, `:write`, `:admin`) is enforced per
+route. The same settings also accept an ES256 service token (`token_use`
+`service`, `aud` `<audience>:service`, `sub` `svc:<name>`): with a `tenant_id` it
+acts like a user token of that tenant, and without one it needs the
+`platform:admin` scope and acts as the platform. Settings:
+
+- `USER_TOKEN_ISSUER`: exact `iss` of the token. Leave empty with the JWKS URL to turn the path off; setting only one of the two fails startup.
+- `USER_TOKEN_JWKS_URL`: absolute http(s) URL of the key set.
+- `USER_TOKEN_AUDIENCE`: required `aud` of a user token (default `trustgate`); a service token requires `<value>:service`. The same block enables both.
+
+Every bearer token is counted in `auth_tokens_total{alg,result}`, where `alg` is
+`ES256`, `HS256` or `other` and `result` is `ok`, `rejected` or `unavailable`.
+
 ## Getting started
 
 ### 1. Run it

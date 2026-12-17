@@ -42,6 +42,82 @@ func NewAdminAuthzMiddleware(logger *slog.Logger, gateways appgateway.Finder) *A
 // enforces, in order: the service credential's gateway binding, the scope for
 // the resource and method, and the tenant that owns the gateway.
 func (m *AdminAuthzMiddleware) RequireGatewayAccess(resource AdminResource) fiber.Handler {
+	return m.guard(resource, "", true, userScopeFamilies[resource])
+}
+
+// RequireStoreGatewayAccess is RequireGatewayAccess for the MCP Store group. A
+// service credential is checked on registries; a scoped user token needs mcp or
+// llm-store here, and each route then asks for its own family through
+// RequireStoreScope, which also checks the tenant.
+func (m *AdminAuthzMiddleware) RequireStoreGatewayAccess() fiber.Handler {
+	return m.guard(ResourceRegistries, "", false, ScopeFamilyMCP, ScopeFamilyLLMStore)
+}
+
+// RequireStoreScope ends the Store guard on every Store route: the family's
+// exact scope first, so a token without it is refused before any lookup, then
+// the gateway's tenant.
+func (m *AdminAuthzMiddleware) RequireStoreScope(family string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.UserScoped && !identity.AllowsScope(userScope(family, c.Method())) {
+			return m.forbidden(c, identity, "missing scope "+userScope(family, c.Method()))
+		}
+		gatewayID, err := httpio.ParseGatewayID(c)
+		if err != nil {
+			return httpio.WriteError(c, err)
+		}
+		return m.requireOwnership(c, identity, gatewayID)
+	}
+}
+
+// RequireUserScope guards a route for scoped user tokens only: it needs the
+// family's read scope on a safe method and its write scope otherwise. Every
+// other identity passes untouched.
+func (m *AdminAuthzMiddleware) RequireUserScope(family string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.UserScoped && !identity.AllowsScope(userScope(family, c.Method())) {
+			return m.forbidden(c, identity, "missing scope "+userScope(family, c.Method()))
+		}
+		return c.Next()
+	}
+}
+
+// DenyUserScoped refuses scoped user tokens on routes the scope catalog does
+// not cover.
+func (m *AdminAuthzMiddleware) DenyUserScoped() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.UserScoped {
+			return m.forbidden(c, identity, "route is not covered by user token scopes")
+		}
+		return c.Next()
+	}
+}
+
+// userScopeAllowed is true when the identity is not a scoped user token or
+// holds the method's scope on any of the families. No family denies.
+func userScopeAllowed(identity AdminIdentity, method string, families ...string) bool {
+	if !identity.UserScoped {
+		return true
+	}
+	for _, family := range families {
+		if family != "" && identity.AllowsScope(userScope(family, method)) {
+			return true
+		}
+	}
+	return false
+}
+
+// RequireReadAccess is RequireGatewayAccess for a POST that only reads, such as
+// testing a secret: the route declares the read, whatever the method or path.
+func (m *AdminAuthzMiddleware) RequireReadAccess(resource AdminResource) fiber.Handler {
+	return m.guard(resource, fiber.MethodGet, true, userScopeFamilies[resource])
+}
+
+// guard runs the checks that need no lookup, then tenant ownership when owned
+// is set. userMethod overrides the method a scoped user token is checked as.
+func (m *AdminAuthzMiddleware) guard(resource AdminResource, userMethod string, owned bool, families ...string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
 		gatewayID, err := httpio.ParseGatewayID(c)
@@ -58,12 +134,28 @@ func (m *AdminAuthzMiddleware) RequireGatewayAccess(resource AdminResource) fibe
 			}
 		}
 
-		if identity.Kind == AdminIdentityPlatform {
-			return c.Next()
+		method := userMethod
+		if method == "" {
+			method = c.Method()
+		}
+		if !userScopeAllowed(identity, method, families...) {
+			return m.forbidden(c, identity, "missing user scope for "+string(resource))
 		}
 
-		return m.requireOwnedGateway(c, identity, gatewayID)
+		if !owned {
+			return c.Next()
+		}
+		return m.requireOwnership(c, identity, gatewayID)
 	}
+}
+
+// requireOwnership lets a platform identity through and checks the tenant of
+// everyone else.
+func (m *AdminAuthzMiddleware) requireOwnership(c *fiber.Ctx, identity AdminIdentity, gatewayID ids.GatewayID) error {
+	if identity.Kind == AdminIdentityPlatform {
+		return c.Next()
+	}
+	return m.requireOwnedGateway(c, identity, gatewayID)
 }
 
 // RequireGatewayCollectionAccess guards the /v1/gateways collection and the
@@ -73,6 +165,9 @@ func (m *AdminAuthzMiddleware) RequireGatewayAccess(resource AdminResource) fibe
 func (m *AdminAuthzMiddleware) RequireGatewayCollectionAccess() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
+		if !userScopeAllowed(identity, c.Method(), ScopeFamilyGateways) {
+			return m.forbidden(c, identity, "missing scope "+userScope(ScopeFamilyGateways, c.Method()))
+		}
 		if !identity.IsService() {
 			return c.Next()
 		}
@@ -94,7 +189,7 @@ func (m *AdminAuthzMiddleware) RequireGatewayCollectionAccess() fiber.Handler {
 	}
 }
 
-// RequireInteractiveIdentity rejects service credentials on routes that are not
+// RequireInteractiveIdentity rejects non-platform services on routes that are not
 // gateway-scoped (catalogs, playground traces, config-sync) and on
 // gateway-scoped routes that act only on the calling user (the caller's
 // personal LLM key) or that a person runs for another user (an admin creating
@@ -104,8 +199,8 @@ func (m *AdminAuthzMiddleware) RequireGatewayCollectionAccess() fiber.Handler {
 func (m *AdminAuthzMiddleware) RequireInteractiveIdentity() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
-		if identity.IsService() {
-			return m.forbidden(c, identity, "credential is limited to its gateway")
+		if identity.Kind != AdminIdentityPlatform && identity.IsMachine() {
+			return m.forbidden(c, identity, "credential is not a person")
 		}
 		return c.Next()
 	}
@@ -115,17 +210,17 @@ func (m *AdminAuthzMiddleware) RequireInteractiveIdentity() fiber.Handler {
 // a registry (httpio.CatalogRegistryScope) the handler calls the provider with
 // that registry's credentials, so a tenant caller must own the gateway; a
 // foreign or unknown gateway answers 404, like any other gateway lookup. Any
-// other query leaves the catalog unscoped and passes without a lookup. A service
-// credential is refused here too, so the guard does not depend on
+// other query leaves the catalog unscoped and passes without a lookup. A non-platform
+// service is refused here too, so the guard does not depend on
 // RequireInteractiveIdentity running before it.
 func (m *AdminAuthzMiddleware) RequireCatalogRegistryAccess() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
-		if identity.IsService() {
-			return m.forbidden(c, identity, "credential is limited to its gateway")
-		}
 		if identity.Kind == AdminIdentityPlatform {
 			return c.Next()
+		}
+		if identity.IsMachine() {
+			return m.forbidden(c, identity, "credential is not a person")
 		}
 		gatewayID, _, ok := httpio.CatalogRegistryScope(c)
 		if !ok {
@@ -211,7 +306,7 @@ func (m *AdminAuthzMiddleware) logDenial(c *fiber.Ctx, identity AdminIdentity, r
 	}
 	m.logger.LogAttrs(c.UserContext(), slog.LevelWarn, "admin authorization denied",
 		slog.String("reason", reason),
-		slog.String("identity_kind", string(identity.Kind)),
+		slog.String("identity_kind", identity.auditKind()),
 		slog.String("token_issuer", identity.Issuer),
 		slog.String("principal_ref", logref.Opaque(identity.Subject)),
 		slog.String("tenant_id", identity.TenantID),

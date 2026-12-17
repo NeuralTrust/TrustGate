@@ -145,6 +145,9 @@ func (a *associator) AttachAuth(ctx context.Context, gatewayID ids.GatewayID, co
 	if err != nil {
 		return err
 	}
+	if err := refuseUserTokenOnPersonal(ctx, cons); err != nil {
+		return err
+	}
 	au, err := a.authInGateway(ctx, gatewayID, authID)
 	if err != nil {
 		return err
@@ -165,6 +168,9 @@ func (a *associator) AttachAuth(ctx context.Context, gatewayID ids.GatewayID, co
 func (a *associator) DetachAuth(ctx context.Context, gatewayID ids.GatewayID, consumerID ids.ConsumerID, authID ids.AuthID) error {
 	cons, err := a.consumerSummaryInGateway(ctx, gatewayID, consumerID)
 	if err != nil {
+		return err
+	}
+	if err := refuseUserTokenOnPersonal(ctx, cons); err != nil {
 		return err
 	}
 	if err := a.repo.DetachAuth(ctx, consumerID, authID); err != nil {
@@ -250,6 +256,15 @@ func (a *associator) DetachPolicy(ctx context.Context, gatewayID ids.GatewayID, 
 	}
 	a.invalidate(ctx, cons)
 	a.policyCache.Delete(policyID.String())
+	return nil
+}
+
+// refuseUserTokenOnPersonal keeps personal keys with the console: a user token
+// may link keys only on application consumers.
+func refuseUserTokenOnPersonal(ctx context.Context, cons *domain.Consumer) error {
+	if cons.IsPersonal() && UserScopedFromContext(ctx) {
+		return fmt.Errorf("a user token cannot change the keys of a personal consumer: %w", commonerrors.ErrForbidden)
+	}
 	return nil
 }
 

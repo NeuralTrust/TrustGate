@@ -511,7 +511,7 @@ func TestStreamOutcomeShape(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := streamOutcome("trace-1:response", tc.report)
+			got := streamOutcome("trace-1:response", tc.report, nil)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("streamOutcome =\n%+v\nwant\n%+v", got, tc.want)
 			}
@@ -584,8 +584,8 @@ func TestSpanExtrasKeepOnlyTheLastWrite(t *testing.T) {
 	span := rt.StartSpan(trace.SpanPlugin, PluginName)
 	event := metrics.NewEventContext(span)
 
-	setExtras(event, streamOutcome("trace-1:response", appplugins.StreamReport{Evals: 1, GuardCalls: 1}))
-	setExtras(event, streamOutcome("trace-1:response", appplugins.StreamReport{Evals: 2, GuardCalls: 2}))
+	setExtras(event, streamOutcome("trace-1:response", appplugins.StreamReport{Evals: 1, GuardCalls: 1}, nil))
+	setExtras(event, streamOutcome("trace-1:response", appplugins.StreamReport{Evals: 2, GuardCalls: 2}, nil))
 
 	data, ok := span.PluginAttrsCopy().Extras.(guardData)
 	if !ok {

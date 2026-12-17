@@ -28,6 +28,7 @@ import (
 	gwmocks "github.com/NeuralTrust/TrustGate/pkg/app/gateway/mocks"
 	appsession "github.com/NeuralTrust/TrustGate/pkg/app/session"
 	sessionmocks "github.com/NeuralTrust/TrustGate/pkg/app/session/mocks"
+	"github.com/NeuralTrust/TrustGate/pkg/config"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
@@ -58,8 +59,13 @@ func (c *sessionCapture) generated() bool { return c.found && c.session.Generate
 type sessionAppOption func(*sessionAppConfig)
 
 type sessionAppConfig struct {
-	store *sessionmocks.Store
-	auth  *appauth.AuthContext
+	store     *sessionmocks.Store
+	auth      *appauth.AuthContext
+	bodyLimit int
+}
+
+func withBodyLimit(limit int) sessionAppOption {
+	return func(c *sessionAppConfig) { c.bodyLimit = limit }
 }
 
 func withAuth(authCtx *appauth.AuthContext) sessionAppOption {
@@ -88,7 +94,7 @@ func newSessionApp(t *testing.T, gw *domain.Gateway, opts ...sessionAppOption) (
 	mw := middleware.NewSessionMiddleware(slog.New(slog.NewTextHandler(io.Discard, nil)), finder, store)
 
 	capt := &sessionCapture{}
-	app := fiber.New()
+	app := fiber.New(fiber.Config{BodyLimit: cfg.bodyLimit})
 	if gw != nil {
 		app.Use(func(c *fiber.Ctx) error {
 			ctx := appconsumer.WithGatewayID(c.UserContext(), gwID)
@@ -125,7 +131,13 @@ func doPathRequest(t *testing.T, app *fiber.App, path, body string, headers map[
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := app.Test(req)
+	return sendRequest(t, app, req, 1000)
+}
+
+// sendRequest answers req within timeoutMs.
+func sendRequest(t *testing.T, app *fiber.App, req *http.Request, timeoutMs int) *http.Response {
+	t.Helper()
+	resp, err := app.Test(req, timeoutMs)
 	require.NoError(t, err)
 	require.Equal(t, fiber.StatusOK, resp.StatusCode)
 	return resp
@@ -493,4 +505,113 @@ func TestSession_BodyFieldBeatsResponsesConversation(t *testing.T) {
 	app, capt := newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "user_session"}))
 	doPathRequest(t, app, pathResponses, `{"user_session":"sess-body","conversation":"conv_abc123"}`, nil)
 	require.Equal(t, "sess-body", capt.effective)
+}
+
+func TestSession_BodyLookupCoversLargeBodies(t *testing.T) {
+	filler := strings.Repeat("a", 9<<20)
+	body := `{"input":[{"role":"user","content":"` + filler + `"}],"conversation":{"id":"conv_large1"},"user_session":"sess-large"}`
+
+	app, capt := newSessionApp(t, gatewayWithSession(nil), withBodyLimit(16<<20))
+	doPathRequest(t, app, pathResponses, body, nil)
+	require.Equal(t, "conv_large1", capt.effective)
+
+	app, capt = newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "user_session"}), withBodyLimit(16<<20))
+	doRequest(t, app, body, nil)
+	require.Equal(t, "sess-large", capt.effective)
+}
+
+func TestSession_BodyLookupStopsAtTheProxyBodyLimit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds bodies of the proxy's 128 MiB limit")
+	}
+	gw := gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "user_session"})
+	prefix, suffix := `{"user_session":"sess-limit","pad":"`, `"}`
+	for _, tt := range []struct {
+		name string
+		size int
+		want bool
+	}{
+		{name: "at the limit", size: config.ProxyRequestBodyLimit, want: true},
+		{name: "past it", size: config.ProxyRequestBodyLimit + 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := prefix + strings.Repeat("p", tt.size-len(prefix)-len(suffix)) + suffix
+			app, capt := newSessionApp(t, gw, withBodyLimit(2*config.ProxyRequestBodyLimit))
+			req := httptest.NewRequest(fiber.MethodPost, pathChatCompletions, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			sendRequest(t, app, req, 60_000) // a body this size takes seconds under -race
+			require.Equal(t, tt.want, capt.effective == "sess-limit")
+		})
+	}
+}
+
+func TestSession_BodyFieldTooLargeForAnIDIsNotRead(t *testing.T) {
+	huge := strings.Repeat("x", 64<<10+1)
+	app, capt := newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "user_session"}))
+	doRequest(t, app, `{"user_session":"`+huge+`"}`, nil)
+	require.True(t, capt.generated())
+
+	app, capt = newSessionApp(t, gatewayWithSession(nil))
+	doPathRequest(t, app, pathResponses, `{"conversation":{"id":"conv_abc123","pad":"`+huge+`"},"input":"hi"}`, nil)
+	require.True(t, capt.generated(), "a conversation object past the bound is not decoded")
+
+	const object = `{"id":"conv_abc123","pad":""}`
+	app, capt = newSessionApp(t, gatewayWithSession(nil))
+	doPathRequest(t, app, pathResponses, `{"conversation":{"id":"conv_abc123","pad":"`+huge[:64<<10-len(object)]+`"},"input":"hi"}`, nil)
+	require.Equal(t, "conv_abc123", capt.effective, "a value of exactly the bound is read")
+	app, capt = newSessionApp(t, gatewayWithSession(nil))
+	doPathRequest(t, app, pathResponses, `{"conversation":{"id":"conv_abc123","pad":"`+huge[:64<<10-len(object)+1]+`"},"input":"hi"}`, nil)
+	require.True(t, capt.generated(), "nor one byte past it")
+
+	app, capt = newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "user_session"}))
+	doRequest(t, app, `{"user_session":"sess-first","user_session":"`+huge+`"}`, nil)
+	require.True(t, capt.generated(), "a repeated key keeps its last value, even one too large to read")
+}
+
+func TestSession_BodyParamNameIsMatchedLiterally(t *testing.T) {
+	app, capt := newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "meta.session"}))
+	doRequest(t, app, `{"meta":{"session":"nested"},"meta.session":"sess-literal"}`, nil)
+	require.Equal(t, "sess-literal", capt.effective)
+
+	app, capt = newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "meta.session"}))
+	doRequest(t, app, `{"meta":{"session":"nested"}}`, nil)
+	require.True(t, capt.generated(), "a dotted name is one key, not a path")
+}
+
+func TestSession_RepeatedBodyKeyKeepsItsLastValue(t *testing.T) {
+	app, capt := newSessionApp(t, gatewayWithSession(nil))
+	doPathRequest(t, app, pathResponses, `{"conversation":"conv_first1","input":"hi","conversation":"conv_last1"}`, nil)
+	require.Equal(t, "conv_last1", capt.effective)
+}
+
+func TestSession_EscapedBodyKeyMatches(t *testing.T) {
+	app, capt := newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "session_id"}))
+	doRequest(t, app, `{"session\u005fid":"sess-escaped"}`, nil)
+	require.Equal(t, "sess-escaped", capt.effective)
+}
+
+func TestSession_InvalidJSONBodyIsIgnored(t *testing.T) {
+	for _, body := range []string{
+		`{"session_id":"sess-body",`,
+		`{"session_id":"sess-body",}`,
+		`{"session_id":"sess-body","x":{"a":}}`,
+		`{"session_id":"sess-body","x":[1,,2]}`,
+		`{"session_id":"sess-body","x":1abc}`,
+		`{"session_id":"sess-body","x":"\q"}`,
+	} {
+		app, capt := newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "session_id"}))
+		doRequest(t, app, body, nil)
+		require.True(t, capt.generated(), "%s is not valid JSON", body)
+	}
+}
+
+func TestSession_BodyWithTrailingBytesYieldsNoFields(t *testing.T) {
+	for _, body := range []string{`{"session_id":"sess-body"} trailing`, `{"session_id":"sess-body"} {"session_id":"other"}`} {
+		app, capt := newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "session_id"}))
+		doRequest(t, app, body, nil)
+		require.True(t, capt.generated(), "%s is not one JSON object", body)
+	}
+	app, capt := newSessionApp(t, gatewayWithSession(&domain.SessionConfig{Enabled: boolPtr(true), BodyParamName: "session_id"}))
+	doRequest(t, app, " {\"session_id\":\"sess-body\"}\n", nil)
+	require.Equal(t, "sess-body", capt.effective, "whitespace around it is fine")
 }

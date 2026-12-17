@@ -976,3 +976,61 @@ func TestAssociator_DetachAuth_ReadsOnlyTheConsumerSummary(t *testing.T) {
 		})
 	}
 }
+
+func TestAssociator_AuthLinks_UserTokenOnlyOnApplicationConsumers(t *testing.T) {
+	t.Parallel()
+	gwID := ids.New[ids.GatewayKind]()
+	for _, tc := range []struct {
+		name      string
+		audience  domain.Audience
+		userToken bool
+		wantErr   error
+	}{
+		{name: "user token on an application consumer", userToken: true},
+		{name: "user token on a personal consumer", audience: domain.AudiencePersonal, userToken: true, wantErr: commonerrors.ErrForbidden},
+		{name: "console on an application consumer"},
+		{name: "console on a personal consumer", audience: domain.AudiencePersonal},
+	} {
+		for _, op := range []string{"attach", "detach"} {
+			t.Run(tc.name+" "+op, func(t *testing.T) {
+				t.Parallel()
+				cons := &domain.Consumer{ID: ids.New[ids.ConsumerKind](), GatewayID: gwID, Type: domain.TypeLLM, Audience: tc.audience}
+				au := &authdomain.Auth{ID: ids.New[ids.AuthKind](), GatewayID: gwID, Type: authdomain.TypeAPIKey}
+				var link *domain.AuthLink
+				if tc.audience == domain.AudiencePersonal {
+					au.OwnerID = "alice"
+					link = &domain.AuthLink{Level: domain.GrantLevelUser, Priority: 1, GrantedAt: time.Date(2026, time.October, 1, 9, 0, 0, 0, time.UTC)}
+				}
+				repo := repomocks.NewRepository(t)
+				links := repomocks.NewLinkReader(t)
+				links.EXPECT().FindSummaryByID(mock.Anything, cons.ID).Return(cons, nil).Once()
+				authRepo := authmocks.NewRepository(t)
+				publisher := cachemocks.NewEventPublisher(t)
+				if tc.wantErr == nil {
+					if op == "attach" {
+						authRepo.EXPECT().FindByID(mock.Anything, au.ID).Return(au, nil).Once()
+						repo.EXPECT().AttachAuth(mock.Anything, cons.ID, au.ID, link).Return(nil).Once()
+					} else {
+						repo.EXPECT().DetachAuth(mock.Anything, cons.ID, au.ID).Return(nil).Once()
+					}
+					publisher.EXPECT().Publish(mock.Anything, event.InvalidateGatewayDataEvent{GatewayID: gwID.String()}).Return(nil).Once()
+				}
+				a := newAssociator(repo, links, backendmocks.NewRepository(t), authRepo, policymocks.NewRepository(t), publisher)
+				ctx := context.Background()
+				if tc.userToken {
+					ctx = appconsumer.WithUserScoped(ctx)
+				}
+
+				var err error
+				if op == "attach" {
+					err = a.AttachAuth(ctx, gwID, cons.ID, au.ID, link)
+				} else {
+					err = a.DetachAuth(ctx, gwID, cons.ID, au.ID)
+				}
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("%s = %v, want %v", op, err, tc.wantErr)
+				}
+			})
+		}
+	}
+}

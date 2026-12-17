@@ -22,11 +22,13 @@ import (
 	diagnosticshttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/diagnostics"
 	proxyhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/proxy"
 	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
+	appgateway "github.com/NeuralTrust/TrustGate/pkg/app/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
 	"github.com/NeuralTrust/TrustGate/pkg/container"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/o11y"
 	"github.com/NeuralTrust/TrustGate/pkg/server"
 	"github.com/NeuralTrust/TrustGate/pkg/server/router"
+	"github.com/gofiber/fiber/v2"
 	"go.uber.org/dig"
 )
 
@@ -52,11 +54,25 @@ func proxyTransport(m proxyMiddlewares) *middleware.Transport {
 		m.AccessLog,
 		m.Auth,
 		m.HybridGatewayGuard,
+		server.NewDeferredBodyMiddleware(bodyTenant),
 		m.Session,
 		m.Metrics,
 		m.UsageGuard,
 		m.TrafficLabels,
 	)
+}
+
+// bodyTenant names who owns an authenticated proxy request for the body
+// budget: its gateway's tenant, or the gateway itself when it has none.
+func bodyTenant(c *fiber.Ctx) string {
+	gw, ok := appgateway.FromContext(c.UserContext())
+	if !ok || gw == nil {
+		return ""
+	}
+	if tenant := gw.TenantID(); tenant != "" {
+		return tenant
+	}
+	return "gateway:" + gw.ID.String()
 }
 
 type proxyRouterParams struct {

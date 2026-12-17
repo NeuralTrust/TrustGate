@@ -4526,6 +4526,12 @@ definitions:
     properties:
       body:
         type: string
+      body_omitted:
+        description: |-
+          BodyOmitted is set when the request had a body too large to carry, so
+          Body, Preview and what is read from them are absent although the
+          request had them.
+        type: boolean
       headers:
         additionalProperties:
           items:
@@ -6193,7 +6199,8 @@ paths:
       - auths
   /v1/gateways/{gateway_id}/auths/{id}:
     delete:
-      description: Deletes an auth from a gateway.
+      description: Deletes an auth from a gateway. A user token may delete a personal
+        key only when it is its own.
       parameters:
       - description: Gateway id
         format: uuid
@@ -6218,6 +6225,10 @@ paths:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "401":
           description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
+        "403":
+          description: Forbidden
           schema:
             $ref: '#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody'
         "404":

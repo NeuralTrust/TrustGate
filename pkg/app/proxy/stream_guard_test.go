@@ -2569,6 +2569,27 @@ func TestStreamGuard_ADisconnectEvaluatesTheFinalBlock(t *testing.T) {
 	require.Equal(t, runner.calls, runner.closings[0].Report.GuardCalls)
 }
 
+// TestStreamGuard_ADisconnectPublishesWhatTheFinalBlockFound: the final block is
+// evaluated after the aggregate was captured, so what only it finds has to be
+// added, and what an earlier block already reported is not counted again.
+func TestStreamGuard_ADisconnectPublishesWhatTheFinalBlockFound(t *testing.T) {
+	t.Parallel()
+	early := appplugins.StreamFinding{Entry: "p", Fingerprint: "early"}
+	late := appplugins.StreamFinding{Entry: "p", Fingerprint: "late"}
+	runner := &scriptedRunner{}
+	runner.probe = func() {
+		runner.outcome = &appplugins.SegmentOutcome{Fingerprints: []appplugins.StreamFinding{early}}
+		if runner.segments[len(runner.segments)-1].Final {
+			runner.outcome = &appplugins.SegmentOutcome{Fingerprints: []appplugins.StreamFinding{early, late}}
+		}
+	}
+	g := abortedGuard(t, runner, textStreamLines("a1", "b2", "c3", "d4", "e5"), 6)
+
+	require.Len(t, runner.closings, 1)
+	require.Equal(t, []appplugins.StreamFinding{early, late}, runner.closings[0].Findings)
+	require.Equal(t, []appplugins.StreamFinding{early}, g.findings, "the detached call leaves the guard's own set alone")
+}
+
 // TestStreamGuard_ANormalCompletionKeepsItsSingleFinal guards the other side:
 // a stream that reached its terminal event already evaluated its final block,
 // and a client that leaves while it is being released must not add a second.
