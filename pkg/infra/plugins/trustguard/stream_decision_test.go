@@ -43,6 +43,13 @@ func reportAnswer() GuardResponse {
 	return GuardResponse{Status: statusReport, Findings: []GuardFinding{pii}}
 }
 
+func reportOf(signal string, confidence float64) streamBlock {
+	resp := reportAnswer()
+	resp.Findings[0].Signal.Type = signal
+	resp.Findings[0].Signal.Confidence = confidence
+	return streamBlock{resp: resp}
+}
+
 func blockAnswer() GuardResponse {
 	return GuardResponse{Status: statusBlock, Findings: []GuardFinding{injectionFinding()}}
 }
@@ -66,7 +73,10 @@ type streamBlock struct {
 // runStream drives the blocks through the real executor, which is what decides
 // who authored a cut and how many blocks a policy masked, and returns the span
 // the stream left.
-func runStream(t *testing.T, mode policy.Mode, settings map[string]any, blocks []streamBlock) trace.PluginAttrs {
+//
+// clientLeft closes it as a client that left before the last block does: that
+// block is still inspected, but whatever it decides cuts nothing.
+func runStream(t *testing.T, mode policy.Mode, settings map[string]any, blocks []streamBlock, clientLeft bool) trace.PluginAttrs {
 	t.Helper()
 	g := &segmentGuard{}
 	p := newTestPlugin(t, adapter.NewRegistry(), newSegmentServer(t, g).URL)
@@ -105,7 +115,7 @@ func runStream(t *testing.T, mode policy.Mode, settings map[string]any, blocks [
 				findings = append(findings, finding)
 			}
 		}
-		if outcome.Block {
+		if outcome.Block && !clientLeft {
 			require.Equal(t, len(blocks), seq, "the stream was cut before its last block")
 			report.CutAtEval, report.FinalPass = seq, false
 		}
@@ -138,6 +148,9 @@ func TestStreamDecisionIsTheStrongestActionOfTheStream(t *testing.T) {
 	masked := streamBlock{resp: maskAnswer()}
 	blocked := streamBlock{resp: blockAnswer()}
 	failed := streamBlock{httpStatus: http.StatusServiceUnavailable}
+	limited := streamBlock{httpStatus: http.StatusTooManyRequests}
+	unappliable := streamBlock{resp: maskAnswer()}
+	unappliable.resp.TransformedPayload = nil
 	tooLarge := streamBlock{httpStatus: http.StatusRequestEntityTooLarge}
 	closed := streamingSettings(nil)
 	closed["failure_mode"] = "closed"
@@ -151,6 +164,7 @@ func TestStreamDecisionIsTheStrongestActionOfTheStream(t *testing.T) {
 		wantLabel      string
 		wantFindings   int
 		wantFailedOpen bool
+		clientLeft     bool
 	}{
 		{name: "clean", mode: policy.ModeEnforce, blocks: []streamBlock{clean, clean}, wantDecision: "allowed"},
 		{name: "a control in Monitor", mode: policy.ModeEnforce, blocks: []streamBlock{clean, reported, reported},
@@ -177,6 +191,21 @@ func TestStreamDecisionIsTheStrongestActionOfTheStream(t *testing.T) {
 			blocks: []streamBlock{clean, tooLarge}, wantDecision: "failed_closed"},
 		{name: "an observing policy reports a block it does not make", mode: policy.ModeObserve,
 			blocks: []streamBlock{clean, blocked, blocked}, wantDecision: "reported", wantLabel: "prompt_injection", wantFindings: 1},
+		{name: "the most confident finding names the stream, when it comes last", mode: policy.ModeEnforce,
+			blocks: []streamBlock{reportOf("pii", 0.2), reportOf("toxicity", 0.9)}, wantDecision: "reported", wantLabel: "toxicity", wantFindings: 2},
+		{name: "the most confident finding names the stream, when it comes first", mode: policy.ModeEnforce,
+			blocks: []streamBlock{reportOf("pii", 0.9), reportOf("toxicity", 0.2)}, wantDecision: "reported", wantLabel: "pii", wantFindings: 2},
+		{name: "a mask that cannot be applied", mode: policy.ModeEnforce, blocks: []streamBlock{clean, unappliable},
+			wantDecision: "block", wantLabel: "secret"},
+		{name: "a plan limit", mode: policy.ModeEnforce, blocks: []streamBlock{clean, limited}, wantDecision: "block"},
+		{name: "a plan limit after a mask that was applied", mode: policy.ModeEnforce, blocks: []streamBlock{masked, limited},
+			wantDecision: "block"},
+		{name: "a block answered after the client left", mode: policy.ModeEnforce, clientLeft: true,
+			blocks: []streamBlock{clean, blocked}, wantDecision: "reported", wantLabel: "prompt_injection"},
+		{name: "a mask that cannot be applied after the client left", mode: policy.ModeEnforce, clientLeft: true,
+			blocks: []streamBlock{clean, unappliable}, wantDecision: "reported", wantLabel: "secret"},
+		{name: "Monitor, then a block answered after the client left", mode: policy.ModeEnforce, clientLeft: true,
+			blocks: []streamBlock{reported, blocked}, wantDecision: "reported", wantLabel: "prompt_injection", wantFindings: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -185,7 +214,7 @@ func TestStreamDecisionIsTheStrongestActionOfTheStream(t *testing.T) {
 			if settings == nil {
 				settings = streamingSettings(nil)
 			}
-			attrs := runStream(t, tt.mode, settings, tt.blocks)
+			attrs := runStream(t, tt.mode, settings, tt.blocks, tt.clientLeft)
 
 			assert.Equal(t, tt.wantDecision, attrs.Decision)
 			assert.Equal(t, tt.wantLabel, attrs.ScoreLabel)
@@ -228,7 +257,7 @@ func TestStreamedAndBufferedResponsesRecordTheSameDecision(t *testing.T) {
 				}
 				buffered := span.PluginAttrsCopy()
 
-				streamed := runStream(t, mode, streamingSettings(nil), []streamBlock{{resp: answer}})
+				streamed := runStream(t, mode, streamingSettings(nil), []streamBlock{{resp: answer}}, false)
 
 				assert.Equal(t, buffered.Decision, streamed.Decision)
 				assert.Equal(t, buffered.ScoreLabel, streamed.ScoreLabel)

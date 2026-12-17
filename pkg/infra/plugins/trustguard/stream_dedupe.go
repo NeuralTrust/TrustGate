@@ -40,18 +40,16 @@ const (
 //
 // Only a finding that leaves the text as it was contributes: every finding of an
 // alert-only policy, and in enforce the ones TrustGuard answers with report, as
-// a control in Monitor does. In enforce the rest never come back to be
-// deduplicated. A blocking verdict stops the stream, so there
-// is no later block to see it again. A transforming one keeps the stream
-// running, but the guard rewrites the masked span into the accumulated buffer
-// in place, so every later block carries the masked text and the flagged bytes
-// the finding was raised on are no longer in front of the engine. Where that
-// rewrite cannot land the guard cuts, and there is again no later block. A key
-// enforce would never read a second time is dead weight on the path that is
-// holding a client's bytes. Alert-only is the opposite — it keeps calling over
-// a cumulative payload, so the same finding comes back on every later block —
-// and it is the mode a policy is evaluated in before it is switched on, which
-// is why the noise there is worth removing.
+// a control in Monitor does. The plugin keeps calling over a cumulative payload,
+// so the same finding comes back on every later block.
+//
+// The rest never come back to be deduplicated. A blocking verdict stops the
+// stream, so there is no later block to see it again. A transforming one keeps
+// the stream running, but the guard rewrites the masked span into the
+// accumulated buffer in place, so every later block carries the masked text.
+// Where that rewrite cannot land the guard cuts, and there is again no later
+// block. A key nobody would read a second time is dead weight on the path that
+// is holding a client's bytes.
 func streamFingerprints(mode policy.Mode, resp *GuardResponse) ([]string, int) {
 	if appplugins.Blocks(mode) && classifyGuardStatus(resp.Status) != guardStatusReport {
 		return nil, 0
