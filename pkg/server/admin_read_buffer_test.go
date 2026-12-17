@@ -27,7 +27,7 @@ import (
 	"github.com/valyala/fasthttp/fasthttputil"
 )
 
-func TestAdminServerAcceptsAMaxSizeBearerToken(t *testing.T) {
+func TestAdminServerAcceptsA32KiBBearerToken(t *testing.T) {
 	for plane, want := range map[string]int{"admin": fiber.StatusOK, "proxy": fiber.StatusRequestHeaderFieldsTooLarge} {
 		t.Run(plane, func(t *testing.T) {
 			app := NewBaseServer(plane, ":0", config.ServerConfig{}, slog.New(slog.DiscardHandler)).Router
@@ -39,7 +39,7 @@ func TestAdminServerAcceptsAMaxSizeBearerToken(t *testing.T) {
 			req := fasthttp.AcquireRequest()
 			resp := fasthttp.AcquireResponse()
 			req.SetRequestURI("http://x/")
-			req.Header.Set("Authorization", "Bearer "+strings.Repeat("a", 8192))
+			req.Header.Set("Authorization", "Bearer "+strings.Repeat("a", 32*1024))
 			c := &fasthttp.Client{Dial: func(string) (net.Conn, error) { return ln.Dial() }}
 			require.NoError(t, c.Do(req, resp))
 			require.Equal(t, want, resp.StatusCode())

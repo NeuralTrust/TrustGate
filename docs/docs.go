@@ -5530,6 +5530,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
                     },
+                    "403": {
+                        "description": "A user token without mcp:read asking for a sub other than its own",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -5811,7 +5817,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "user_header_values sent for someone other than the signed-in caller",
+                        "description": "user_header_values sent for someone other than the signed-in caller, or principal_sub is not the caller of a user token",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }

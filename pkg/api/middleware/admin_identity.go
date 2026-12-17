@@ -46,6 +46,8 @@ type AdminIdentity struct {
 	Subject   string
 	Email     string
 	Scopes    []string
+	// Groups are the directory groups a user token carries; never set for other callers.
+	Groups []string
 	// UserScoped marks a user token that carries its own scope grants (the
 	// ES256 token). Its scopes are enforced; console users are not scoped.
 	UserScoped bool
@@ -95,6 +97,21 @@ func (i AdminIdentity) HasScope(scope string) bool {
 // implies write and write implies read.
 func (i AdminIdentity) AllowsScope(scope string) bool {
 	return i.UserScoped && grantsScope(i.Scopes, scope)
+}
+
+// IsUserToken reports whether the caller is a person signed in with a user token.
+func (i AdminIdentity) IsUserToken() bool {
+	return i.UserScoped && !i.ServiceToken
+}
+
+// IsTenantServiceToken reports whether the caller is a tenant ES256 service token, which carries user scopes.
+func (i AdminIdentity) IsTenantServiceToken() bool {
+	return i.UserScoped && i.ServiceToken
+}
+
+// HoldsStoreSelf reports whether a user token holds store:self.
+func (i AdminIdentity) HoldsStoreSelf() bool {
+	return i.IsUserToken() && i.AllowsScope(ScopeStoreSelf)
 }
 
 // StoreAdminIdentity publishes the identity for downstream middleware and
