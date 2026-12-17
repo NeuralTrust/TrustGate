@@ -202,6 +202,8 @@ func TestStreamDecisionIsTheStrongestActionOfTheStream(t *testing.T) {
 			wantDecision: "block"},
 		{name: "a block answered after the client left", mode: policy.ModeEnforce, clientLeft: true,
 			blocks: []streamBlock{clean, blocked}, wantDecision: "reported", wantLabel: "prompt_injection"},
+		{name: "a mask that cannot be applied after the client left", mode: policy.ModeEnforce, clientLeft: true,
+			blocks: []streamBlock{clean, unappliable}, wantDecision: "reported", wantLabel: "secret"},
 		{name: "Monitor, then a block answered after the client left", mode: policy.ModeEnforce, clientLeft: true,
 			blocks: []streamBlock{reported, blocked}, wantDecision: "reported", wantLabel: "prompt_injection", wantFindings: 1},
 	}

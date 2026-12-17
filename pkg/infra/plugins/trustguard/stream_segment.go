@@ -593,19 +593,16 @@ type streamDetection struct {
 type streamVerdicts map[string]streamDetection
 
 // reported says TrustGuard found something that changed nothing for the client.
-// Only a stream that was not cut asks, so a blocking verdict counts: it came
-// after the client had left, and there was nothing left to cut.
-func (v streamVerdicts) reported() bool {
-	_, reported := v[decisionReported]
-	_, blocked := v[decisionBlocked]
-	return reported || blocked
-}
+// Only a stream that was neither cut nor masked asks, so any verdict counts: one
+// that would have done either came after the client had left.
+func (v streamVerdicts) reported() bool { return len(v) > 0 }
 
 // detectionOf returns the detection behind the decision the stream closed with.
 // A mask that could not be applied cuts the stream on its own block and closes
-// it as blocked, so it explains that cut and not a later one, as a plan limit is.
-// A blocking verdict that cut nothing closes it as reported, and outranks what a
-// control in Monitor found.
+// it as blocked, so it explains that cut and not one on a later block, as a plan
+// limit is. A tool call the gateway refuses before the next block reads the same.
+// A block or a mask that reached nobody closes the stream as reported, and
+// outranks what a control in Monitor found.
 func (v streamVerdicts) detectionOf(decision string, cutAtEval int) (streamDetection, bool) {
 	if !scoreLabelWorthy(decision) {
 		return streamDetection{}, false
@@ -614,8 +611,12 @@ func (v streamVerdicts) detectionOf(decision string, cutAtEval int) (streamDetec
 	if mask := v[decisionTransformed]; decision == decisionBlocked && found.label == "" && mask.lastSeq == cutAtEval {
 		found = mask
 	}
-	if blocked := v[decisionBlocked]; decision == decisionReported && blocked.label != "" {
-		found = blocked
+	if decision == decisionReported {
+		for _, stronger := range []string{decisionTransformed, decisionBlocked} {
+			if v[stronger].label != "" {
+				found = v[stronger]
+			}
+		}
 	}
 	return found, found.label != ""
 }
