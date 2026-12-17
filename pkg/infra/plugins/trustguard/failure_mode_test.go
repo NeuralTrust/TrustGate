@@ -209,8 +209,8 @@ const (
 	htmlUnavailableBody         = "<html><body><h1>503 Service Unavailable</h1></body></html>"
 )
 
-// guardAnswering is a TrustGuard whose evaluate answers status with raw as is,
-// the way TrustGuard itself or a proxy in front of it would.
+// guardAnswering is a TrustGuard whose evaluate answers status with raw as the
+// body, standing in for TrustGuard itself or a proxy in front of it.
 func guardAnswering(status int, raw string) func(t *testing.T) *Plugin {
 	return func(t *testing.T) *Plugin {
 		f := &fakeGuard{preflight: func(GuardRequest) (int, string) { return status, raw }}
@@ -300,12 +300,13 @@ func TestInspectSegmentFailureModeOnAvailabilityFailures(t *testing.T) {
 		name   string
 		status int
 		raw    []byte
+		reason string
 	}{
-		{"500", http.StatusInternalServerError, nil},
-		{"502", http.StatusBadGateway, nil},
-		{"entitlements 503", http.StatusServiceUnavailable, []byte(entitlementsUnavailableBody)},
-		{"empty 503", http.StatusServiceUnavailable, []byte{}},
-		{"html 503", http.StatusServiceUnavailable, []byte(htmlUnavailableBody)},
+		{"500", http.StatusInternalServerError, nil, failureReasonTransport},
+		{"502", http.StatusBadGateway, nil, failureReasonTransport},
+		{"entitlements 503", http.StatusServiceUnavailable, []byte(entitlementsUnavailableBody), failureReasonEntitlementsUnavailable},
+		{"empty 503", http.StatusServiceUnavailable, []byte{}, failureReasonTransport},
+		{"html 503", http.StatusServiceUnavailable, []byte(htmlUnavailableBody), failureReasonTransport},
 	} {
 		for _, tc := range []struct {
 			mode string
@@ -322,8 +323,10 @@ func TestInspectSegmentFailureModeOnAvailabilityFailures(t *testing.T) {
 				g := &segmentGuard{status: answer.status, rawBody: answer.raw}
 				p := newTestPlugin(t, adapter.NewRegistry(), newSegmentServer(t, g).URL)
 				set := withFailureMode(streamingSettings(nil), tc.mode)
-				verdict, err := p.InspectSegment(segmentTraceContext(), execInput(policy.StagePreResponse, tc.pm, set, segmentRequest(), nil),
-					appplugins.StreamSegment{Seq: 1, Accumulated: "Hello world"})
+				event, span := newEvent()
+				in := execInputWithEvent(policy.StagePreResponse, tc.pm, set, segmentRequest(), nil, event)
+				ctx := segmentTraceContext()
+				verdict, err := p.InspectSegment(ctx, in, appplugins.StreamSegment{Seq: 1, Accumulated: "Hello world"})
 				require.NoError(t, err)
 				require.NotNil(t, verdict)
 				assert.Equal(t, tc.cut, verdict.Block)
@@ -331,7 +334,15 @@ func TestInspectSegmentFailureModeOnAvailabilityFailures(t *testing.T) {
 					assert.Equal(t, appplugins.TypeGuardrailInputUninspectable, verdict.Type)
 					require.NotNil(t, verdict.Failure)
 					assert.Equal(t, appplugins.FailureClassAvailability, verdict.Failure.Class, "the class stays the real one")
+					assert.Equal(t, appplugins.FailureTransport, verdict.Failure.Reason)
+					return
 				}
+
+				_, err = p.InspectSegment(ctx, in, appplugins.StreamSegment{Seq: 2, Closing: true, Report: appplugins.StreamReport{Evals: 1}})
+				require.NoError(t, err)
+				extras, ok := span.PluginAttrsCopy().Extras.(guardData)
+				require.True(t, ok)
+				assert.Equal(t, answer.reason, extras.FailureReason)
 			})
 		}
 	}

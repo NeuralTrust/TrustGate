@@ -277,12 +277,7 @@ func TestGuardClassifiesServiceUnavailable(t *testing.T) {
 			require.Error(t, err)
 			assert.Equal(t, tc.reason, reasonOfError(context.Background(), err))
 			var unavailable *entitlementsUnavailableError
-			if tc.reason == failureReasonEntitlementsUnavailable {
-				require.ErrorAs(t, err, &unavailable)
-				assert.Equal(t, tc.body, string(unavailable.body), "the body is kept for the operator's log")
-				return
-			}
-			assert.False(t, errors.As(err, &unavailable))
+			assert.Equal(t, tc.reason == failureReasonEntitlementsUnavailable, errors.As(err, &unavailable))
 		})
 	}
 }

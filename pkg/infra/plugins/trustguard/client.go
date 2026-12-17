@@ -116,12 +116,10 @@ func (e *rateLimitedError) reason() string {
 // of TrustGuard, is a transport failure. The plugin records the failure and
 // continues: the buffered leg forwards the request, and a streamed block is
 // allowed.
-type entitlementsUnavailableError struct {
-	body []byte
-}
+type entitlementsUnavailableError struct{}
 
 func (e *entitlementsUnavailableError) Error() string {
-	return "trustguard: rate limit entitlements unavailable"
+	return "trustguard: " + entitlementsUnavailableMessage
 }
 
 // authRejectedError is returned when TrustGuard deliberately refuses the
@@ -267,7 +265,7 @@ func (c *client) Guard(ctx context.Context, baseURL, token, traceID string, body
 		return nil, &attachmentRejectedError{}
 	}
 	if res.StatusCode == http.StatusServiceUnavailable && isEntitlementsUnavailable(raw) {
-		return nil, &entitlementsUnavailableError{body: append([]byte(nil), raw...)}
+		return nil, &entitlementsUnavailableError{}
 	}
 	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
 		return nil, fmt.Errorf("trustguard: unexpected status %d", res.StatusCode)
