@@ -145,6 +145,9 @@ func (a *associator) AttachAuth(ctx context.Context, gatewayID ids.GatewayID, co
 	if err != nil {
 		return err
 	}
+	if err := refuseUserTokenOnPersonal(ctx, cons); err != nil {
+		return err
+	}
 	au, err := a.authInGateway(ctx, gatewayID, authID)
 	if err != nil {
 		return err
@@ -165,6 +168,9 @@ func (a *associator) AttachAuth(ctx context.Context, gatewayID ids.GatewayID, co
 func (a *associator) DetachAuth(ctx context.Context, gatewayID ids.GatewayID, consumerID ids.ConsumerID, authID ids.AuthID) error {
 	cons, err := a.consumerSummaryInGateway(ctx, gatewayID, consumerID)
 	if err != nil {
+		return err
+	}
+	if err := refuseUserTokenOnPersonal(ctx, cons); err != nil {
 		return err
 	}
 	if err := a.repo.DetachAuth(ctx, consumerID, authID); err != nil {
@@ -256,6 +262,15 @@ func (a *associator) DetachPolicy(ctx context.Context, gatewayID ids.GatewayID, 
 // consumerSummaryInGateway reads only the identity, gateway, type, audience and
 // active flag of a consumer: its registries, policies, model policies and auth
 // ids come back empty, so no rule here may read them.
+// refuseUserTokenOnPersonal keeps personal keys with the console: a user token
+// may link keys only on application consumers.
+func refuseUserTokenOnPersonal(ctx context.Context, cons *domain.Consumer) error {
+	if cons.IsPersonal() && UserScopedFromContext(ctx) {
+		return fmt.Errorf("a user token cannot link keys to a personal consumer: %w", commonerrors.ErrForbidden)
+	}
+	return nil
+}
+
 func (a *associator) consumerSummaryInGateway(ctx context.Context, gatewayID ids.GatewayID, consumerID ids.ConsumerID) (*domain.Consumer, error) {
 	cons, err := a.links.FindSummaryByID(ctx, consumerID)
 	if err != nil {

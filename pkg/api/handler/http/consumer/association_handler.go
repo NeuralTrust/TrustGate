@@ -16,12 +16,14 @@ package consumer
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/consumer/request"
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/consumer/response"
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
+	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
 	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	apppolicy "github.com/NeuralTrust/TrustGate/pkg/app/policy"
 	commonerrors "github.com/NeuralTrust/TrustGate/pkg/common/errors"
@@ -143,10 +145,19 @@ func (h *AssociationHandler) AttachAuth(c *fiber.Ctx) error {
 	if err != nil {
 		return httpio.WriteError(c, err)
 	}
-	if err := h.associator.AttachAuth(c.UserContext(), gatewayID, consumerID, authID, link); err != nil {
+	if err := h.associator.AttachAuth(userScopedContext(c), gatewayID, consumerID, authID, link); err != nil {
 		return httpio.WriteError(c, err)
 	}
 	return httpio.WriteNoContent(c)
+}
+
+// userScopedContext is the request context, marked when a user token made it.
+func userScopedContext(c *fiber.Ctx) context.Context {
+	ctx := c.UserContext()
+	if middleware.AdminIdentityFromContext(c).UserScoped {
+		return appconsumer.WithUserScoped(ctx)
+	}
+	return ctx
 }
 
 func parseAttachAuthLink(c *fiber.Ctx) (*consumerdomain.AuthLink, error) {
@@ -179,7 +190,7 @@ func (h *AssociationHandler) DetachAuth(c *fiber.Ctx) error {
 	if err != nil {
 		return httpio.WriteError(c, err)
 	}
-	if err := h.associator.DetachAuth(c.UserContext(), gatewayID, consumerID, authID); err != nil {
+	if err := h.associator.DetachAuth(userScopedContext(c), gatewayID, consumerID, authID); err != nil {
 		return httpio.WriteError(c, err)
 	}
 	return httpio.WriteNoContent(c)
