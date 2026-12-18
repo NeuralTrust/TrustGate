@@ -385,6 +385,7 @@ func TestPluginRunner_ResolvedCall_CarriesNativeBinding(t *testing.T) {
 		Exposed:    "mcp_ab12_run_query_9f8e",
 		Registry:   reg,
 		NativeTool: "run_query",
+		hints:      Tool{payload: map[string]json.RawMessage{"annotations": json.RawMessage(`{"readOnlyHint":false,"destructiveHint":true}`)}}.explicitHints(),
 		Arguments:  json.RawMessage(testToolArgs),
 	}
 	wantBody := `{"name":"mcp_ab12_run_query_9f8e","arguments":` + testToolArgs + `}`
@@ -393,6 +394,10 @@ func TestPluginRunner_ResolvedCall_CarriesNativeBinding(t *testing.T) {
 		t.Helper()
 		require.NotNil(t, in.Request)
 		assert.Equal(t, reg.ID.String(), in.Request.RegistryID)
+		require.NotNil(t, in.Request.MCPDestructiveHint)
+		assert.True(t, *in.Request.MCPDestructiveHint)
+		require.NotNil(t, in.Request.MCPReadOnlyHint)
+		assert.False(t, *in.Request.MCPReadOnlyHint)
 		assert.Equal(t, "run_query", in.Request.Metadata[infracontext.MetadataMCPTool])
 		assert.Equal(t, reg.ID.String(), in.Request.Metadata[infracontext.MetadataMCPRegistryID])
 		assert.Equal(t, "snowflake", in.Request.Metadata[infracontext.MetadataMCPRegistryName])

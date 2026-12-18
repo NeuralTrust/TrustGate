@@ -55,8 +55,18 @@ type v2Assets struct {
 type v2Attributes struct {
 	ContentType string       `json:"content_type"`
 	Stream      *GuardStream `json:"stream,omitempty"`
-	// ToolCall is the agent's id for the tool call being checked.
-	ToolCall *GuardToolCall `json:"tool,omitempty"`
+	ToolCall    *v2ToolCall  `json:"tool,omitempty"`
+}
+
+// The caller's correlation ID and the upstream declarations are independent.
+type v2ToolCall struct {
+	*GuardToolCall
+	Annotations *v2Annotations `json:"annotations,omitempty"`
+}
+
+type v2Annotations struct {
+	ReadOnly    *bool `json:"readOnlyHint,omitempty"`
+	Destructive *bool `json:"destructiveHint,omitempty"`
 }
 
 // v2Agent is the calling application: a consumer, or the synthetic one of a personal key
@@ -127,12 +137,24 @@ func toV2Request(body GuardRequest, request *infracontext.RequestContext) v2Requ
 				server.Tool = &v2Tool{Name: tool}
 			}
 		}
-		req.Attributes.ToolCall = toolCallOf(request)
+		req.Attributes.ToolCall = v2ToolCallOf(request, assets.MCPServer, body.Direction)
 	}
 	if assets != (v2Assets{}) {
 		req.Assets = &assets
 	}
 	return req
+}
+
+func v2ToolCallOf(request *infracontext.RequestContext, server *v2MCPServer, direction string) *v2ToolCall {
+	call := v2ToolCall{GuardToolCall: toolCallOf(request)}
+	if request.MCP && direction == directionInput && server != nil && server.Tool != nil &&
+		(request.MCPReadOnlyHint != nil || request.MCPDestructiveHint != nil) {
+		call.Annotations = &v2Annotations{ReadOnly: request.MCPReadOnlyHint, Destructive: request.MCPDestructiveHint}
+	}
+	if call == (v2ToolCall{}) {
+		return nil
+	}
+	return &call
 }
 
 func v2AgentOf(body GuardRequest) *v2Agent {

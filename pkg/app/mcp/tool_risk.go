@@ -26,10 +26,11 @@ const (
 // toolHints are the behaviour hints of an MCP tool's annotations. A nil field
 // is a hint the server did not declare.
 type toolHints struct {
-	ReadOnly    *bool `json:"readOnlyHint"`
-	Destructive *bool `json:"destructiveHint"`
-	Idempotent  *bool `json:"idempotentHint"`
-	OpenWorld   *bool `json:"openWorldHint"`
+	invalidTelemetry bool
+	ReadOnly         *bool `json:"readOnlyHint"`
+	Destructive      *bool `json:"destructiveHint"`
+	Idempotent       *bool `json:"idempotentHint"`
+	OpenWorld        *bool `json:"openWorldHint"`
 }
 
 func (h toolHints) declared() bool {
@@ -46,12 +47,11 @@ func (h toolHints) declared() bool {
 // destructive. The hints are the server's own claim, never verified; they
 // describe, they do not enforce.
 func (t Tool) Risk() (risk string, openWorld *bool) {
-	raw, ok := t.payload["annotations"]
-	if !ok {
-		return "", nil
-	}
-	var hints toolHints
-	if err := json.Unmarshal(raw, &hints); err != nil || !hints.declared() {
+	return t.explicitHints().risk()
+}
+
+func (hints toolHints) risk() (string, *bool) {
+	if hints.invalidTelemetry || !hints.declared() {
 		return "", nil
 	}
 	world := hints.OpenWorld == nil || *hints.OpenWorld
@@ -70,13 +70,26 @@ func (t Tool) Risk() (risk string, openWorld *bool) {
 // hint to its default. Code Mode keeps such a tool out of read-only programs:
 // a program could put what it read into the query of a web search or a fetch.
 func (t Tool) DeclaresOpenWorld() bool {
-	raw, ok := t.payload["annotations"]
-	if !ok {
-		return false
+	hints := t.explicitHints()
+	return hints.OpenWorld != nil && *hints.OpenWorld
+}
+
+func (t Tool) explicitHints() toolHints {
+	raw := t.payload["annotations"]
+	if len(raw) == 0 {
+		return toolHints{}
 	}
 	var hints toolHints
-	if err := json.Unmarshal(raw, &hints); err != nil {
-		return false
+	if json.Unmarshal(raw, &hints) == nil {
+		return hints
 	}
-	return hints.OpenWorld != nil && *hints.OpenWorld
+	// A malformed telemetry hint must not discard a valid behavior pair.
+	var pair struct {
+		ReadOnly    *bool `json:"readOnlyHint"`
+		Destructive *bool `json:"destructiveHint"`
+	}
+	if json.Unmarshal(raw, &pair) != nil {
+		return toolHints{}
+	}
+	return toolHints{ReadOnly: pair.ReadOnly, Destructive: pair.Destructive, invalidTelemetry: true}
 }

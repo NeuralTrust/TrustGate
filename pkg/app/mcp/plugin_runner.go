@@ -114,6 +114,7 @@ func replacesPayload(outcome *appplugins.StageOutcome) bool {
 // are optional: without a Registry the request context carries no binding, and
 // without a Plan the stage falls back to the consumer's unscoped plan.
 type ToolCall struct {
+	hints      toolHints
 	Exposed    string
 	Registry   *registrydomain.Registry
 	NativeTool string
@@ -432,6 +433,8 @@ func (r *PluginRunner) buildRequestContext(
 			reqCtx.MCPServerCode = call.Registry.MCPTarget.Code
 		}
 		reqCtx.MCPTool = call.NativeTool
+		reqCtx.MCPReadOnlyHint = call.hints.ReadOnly
+		reqCtx.MCPDestructiveHint = call.hints.Destructive
 		reqCtx.Metadata = map[string]interface{}{
 			infracontext.MetadataMCPTool:         call.NativeTool,
 			infracontext.MetadataMCPRegistryID:   call.Registry.ID.String(),

@@ -131,5 +131,48 @@
     "attributes": {
       "content_type": "text"
     }
+  },
+  "mcp_annotated": {
+    "payload": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "tools/call",
+      "params": {
+        "name": "update_issue",
+        "arguments": {}
+      }
+    },
+    "direction": "input",
+    "protocol": "mcp",
+    "gateway_id": "gw-1",
+    "session_id": "s-1",
+    "assets": {
+      "agent": {
+        "id": "app-1",
+        "name": "Support",
+        "audience": "internal"
+      },
+      "user": {
+        "id": "u-1",
+        "email": "ana@example.com"
+      },
+      "mcp_server": {
+        "id": "github",
+        "name": "GitHub",
+        "tool": {
+          "name": "update_issue"
+        }
+      }
+    },
+    "attributes": {
+      "content_type": "text",
+      "tool": {
+        "call_id": "call-42",
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": true
+        }
+      }
+    }
   }
 }

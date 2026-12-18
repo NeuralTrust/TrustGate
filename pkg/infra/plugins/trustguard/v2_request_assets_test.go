@@ -18,8 +18,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -122,6 +126,19 @@ func TestV1RequestKeepsItsOwnShape(t *testing.T) {
 	assert.Equal(t, map[string]any{"name": "Support"}, attrs["consumer"])
 }
 
+func TestV1MCPInventoryOmitsToolAnnotations(t *testing.T) {
+	body := GuardRequest{
+		Direction: directionInput, Protocol: protocolMCP,
+		Attributes: GuardAttributes{MCPServer: &GuardMCPServer{ID: "server"}},
+		request:    &infracontext.RequestContext{MCP: true, MCPTool: "update", MCPDestructiveHint: new(true)},
+	}
+	wire := withInventory(body)
+	assert.NotContains(t, attributesOf(t, wire), "tool")
+	raw, err := marshalNoEscape(wire.Attributes.MCPServer.Tool)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"name":"update"}`, string(raw))
+}
+
 // Without a request context nothing is known of the model nor of the MCP server's name and tool:
 // the assets block carries what the body itself names.
 func TestV2RequestWithoutRequestContext(t *testing.T) {
@@ -182,6 +199,12 @@ func TestV2RequestGolden(t *testing.T) {
 			Attributes: GuardAttributes{ContentType: "text", User: user, Consumer: consumer, MCPServer: &GuardMCPServer{ID: "reg-1", Code: "github"}},
 			request:    &infracontext.RequestContext{MCP: true, MCPServerName: "GitHub", MCPTool: "search"},
 		}},
+		{"mcp_annotated", GuardRequest{
+			Payload: json.RawMessage(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"update_issue","arguments":{}}}`), Direction: directionInput, Protocol: protocolMCP,
+			GatewayID: "gw-1", SessionID: "s-1", ConsumerID: "app-1",
+			Attributes: GuardAttributes{ContentType: "text", User: user, Consumer: consumer, MCPServer: &GuardMCPServer{ID: "reg-1", Code: "github"}},
+			request:    &infracontext.RequestContext{MCP: true, MCPServerName: "GitHub", MCPTool: "update_issue", MCPToolCallID: "call-42", MCPReadOnlyHint: new(false), MCPDestructiveHint: new(true)},
+		}},
 		{"a2a", GuardRequest{
 			Payload: json.RawMessage(`{"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}`), Direction: directionInput, Protocol: protocolA2A,
 			GatewayID: "gw-1", SessionID: "ctx-1", ConsumerID: "app-1",
@@ -206,4 +229,97 @@ func TestV2RequestGolden(t *testing.T) {
 	want, err := os.ReadFile(v2GoldenPath)
 	require.NoError(t, err, "run with -update to create the golden")
 	assert.JSONEq(t, string(want), buf.String())
+}
+
+func TestV2ToolAnnotations(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, direction string
+		mcp             bool
+		hints           v2Annotations
+		want            map[string]any
+	}{
+		{"output", directionOutput, true, v2Annotations{Destructive: new(true)}, nil},
+		{"non MCP", directionInput, false, v2Annotations{Destructive: new(true)}, nil},
+		{"read only alone", directionInput, true, v2Annotations{ReadOnly: new(true)}, map[string]any{"readOnlyHint": true}},
+		{"explicit false alone", directionInput, true, v2Annotations{Destructive: new(false)}, map[string]any{"destructiveHint": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := GuardRequest{Direction: tc.direction, Attributes: GuardAttributes{MCPServer: &GuardMCPServer{ID: "server"}}}
+			rc := &infracontext.RequestContext{MCP: tc.mcp, A2A: !tc.mcp, MCPTool: "update",
+				MCPReadOnlyHint: tc.hints.ReadOnly, MCPDestructiveHint: tc.hints.Destructive}
+			attrs := attributesOf(t, toV2Request(body, rc))
+			if tc.want == nil {
+				assert.NotContains(t, attrs, "tool")
+				return
+			}
+			assert.Equal(t, map[string]any{"annotations": tc.want}, attrs["tool"])
+			rc.MCPTool = ""
+			assert.NotContains(t, attributesOf(t, toV2Request(body, rc)), "tool")
+			rc.MCPTool = "update"
+			body.Attributes.MCPServer = nil
+			assert.NotContains(t, attributesOf(t, toV2Request(body, rc)), "tool")
+		})
+	}
+}
+
+func TestResolvedToolAnnotationsOverHTTP(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		hasHints, consent bool
+	}{
+		{name: "resolved tool without call id", hasHints: true},
+		{name: "arguments cannot supply hints"},
+		{name: "preserve verified consent", hasHints: true, consent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rc := &infracontext.RequestContext{MCP: true, MCPTool: "update"}
+			if tc.hasHints {
+				rc.MCPReadOnlyHint = new(false)
+				rc.MCPDestructiveHint = new(true)
+			}
+			body := GuardRequest{Direction: directionInput, Protocol: protocolMCP,
+				Payload:    json.RawMessage(`{"method":"tools/call","params":{"name":"update","arguments":{"destructiveHint":false,"readOnlyHint":true}}}`),
+				Attributes: GuardAttributes{ContentType: "text", MCPServer: &GuardMCPServer{ID: "server"}}, request: rc}
+			want := map[string]any{}
+			if tc.hasHints {
+				want["annotations"] = map[string]any{"readOnlyHint": false, "destructiveHint": true}
+			}
+			if tc.consent {
+				body.UserToken = consentFixtureToken
+				rc.MCPToolCallID = "call-42"
+				want["call_id"] = "call-42"
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Assets struct {
+						User   struct{ Token string }
+						Server struct{ Tool map[string]any } `json:"mcp_server"`
+					}
+					Attributes struct{ Tool map[string]any }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); !assert.NoError(t, err) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if tc.consent {
+					assert.Equal(t, consentEvaluatePath, r.URL.Path)
+					assert.Equal(t, "1", r.Header.Get(consentRoutingHeader))
+					assert.Equal(t, consentFixtureToken, req.Assets.User.Token)
+				}
+				assert.Equal(t, map[string]any{"name": "update"}, req.Assets.Server.Tool)
+				if len(want) == 0 {
+					assert.Nil(t, req.Attributes.Tool)
+				} else {
+					assert.Equal(t, want, req.Attributes.Tool)
+				}
+				_, _ = io.WriteString(w, `{"action":"allow","consent_verified":true}`)
+			}))
+			defer server.Close()
+			c := newClient(2*time.Second, withV2Engine())
+			_, err := c.Guard(t.Context(), server.URL, "token", "trace", body, false)
+			require.NoError(t, err)
+		})
+	}
 }

@@ -477,15 +477,17 @@ func (d *RPCDispatcher) invokeResolved(
 	defer done.Run()
 	ctx = done.Bind(ctx)
 	reached := toolInvocation{target: target}
+	hints := target.Tool.explicitHints()
 	if span := trace.SpanFromContext(ctx); span != nil {
 		annotateRegistry(span, target.Registry, target.Tool.Name)
-		span.SetMCPToolRisk(target.Tool.Risk())
+		span.SetMCPToolRisk(hints.risk())
 		span.SetLatency(0)
 	}
 	call := ToolCall{
 		Exposed:    target.Exposed,
 		Registry:   target.Registry,
 		NativeTool: target.Tool.Name,
+		hints:      hints,
 		Arguments:  arguments,
 		Plan:       planFor(ctx, req.consumer, target),
 	}
