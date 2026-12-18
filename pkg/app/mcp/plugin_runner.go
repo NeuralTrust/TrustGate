@@ -405,6 +405,7 @@ func (r *PluginRunner) buildRequestContext(
 		SourceFormat:      "",
 		RequestedModel:    "",
 		MCP:               true,
+		MCPIsToolCall:     true,
 		MCPToolCallID:     call.ClientToolCallID,
 		Body:              body,
 		Headers:           headers,

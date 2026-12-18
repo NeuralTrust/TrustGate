@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
 	"log/slog"
 	"net/http"
 	"strings"
@@ -31,6 +32,7 @@ import (
 
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	"github.com/NeuralTrust/TrustGate/pkg/common/requestmeta"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/pluginutil"
@@ -327,7 +329,29 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 		return p.guardFailure(ctx, in, direction, failureReasonGatewayIDMissing, nil)
 	}
 
-	payload, tgt, halt := p.inspectionPayload(ctx, in, direction, mcpMode)
+	verifiedToolCall := cfg.VerifiedConsent && mcpMode && direction == directionInput && in.Request.MCPIsToolCall
+	var userToken string
+	if verifiedToolCall {
+		if !appplugins.Blocks(in.Mode) {
+			// Observe mode would turn every refusal below into failed_open, so
+			// the paired hook approval would never be enforced. The policy is
+			// misconfigured, and the call is refused as if it enforced.
+			enforced := in
+			enforced.Mode = policy.ModeEnforce
+			return p.guardFailure(ctx, enforced, direction, failureReasonConsentNotEnforced,
+				errors.New("trustguard: verified consent requires an enforcing policy"))
+		}
+		if toolCallOf(in.Request) == nil {
+			return p.guardFailure(ctx, in, direction, failureReasonToolCallIDMissing, nil)
+		}
+		principal := identity.PrincipalFromContext(ctx)
+		if principal == nil || principal.Method != identity.MethodExternalJWT || principal.RawToken == "" {
+			return p.guardFailure(ctx, in, direction, failureReasonPersonalCredentialMissing, nil)
+		}
+		userToken = principal.RawToken
+	}
+
+	payload, tgt, halt := p.inspectionPayload(ctx, in, direction, verifiedToolCall)
 	if halt != nil {
 		return halt.result, halt.err
 	}
@@ -364,6 +388,7 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 		GatewayID:       in.Request.GatewayID,
 		SessionID:       in.Request.SessionID,
 		ConsumerID:      in.Request.ConsumerID,
+		UserToken:       userToken,
 		request:         in.Request,
 		Attributes: GuardAttributes{
 			ContentType: contentTypeJSON,
@@ -582,10 +607,10 @@ func (p *Plugin) inspectionPayload(
 	ctx context.Context,
 	in appplugins.ExecInput,
 	direction string,
-	mcpMode bool,
+	verifiedToolCall bool,
 ) (json.RawMessage, transformTarget, *inspectionHalt) {
-	if mcpMode {
-		return p.mcpInspectionPayload(ctx, in, direction)
+	if in.Request.MCP {
+		return p.mcpInspectionPayload(ctx, in, direction, verifiedToolCall)
 	}
 	if in.Request.A2A {
 		return p.a2aInspectionPayload(ctx, in, direction)
@@ -597,10 +622,11 @@ func (p *Plugin) mcpInspectionPayload(
 	ctx context.Context,
 	in appplugins.ExecInput,
 	direction string,
+	verifiedToolCall bool,
 ) (json.RawMessage, transformTarget, *inspectionHalt) {
 	tgt := transformTarget{isResponse: direction == directionOutput}
 	if direction == directionInput {
-		if len(in.Request.Body) == 0 || strings.TrimSpace(mcpInputText(in.Request.Body)) == "" {
+		if !verifiedToolCall && strings.TrimSpace(mcpInputText(in.Request.Body)) == "" {
 			return p.skipInspection(ctx, in, tgt, direction, skipReasonNoInspectableInput)
 		}
 		reqBody := in.Request.Body
@@ -1217,12 +1243,16 @@ func retryHasBudget(now, deadline time.Time, budget time.Duration) bool {
 // failClosed reports whether the policy asks to refuse what TrustGuard cannot
 // evaluate (failure_mode: closed). Settings that do not parse are read
 // leniently (pluginutil.FailClosedFromRaw), so a closed policy whose settings are invalid
-// is refused as config_invalid instead of silently failing open.
+// is refused as config_invalid instead of silently failing open. A policy with
+// verified_consent is always closed, whether or not its settings parse.
 func (p *Plugin) failClosed(in appplugins.ExecInput) bool {
 	return p.failClosedOf(in.Config.Settings)
 }
 
 func (p *Plugin) failClosedOf(settings map[string]any) bool {
+	if enabled, _ := settings["verified_consent"].(bool); enabled {
+		return true
+	}
 	if cfg, err := p.config(settings); err == nil {
 		return cfg.failClosed()
 	}

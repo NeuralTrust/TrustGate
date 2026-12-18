@@ -85,7 +85,7 @@ func (f *fakeV2Engine) handler() http.HandlerFunc {
 			f.mu.Unlock()
 			w.Header().Set("Content-Type", contentTypeJSON)
 			_ = json.NewEncoder(w).Encode(tokenResponse{AccessToken: "v2-token-" + string(rune('0'+n)), TokenType: "Bearer", ExpiresIn: 3600})
-		case evaluatePath:
+		case evaluatePath, consentEvaluatePath:
 			calls := atomic.AddInt32(&f.evaluateCalls, 1)
 			if f.unauthorizedFirst && calls == 1 {
 				w.WriteHeader(http.StatusUnauthorized)

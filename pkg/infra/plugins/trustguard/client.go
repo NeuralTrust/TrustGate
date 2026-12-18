@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +32,9 @@ import (
 )
 
 const (
-	evaluatePath = "/v1/evaluate"
+	evaluatePath         = "/v1/evaluate"
+	consentEvaluatePath  = "/v2/evaluate"
+	consentRoutingHeader = "X-TrustGuard-Verified-Consent"
 	// engineHeader is how TrustGuard names the engine that answered: an organisation's collector is
 	// served by v1 until the organisation is cut over to v2.
 	engineHeader           = "X-TrustGuard-Engine"
@@ -146,6 +149,9 @@ func (e *authRejectedError) Error() string {
 
 type client struct {
 	http *http.Client
+	// consentHTTP never follows a redirect: a verified-consent call carries the
+	// user's own credential, which must reach only the configured endpoint.
+	consentHTTP *http.Client
 	// v2 sends the asset-based request to /v1/evaluate and reads its answer.
 	v2 bool
 }
@@ -180,10 +186,13 @@ func newClient(timeout time.Duration, opts ...Option) *client {
 	if cfg.v2Engine {
 		span = v2EvaluateSpanName
 	}
-	return &client{v2: cfg.v2Engine, http: &http.Client{
+	base := &http.Client{
 		Timeout:   max(defaultStreamingGuardTimeout, timeout),
 		Transport: o11y.InternalTransportOver(cfg.baseTransport, peerService, span),
-	}}
+	}
+	consent := *base
+	consent.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client{v2: cfg.v2Engine, http: base, consentHTTP: &consent}
 }
 
 // answerLimit is the most an evaluate answer is read up to for a call that sent
@@ -206,7 +215,17 @@ func (c *client) Guard(ctx context.Context, baseURL, token, traceID string, body
 		return nil, fmt.Errorf("trustguard: marshal request: %w", err)
 	}
 	limit := answerLimit(len(payload))
-	endpoint := strings.TrimRight(baseURL, "/") + evaluatePath
+	consent := body.UserToken != ""
+	path := evaluatePath
+	if consent {
+		path = consentEvaluatePath
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + path
+	if consent {
+		if err := checkConsentEndpoint(endpoint); err != nil {
+			return nil, err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("trustguard: build request: %w", err)
@@ -229,7 +248,12 @@ func (c *client) Guard(ctx context.Context, baseURL, token, traceID string, body
 			req.Header.Set(evaluateTimeoutHeader, strconv.FormatInt(ms, 10))
 		}
 	}
-	res, err := c.http.Do(req)
+	httpClient := c.http
+	if consent {
+		req.Header.Set(consentRoutingHeader, "1")
+		httpClient = c.consentHTTP
+	}
+	res, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("trustguard: guard call: %w", err)
 	}
@@ -277,6 +301,9 @@ func (c *client) Guard(ctx context.Context, baseURL, token, traceID string, body
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("trustguard: decode response: %w", err)
 	}
+	if consent && (!out.ConsentVerified || out.Shadow) {
+		return nil, errConsentNotVerified
+	}
 	// Any answer may be v2's: TrustGuard answers a collector with v2 once its organisation is cut
 	// over. A v1 answer already names its detector, which normalizeV2Response leaves alone.
 	normalizeV2Response(&out)
@@ -313,4 +340,34 @@ func copyRateLimitHeaders(h http.Header) map[string][]string {
 		out[name] = append([]string(nil), values...)
 	}
 	return out
+}
+
+var (
+	errConsentNotVerified      = errors.New("trustguard: tool consent not verified")
+	errConsentEndpointInsecure = errors.New("trustguard: verified consent requires an HTTPS endpoint")
+)
+
+func checkConsentEndpoint(endpoint string) error {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errConsentEndpointInsecure, err)
+	}
+	if u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || !consentSchemeAllowed(u) {
+		return errConsentEndpointInsecure
+	}
+	return nil
+}
+
+func consentSchemeAllowed(u *url.URL) bool {
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }

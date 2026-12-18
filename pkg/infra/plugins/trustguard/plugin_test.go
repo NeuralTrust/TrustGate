@@ -2583,7 +2583,7 @@ func TestSkippedLegRecordsReasonOnEvent(t *testing.T) {
 
 			var halt *inspectionHalt
 			if tc.mcp {
-				_, _, halt = p.mcpInspectionPayload(context.Background(), in, tc.direction)
+				_, _, halt = p.mcpInspectionPayload(context.Background(), in, tc.direction, false)
 			} else {
 				_, _, halt = p.llmInspectionPayload(context.Background(), in, tc.direction)
 			}

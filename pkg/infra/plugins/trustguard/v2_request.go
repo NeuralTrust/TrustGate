@@ -70,6 +70,7 @@ type v2Agent struct {
 
 // v2User is the end user the gateway authenticated.
 type v2User struct {
+	Token string `json:"token,omitempty"`
 	ID    string `json:"id,omitempty"`
 	Email string `json:"email,omitempty"`
 }
@@ -109,6 +110,12 @@ func toV2Request(body GuardRequest, request *infracontext.RequestContext) v2Requ
 		Agent:     v2AgentOf(body),
 		User:      v2UserOf(body.Attributes.User),
 		MCPServer: v2MCPServerOf(body.Attributes.MCPServer),
+	}
+	if body.UserToken != "" {
+		if assets.User == nil {
+			assets.User = &v2User{}
+		}
+		assets.User.Token = body.UserToken
 	}
 	if request != nil {
 		// An A2A call names an agent, not a model: the agent is assets.agent.

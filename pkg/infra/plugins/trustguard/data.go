@@ -26,6 +26,7 @@ import (
 )
 
 type GuardRequest struct {
+	UserToken       string                       `json:"-"`
 	OriginalRequest *requestmeta.OriginalRequest `json:"original_request,omitempty"`
 	Payload         json.RawMessage              `json:"payload"`
 	Direction       string                       `json:"direction"`
@@ -155,6 +156,7 @@ type GuardModel struct {
 }
 
 type GuardResponse struct {
+	ConsentVerified    bool           `json:"consent_verified"`
 	Status             string         `json:"status"`
 	TransformedPayload map[string]any `json:"transformed_payload"`
 	Findings           []GuardFinding `json:"findings"`
