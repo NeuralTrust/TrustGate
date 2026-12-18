@@ -239,8 +239,7 @@ func (c *client) Guard(ctx context.Context, baseURL, token, traceID string, body
 	httpClient := c.http
 	if body.UserToken != "" {
 		u, err := url.Parse(endpoint)
-		if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" ||
-			(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
+		if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || !consentSchemeAllowed(u) {
 			return nil, fmt.Errorf("verified consent requires an HTTPS TrustGuard endpoint")
 		}
 		req.Header.Set(consentRoutingHeader, "1")
@@ -335,4 +334,18 @@ func copyRateLimitHeaders(h http.Header) map[string][]string {
 		out[name] = append([]string(nil), values...)
 	}
 	return out
+}
+
+func consentSchemeAllowed(u *url.URL) bool {
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }
