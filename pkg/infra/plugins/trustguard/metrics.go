@@ -39,7 +39,15 @@ const (
 	failureReasonEntitlementsUnavailable = "entitlements_unavailable"
 	failureReasonConfigInvalid           = "config_invalid"
 	failureReasonGatewayIDMissing        = "gateway_id_missing"
-	failureReasonToolCallIDMissing       = "tool_call_id_missing"
+	// failureReasonToolCallIDMissing, failureReasonPersonalCredentialMissing and
+	// failureReasonConsentNotEnforced refuse a verified-consent tool call before
+	// any evaluate call; failureReasonConsentNotVerified and
+	// failureReasonConsentEndpointInsecure refuse it around the /v2 call.
+	failureReasonToolCallIDMissing         = "tool_call_id_missing"
+	failureReasonPersonalCredentialMissing = "personal_credential_missing"
+	failureReasonConsentNotEnforced        = "consent_not_enforced"
+	failureReasonConsentNotVerified        = "consent_not_verified"
+	failureReasonConsentEndpointInsecure   = "consent_endpoint_insecure"
 	// failureReasonProviderMissing is an LLM request with no provider set, so
 	// the leg is not decoded and no evaluate call is made.
 	failureReasonProviderMissing   = "provider_missing"

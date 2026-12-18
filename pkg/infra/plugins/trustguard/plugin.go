@@ -332,12 +332,21 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 	verifiedToolCall := cfg.VerifiedConsent && mcpMode && direction == directionInput && in.Request.MCPIsToolCall
 	var userToken string
 	if verifiedToolCall {
+		if !appplugins.Blocks(in.Mode) {
+			// Observe mode would turn every refusal below into failed_open, so
+			// the paired hook approval would never be enforced. The policy is
+			// misconfigured, and the call is refused as if it enforced.
+			enforced := in
+			enforced.Mode = policy.ModeEnforce
+			return p.guardFailure(ctx, enforced, direction, failureReasonConsentNotEnforced,
+				errors.New("trustguard: verified consent requires an enforcing policy"))
+		}
 		if toolCallOf(in.Request) == nil {
 			return p.guardFailure(ctx, in, direction, failureReasonToolCallIDMissing, nil)
 		}
 		principal := identity.PrincipalFromContext(ctx)
 		if principal == nil || principal.Method != identity.MethodExternalJWT || principal.RawToken == "" {
-			return p.guardFailure(ctx, in, direction, failureReasonConfigInvalid, fmt.Errorf("verified consent requires a personal OAuth credential"))
+			return p.guardFailure(ctx, in, direction, failureReasonPersonalCredentialMissing, nil)
 		}
 		userToken = principal.RawToken
 	}
@@ -1234,7 +1243,8 @@ func retryHasBudget(now, deadline time.Time, budget time.Duration) bool {
 // failClosed reports whether the policy asks to refuse what TrustGuard cannot
 // evaluate (failure_mode: closed). Settings that do not parse are read
 // leniently (pluginutil.FailClosedFromRaw), so a closed policy whose settings are invalid
-// is refused as config_invalid instead of silently failing open.
+// is refused as config_invalid instead of silently failing open. A policy with
+// verified_consent is always closed, whether or not its settings parse.
 func (p *Plugin) failClosed(in appplugins.ExecInput) bool {
 	return p.failClosedOf(in.Config.Settings)
 }

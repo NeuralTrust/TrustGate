@@ -52,7 +52,7 @@ See [Code Mode](../mcp/code-mode.md). Same bounded labels plus `tool` (`trustgat
 
 Reported by the TrustGuard plugin client.
 
-- `trustguard_evaluations_total`: every `/v1/evaluate` answer, by `plugin` (`trustguard` or `trustguard_v2`), `engine` (from the `X-TrustGuard-Engine` response header: `v1`, also when absent; `v2`; `unknown` for any other value) and `status_class` (`2xx`, `4xx`, `5xx`). A failure before any answer (timeout, transport) appears only in the failures counter.
+- `trustguard_evaluations_total`: every `/v1/evaluate` answer (and `/v2/evaluate`, for `verified_consent` tool calls), by `plugin` (`trustguard` or `trustguard_v2`), `engine` (from the `X-TrustGuard-Engine` response header: `v1`, also when absent; `v2`; `unknown` for any other value) and `status_class` (`2xx`, `4xx`, `5xx`). A failure before any answer (timeout, transport) appears only in the failures counter.
 - `trustguard_evaluate_failures_total`: call failures by `reason` ([values](policy-chain-extras.md#trustguard-failures)).
 - `trustguard_stream_evals_total`: per-block evaluations of streamed responses, by `outcome`.
 - `trustguard_stream_responses_total`: streamed responses inspected block by block, by `outcome`.
