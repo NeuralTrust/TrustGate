@@ -341,7 +341,7 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 			return p.guardFailure(ctx, enforced, direction, failureReasonConsentNotEnforced,
 				errors.New("trustguard: verified consent requires an enforcing policy"))
 		}
-		if toolCallOf(in.Request) == nil {
+		if toolCallID(in.Request) == "" {
 			return p.guardFailure(ctx, in, direction, failureReasonToolCallIDMissing, nil)
 		}
 		principal := identity.PrincipalFromContext(ctx)

@@ -53,20 +53,9 @@ type v2Assets struct {
 
 // v2Attributes keeps what is not an asset.
 type v2Attributes struct {
-	ContentType string       `json:"content_type"`
-	Stream      *GuardStream `json:"stream,omitempty"`
-	ToolCall    *v2ToolCall  `json:"tool,omitempty"`
-}
-
-// The caller's correlation ID and the upstream declarations are independent.
-type v2ToolCall struct {
-	*GuardToolCall
-	Annotations *v2Annotations `json:"annotations,omitempty"`
-}
-
-type v2Annotations struct {
-	ReadOnly    *bool `json:"readOnlyHint,omitempty"`
-	Destructive *bool `json:"destructiveHint,omitempty"`
+	ContentType string         `json:"content_type"`
+	Stream      *GuardStream   `json:"stream,omitempty"`
+	ToolCall    *GuardToolCall `json:"tool,omitempty"`
 }
 
 // v2Agent is the calling application: a consumer, or the synthetic one of a personal key
@@ -137,24 +126,12 @@ func toV2Request(body GuardRequest, request *infracontext.RequestContext) v2Requ
 				server.Tool = &v2Tool{Name: tool}
 			}
 		}
-		req.Attributes.ToolCall = v2ToolCallOf(request, assets.MCPServer, body.Direction)
+		req.Attributes.ToolCall = toolCallOf(request, body.Direction, assets.MCPServer != nil && assets.MCPServer.Tool != nil)
 	}
 	if assets != (v2Assets{}) {
 		req.Assets = &assets
 	}
 	return req
-}
-
-func v2ToolCallOf(request *infracontext.RequestContext, server *v2MCPServer, direction string) *v2ToolCall {
-	call := v2ToolCall{GuardToolCall: toolCallOf(request)}
-	if request.MCP && direction == directionInput && server != nil && server.Tool != nil &&
-		(request.MCPReadOnlyHint != nil || request.MCPDestructiveHint != nil) {
-		call.Annotations = &v2Annotations{ReadOnly: request.MCPReadOnlyHint, Destructive: request.MCPDestructiveHint}
-	}
-	if call == (v2ToolCall{}) {
-		return nil
-	}
-	return &call
 }
 
 func v2AgentOf(body GuardRequest) *v2Agent {
@@ -179,7 +156,7 @@ func v2UserOf(user *GuardUser) *v2User {
 
 // withInventory adds to a v1-shaped body what TrustGuard v2's inventory needs once the
 // collector's organisation is cut over: the model the upstream was sent and, for a tools/call,
-// the server's name and the native tool. They ride inside attributes, which TrustGuard v1 reads
+// the server's name, native tool and annotations. They ride inside attributes, which TrustGuard v1 reads
 // as a free map, so a v1 answer is unchanged; TrustGuard maps them onto v2's names when v2
 // answers. The pointers of body are not shared with the caller's copy.
 func withInventory(body GuardRequest) GuardRequest {
@@ -201,7 +178,8 @@ func withInventory(body GuardRequest) GuardRequest {
 		}
 		body.Attributes.MCPServer = &server
 	}
-	body.Attributes.ToolCall = toolCallOf(req)
+	server := body.Attributes.MCPServer
+	body.Attributes.ToolCall = toolCallOf(req, body.Direction, server != nil && server.Tool != nil)
 	return body
 }
 

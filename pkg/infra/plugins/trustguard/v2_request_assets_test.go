@@ -126,19 +126,6 @@ func TestV1RequestKeepsItsOwnShape(t *testing.T) {
 	assert.Equal(t, map[string]any{"name": "Support"}, attrs["consumer"])
 }
 
-func TestV1MCPInventoryOmitsToolAnnotations(t *testing.T) {
-	body := GuardRequest{
-		Direction: directionInput, Protocol: protocolMCP,
-		Attributes: GuardAttributes{MCPServer: &GuardMCPServer{ID: "server"}},
-		request:    &infracontext.RequestContext{MCP: true, MCPTool: "update", MCPDestructiveHint: new(true)},
-	}
-	wire := withInventory(body)
-	assert.NotContains(t, attributesOf(t, wire), "tool")
-	raw, err := marshalNoEscape(wire.Attributes.MCPServer.Tool)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"name":"update"}`, string(raw))
-}
-
 // Without a request context nothing is known of the model nor of the MCP server's name and tool:
 // the assets block carries what the body itself names.
 func TestV2RequestWithoutRequestContext(t *testing.T) {
@@ -231,34 +218,41 @@ func TestV2RequestGolden(t *testing.T) {
 	assert.JSONEq(t, string(want), buf.String())
 }
 
-func TestV2ToolAnnotations(t *testing.T) {
+func TestToolAnnotations(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, direction string
 		mcp             bool
-		hints           v2Annotations
+		hints           GuardToolAnnotations
 		want            map[string]any
 	}{
-		{"output", directionOutput, true, v2Annotations{Destructive: new(true)}, nil},
-		{"non MCP", directionInput, false, v2Annotations{Destructive: new(true)}, nil},
-		{"read only alone", directionInput, true, v2Annotations{ReadOnly: new(true)}, map[string]any{"readOnlyHint": true}},
-		{"explicit false alone", directionInput, true, v2Annotations{Destructive: new(false)}, map[string]any{"destructiveHint": false}},
+		{"output", directionOutput, true, GuardToolAnnotations{Destructive: new(true)}, nil},
+		{"non MCP", directionInput, false, GuardToolAnnotations{Destructive: new(true)}, nil},
+		{"read only alone", directionInput, true, GuardToolAnnotations{ReadOnly: new(true)}, map[string]any{"readOnlyHint": true}},
+		{"explicit false alone", directionInput, true, GuardToolAnnotations{Destructive: new(false)}, map[string]any{"destructiveHint": false}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := GuardRequest{Direction: tc.direction, Attributes: GuardAttributes{MCPServer: &GuardMCPServer{ID: "server"}}}
 			rc := &infracontext.RequestContext{MCP: tc.mcp, A2A: !tc.mcp, MCPTool: "update",
 				MCPReadOnlyHint: tc.hints.ReadOnly, MCPDestructiveHint: tc.hints.Destructive}
-			attrs := attributesOf(t, toV2Request(body, rc))
-			if tc.want == nil {
-				assert.NotContains(t, attrs, "tool")
-				return
+			body.request = rc
+			check := func(want map[string]any) {
+				t.Helper()
+				for shape, wire := range map[string]any{"v1": withInventory(body), "v2": toV2Request(body, rc)} {
+					attrs := attributesOf(t, wire)
+					if want == nil {
+						assert.NotContains(t, attrs, "tool", shape)
+						continue
+					}
+					assert.Equal(t, map[string]any{"annotations": want}, attrs["tool"], shape)
+				}
 			}
-			assert.Equal(t, map[string]any{"annotations": tc.want}, attrs["tool"])
+			check(tc.want)
 			rc.MCPTool = ""
-			assert.NotContains(t, attributesOf(t, toV2Request(body, rc)), "tool")
+			check(nil)
 			rc.MCPTool = "update"
 			body.Attributes.MCPServer = nil
-			assert.NotContains(t, attributesOf(t, toV2Request(body, rc)), "tool")
+			check(nil)
 		})
 	}
 }
@@ -266,12 +260,16 @@ func TestV2ToolAnnotations(t *testing.T) {
 func TestResolvedToolAnnotationsOverHTTP(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name              string
-		hasHints, consent bool
+		name                      string
+		hasHints, consent, legacy bool
+		callID                    string
 	}{
+		{name: "legacy resolved tool without call id", legacy: true, hasHints: true},
+		{name: "legacy resolved tool with call id", legacy: true, hasHints: true, callID: "call-42"},
+		{name: "legacy arguments cannot supply hints", legacy: true},
 		{name: "resolved tool without call id", hasHints: true},
 		{name: "arguments cannot supply hints"},
-		{name: "preserve verified consent", hasHints: true, consent: true},
+		{name: "preserve verified consent", hasHints: true, consent: true, callID: "call-42"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rc := &infracontext.RequestContext{MCP: true, MCPTool: "update"}
@@ -288,27 +286,37 @@ func TestResolvedToolAnnotationsOverHTTP(t *testing.T) {
 			}
 			if tc.consent {
 				body.UserToken = consentFixtureToken
-				rc.MCPToolCallID = "call-42"
-				want["call_id"] = "call-42"
+			}
+			if tc.callID != "" {
+				rc.MCPToolCallID = tc.callID
+				want["call_id"] = tc.callID
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
-					Assets struct {
+					Assets *struct {
 						User   struct{ Token string }
 						Server struct{ Tool map[string]any } `json:"mcp_server"`
 					}
-					Attributes struct{ Tool map[string]any }
+					Attributes struct {
+						Tool   map[string]any
+						Server struct{ Tool map[string]any } `json:"mcp_server"`
+					}
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); !assert.NoError(t, err) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				if tc.consent {
-					assert.Equal(t, consentEvaluatePath, r.URL.Path)
-					assert.Equal(t, "1", r.Header.Get(consentRoutingHeader))
-					assert.Equal(t, consentFixtureToken, req.Assets.User.Token)
+				if tc.legacy {
+					assert.Nil(t, req.Assets)
+					assert.Equal(t, map[string]any{"name": "update"}, req.Attributes.Server.Tool)
+				} else if assert.NotNil(t, req.Assets) {
+					assert.Equal(t, map[string]any{"name": "update"}, req.Assets.Server.Tool)
+					if tc.consent {
+						assert.Equal(t, consentEvaluatePath, r.URL.Path)
+						assert.Equal(t, "1", r.Header.Get(consentRoutingHeader))
+						assert.Equal(t, consentFixtureToken, req.Assets.User.Token)
+					}
 				}
-				assert.Equal(t, map[string]any{"name": "update"}, req.Assets.Server.Tool)
 				if len(want) == 0 {
 					assert.Nil(t, req.Attributes.Tool)
 				} else {
@@ -317,7 +325,11 @@ func TestResolvedToolAnnotationsOverHTTP(t *testing.T) {
 				_, _ = io.WriteString(w, `{"action":"allow","consent_verified":true}`)
 			}))
 			defer server.Close()
-			c := newClient(2*time.Second, withV2Engine())
+			var opts []Option
+			if !tc.legacy {
+				opts = append(opts, withV2Engine())
+			}
+			c := newClient(2*time.Second, opts...)
 			_, err := c.Guard(t.Context(), server.URL, "token", "trace", body, false)
 			require.NoError(t, err)
 		})
