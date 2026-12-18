@@ -72,21 +72,34 @@ type GuardAttributes struct {
 	ToolCall    *GuardToolCall  `json:"tool,omitempty"`
 }
 
-// GuardToolCall identifies the tool call checked by the host hook and the gateway.
+// GuardToolCall carries the call ID and the upstream tool's declarations independently.
 type GuardToolCall struct {
-	CallID string `json:"call_id"`
+	CallID      string                `json:"call_id,omitempty"`
+	Annotations *GuardToolAnnotations `json:"annotations,omitempty"`
 }
 
-// toolCallOf is the tool call attribute of an MCP request, nil without an id.
-func toolCallOf(req *infracontext.RequestContext) *GuardToolCall {
-	if req == nil || !req.MCP {
+// GuardToolAnnotations preserves explicit false values and omits undeclared hints.
+type GuardToolAnnotations struct {
+	ReadOnly    *bool `json:"readOnlyHint,omitempty"`
+	Destructive *bool `json:"destructiveHint,omitempty"`
+}
+
+func toolCallID(req *infracontext.RequestContext) string {
+	return cmp.Or(req.MCPToolCallID, req.MCPDerivedToolCallID)
+}
+
+func toolCallOf(req *infracontext.RequestContext, direction string, hasTool bool) *GuardToolCall {
+	if !req.MCP {
 		return nil
 	}
-	id := cmp.Or(req.MCPToolCallID, req.MCPDerivedToolCallID)
-	if id == "" {
+	call := GuardToolCall{CallID: toolCallID(req)}
+	if direction == directionInput && hasTool && (req.MCPReadOnlyHint != nil || req.MCPDestructiveHint != nil) {
+		call.Annotations = &GuardToolAnnotations{ReadOnly: req.MCPReadOnlyHint, Destructive: req.MCPDestructiveHint}
+	}
+	if call == (GuardToolCall{}) {
 		return nil
 	}
-	return &GuardToolCall{CallID: id}
+	return &call
 }
 
 // GuardMCPServer names the MCP server a tools/call goes to: the registry id,

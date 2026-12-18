@@ -206,9 +206,11 @@ func answerLimit(payloadBytes int) int {
 }
 
 func (c *client) Guard(ctx context.Context, baseURL, token, traceID string, body GuardRequest, playground bool) (*GuardResponse, error) {
-	var wire any = withInventory(body)
+	var wire any
 	if c.v2 {
 		wire = toV2Request(body, body.request)
+	} else {
+		wire = withInventory(body)
 	}
 	payload, err := marshalNoEscape(wire)
 	if err != nil {

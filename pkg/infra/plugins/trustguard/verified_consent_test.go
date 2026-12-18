@@ -105,6 +105,9 @@ func TestVerifiedConsentMCPRequiresCorrelationAndGuardConfirmation(t *testing.T)
 			req := mcpRequestContext()
 			req.Body = []byte(tt.body)
 			req.MCPIsToolCall = tt.call
+			if tt.call {
+				req.MCPDestructiveHint = new(true)
+			}
 			req.MCPToolCallID = tt.id
 			req.MCPDerivedToolCallID = tt.derivedID
 			mode := tt.mode
