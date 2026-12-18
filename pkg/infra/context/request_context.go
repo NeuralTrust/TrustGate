@@ -250,6 +250,9 @@ type RequestContext struct {
 	// merged out of an isolated request, so this one is the binding the
 	// dispatcher fixed.
 	MCPTool string
+	// Only the resolved server tool supplies these hints. Nil means undeclared.
+	MCPReadOnlyHint    *bool
+	MCPDestructiveHint *bool
 	// MCPIsToolCall identifies a dispatched tools/call independently of its registry or correlation ID.
 	MCPIsToolCall bool
 	// MCPToolCallID is the LLM tool_call_id a client volunteered for a

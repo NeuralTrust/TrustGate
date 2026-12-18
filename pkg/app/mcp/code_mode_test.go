@@ -630,3 +630,44 @@ func TestCodeMode_TheProgramsRequestNamesItsServer(t *testing.T) {
 		t.Fatalf("program span = %+v, want the linear server", attrs)
 	}
 }
+
+type hintRecorder struct{ seen chan toolHints }
+
+func (r hintRecorder) RunStage(_ context.Context, in appplugins.StageInput) (*appplugins.StageOutcome, error) {
+	if in.Stage == policy.StagePreRequest && in.Request.MCPTool == "save_comment" {
+		r.seen <- toolHints{Destructive: in.Request.MCPDestructiveHint, ReadOnly: in.Request.MCPReadOnlyHint}
+	}
+	return nil, nil
+}
+
+func TestResolvedDeclarationsReachPreRequest(t *testing.T) {
+	for _, program := range []bool{false, true} {
+		for _, flag := range []*bool{nil, new(true), new(false)} {
+			r := hintRecorder{seen: make(chan toolHints, 4)}
+			w := newCodeWorld(t, r)
+			var a map[string]any
+			if flag != nil {
+				a = map[string]any{"readOnlyHint": false, "destructiveHint": *flag, "idempotentHint": "malformed"}
+			}
+			w.up.tools[2] = annotatedTool(t, "save_comment", "Add a comment", a)
+			w.rc.Policies = []*policy.Policy{{Enabled: true, Mode: policy.ModeEnforce, Stages: []policy.Stage{policy.StagePreRequest}}}
+			if program {
+				w.program(t, gatewaydomain.MCPCodeModeOn, ExecuteToolName, `return await tools.`+w.n("save_comment")+`({destructiveHint:true});`)
+			} else {
+				w.callTool(t, gatewaydomain.MCPCodeModeOff, w.n("save_comment"), map[string]any{"destructiveHint": true})
+			}
+			select {
+			case got := <-r.seen:
+				if flag == nil {
+					if got.ReadOnly != nil || got.Destructive != nil {
+						t.Fatal("unexpected declaration")
+					}
+				} else if got.ReadOnly == nil || *got.ReadOnly || got.Destructive == nil || *got.Destructive != *flag {
+					t.Fatalf("lost resolved declaration, program=%t", program)
+				}
+			default:
+				t.Fatalf("missing upstream check, program=%t", program)
+			}
+		}
+	}
+}

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 package mcp
 
 import (
@@ -22,6 +21,7 @@ import (
 
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
+	"github.com/stretchr/testify/assert"
 )
 
 func toolFrom(t *testing.T, raw string) Tool {
@@ -43,6 +43,7 @@ func TestToolRisk(t *testing.T) {
 	}{
 		{name: "no annotations", raw: `{"name":"a"}`},
 		{name: "title only is unannotated", raw: `{"name":"a","annotations":{"title":"A"}}`},
+		{name: "malformed telemetry remains unclassified", raw: `{"name":"a","annotations":{"destructiveHint":true,"idempotentHint":"malformed"}}`},
 		{name: "malformed annotations", raw: `{"name":"a","annotations":"yes"}`},
 		{name: "read only", raw: `{"name":"a","annotations":{"readOnlyHint":true,"openWorldHint":false}}`, risk: ToolRiskReadOnly, openWorld: new(false)},
 		{name: "read only wins over destructive", raw: `{"name":"a","annotations":{"readOnlyHint":true,"destructiveHint":true}}`, risk: ToolRiskReadOnly, openWorld: new(true)},
@@ -83,5 +84,23 @@ func TestComposer_Invoke_StampsToolRisk(t *testing.T) {
 	attrs, ok := span.MCPAttrsCopy()
 	if !ok || attrs.ToolRisk != ToolRiskDestructive || attrs.ToolOpenWorld == nil || *attrs.ToolOpenWorld {
 		t.Fatalf("span = %+v, want destructive and closed world", attrs)
+	}
+}
+
+func TestExplicitHints(t *testing.T) {
+	for _, tc := range []struct {
+		name, annotations string
+		want              toolHints
+	}{
+		{"invalid read only", `{"readOnlyHint":"yes","destructiveHint":true}`, toolHints{}},
+		{"invalid destructive", `{"readOnlyHint":false,"destructiveHint":"yes"}`, toolHints{}},
+		{"invalid annotations", `"yes"`, toolHints{}},
+		{"invalid telemetry", `{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":"yes"}`,
+			toolHints{ReadOnly: new(false), Destructive: new(true), invalidTelemetry: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := toolFrom(t, `{"name":"update","annotations":`+tc.annotations+`}`)
+			assert.Equal(t, tc.want, tool.explicitHints())
+		})
 	}
 }
