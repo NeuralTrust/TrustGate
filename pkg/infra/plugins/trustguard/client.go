@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +32,9 @@ import (
 )
 
 const (
-	evaluatePath = "/v1/evaluate"
+	evaluatePath         = "/v1/evaluate"
+	consentEvaluatePath  = "/v2/evaluate"
+	consentRoutingHeader = "X-TrustGuard-Verified-Consent"
 	// engineHeader is how TrustGuard names the engine that answered: an organisation's collector is
 	// served by v1 until the organisation is cut over to v2.
 	engineHeader           = "X-TrustGuard-Engine"
@@ -206,7 +209,11 @@ func (c *client) Guard(ctx context.Context, baseURL, token, traceID string, body
 		return nil, fmt.Errorf("trustguard: marshal request: %w", err)
 	}
 	limit := answerLimit(len(payload))
-	endpoint := strings.TrimRight(baseURL, "/") + evaluatePath
+	path := evaluatePath
+	if body.UserToken != "" {
+		path = consentEvaluatePath
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("trustguard: build request: %w", err)
@@ -229,7 +236,19 @@ func (c *client) Guard(ctx context.Context, baseURL, token, traceID string, body
 			req.Header.Set(evaluateTimeoutHeader, strconv.FormatInt(ms, 10))
 		}
 	}
-	res, err := c.http.Do(req)
+	httpClient := c.http
+	if body.UserToken != "" {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" ||
+			(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
+			return nil, fmt.Errorf("verified consent requires an HTTPS TrustGuard endpoint")
+		}
+		req.Header.Set(consentRoutingHeader, "1")
+		pinned := *httpClient
+		pinned.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		httpClient = &pinned
+	}
+	res, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("trustguard: guard call: %w", err)
 	}
@@ -279,6 +298,9 @@ func (c *client) Guard(ctx context.Context, baseURL, token, traceID string, body
 	}
 	// Any answer may be v2's: TrustGuard answers a collector with v2 once its organisation is cut
 	// over. A v1 answer already names its detector, which normalizeV2Response leaves alone.
+	if body.UserToken != "" && (!out.ConsentVerified || out.Shadow) {
+		return nil, fmt.Errorf("trustguard did not verify tool consent")
+	}
 	normalizeV2Response(&out)
 	return &out, nil
 }

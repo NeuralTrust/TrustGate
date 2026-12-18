@@ -250,6 +250,8 @@ type RequestContext struct {
 	// merged out of an isolated request, so this one is the binding the
 	// dispatcher fixed.
 	MCPTool string
+	// MCPIsToolCall identifies a dispatched tools/call independently of its registry or correlation ID.
+	MCPIsToolCall bool
 	// MCPToolCallID is the LLM tool_call_id a client volunteered for a
 	// tools/call, "" when it sent none. It correlates one tool execution seen
 	// on the MCP path with the `role: tool` message the same execution produces

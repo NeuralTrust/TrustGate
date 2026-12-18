@@ -46,6 +46,7 @@ const (
 )
 
 type Settings struct {
+	VerifiedConsent bool `mapstructure:"verified_consent"`
 	// Direction selects which legs to inspect: the request, the response, or
 	// both. It is the only key for this axis — an older name, "inspect", carried
 	// the same values and was resolved ahead of this one, which silently
@@ -109,6 +110,9 @@ func (s *Settings) applyDefaults() {
 func (s Settings) failClosed() bool { return s.FailureMode == pluginutil.FailureModeClosed }
 
 func (s *Settings) validate(v2 bool) error {
+	if s.VerifiedConsent && (!v2 || !s.failClosed() || s.Direction == legResponse) {
+		return fmt.Errorf("verified_consent requires trustguard_v2 request inspection and failure_mode closed")
+	}
 	switch s.Direction {
 	case legRequest, legResponse, legRequestResponse:
 	default:
