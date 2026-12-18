@@ -95,10 +95,14 @@ type SpanOutcome struct {
 	// ErrorType is a stable error code such as "upstream_unavailable", never
 	// an error message: messages can carry upstream bodies.
 	ErrorType string
-	// ClientIP is the real caller (CF-Connecting-IP, else the first
-	// X-Forwarded-For hop), recorded as client.address for per-client security
-	// analysis. Empty for internal callers with no forwarded client.
+	// ClientIP is the caller, recorded as client.address for per-client
+	// security analysis: the address the plane's metrics and rate limiters
+	// count (the trusted proxy's X-Forwarded-For entry, else the connection),
+	// or CF-Connecting-IP when that address is a Cloudflare edge.
 	ClientIP string
+	// PeerAddress is the connection's remote address, recorded as
+	// network.peer.address: the hop in front of the plane.
+	PeerAddress string
 }
 
 // RequestSpan is the server span of one in-flight request.
@@ -239,6 +243,9 @@ func (s otelSpan) Finish(out SpanOutcome) {
 	}
 	if out.ClientIP != "" {
 		attrs = append(attrs, attribute.String("client.address", out.ClientIP))
+	}
+	if out.PeerAddress != "" {
+		attrs = append(attrs, attribute.String("network.peer.address", out.PeerAddress))
 	}
 	s.span.SetAttributes(attrs...)
 	if out.Outcome == OutcomeServerError {
