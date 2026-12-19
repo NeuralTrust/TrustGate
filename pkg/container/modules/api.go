@@ -146,8 +146,29 @@ func snapshotReport(status *configsync.SnapshotStatus) func() apihandler.Snapsho
 	}
 }
 
+// servingPlane is the plane the binary was started as. It has its own type so
+// that dig never hands it to a constructor asking for a request's o11y.Plane.
+type servingPlane o11y.Plane
+
+func servingPlaneModule(plane string) container.Module {
+	return func(c *container.Container) error {
+		return c.Provide(func() servingPlane { return servingPlane(plane) })
+	}
+}
+
+type sdkParams struct {
+	dig.In
+	Cfg    *config.Config
+	Logger *slog.Logger
+	Plane  servingPlane `optional:"true"`
+}
+
+func provideSDK(p sdkParams) (*o11y.SDK, error) {
+	return o11y.NewSDK(p.Cfg, p.Logger, o11y.Plane(p.Plane), config.LoadKubernetesResource())
+}
+
 func API(c *container.Container) error {
-	if err := c.Provide(o11y.NewSDK); err != nil {
+	if err := c.Provide(provideSDK); err != nil {
 		return err
 	}
 	if err := c.Provide(o11y.NewProvider); err != nil {

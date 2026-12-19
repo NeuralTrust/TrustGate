@@ -35,6 +35,11 @@ const (
 	PlaneProxy Plane = "proxy"
 	PlaneMCP   Plane = "mcp"
 	PlaneAgent Plane = "agent"
+
+	// PlaneWorker and PlaneRun name a process, never a request: they appear only
+	// on the resource, because a request is always served by one of the planes above.
+	PlaneWorker Plane = "worker"
+	PlaneRun    Plane = "run"
 )
 
 // Route is a bounded route group that never contains path parameters.

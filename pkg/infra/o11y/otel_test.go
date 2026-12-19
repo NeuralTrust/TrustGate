@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.41.0"
@@ -40,7 +41,7 @@ func telemetryConfig(tel config.TelemetryConfig) *config.Config {
 }
 
 func TestNewSDKDisabledInstallsNothing(t *testing.T) {
-	sdk, err := NewSDK(telemetryConfig(config.TelemetryConfig{}), testLogger())
+	sdk, err := NewSDK(telemetryConfig(config.TelemetryConfig{}), testLogger(), PlaneProxy, config.KubernetesResource{})
 	require.NoError(t, err)
 	require.Nil(t, sdk.Tracer())
 	require.NoError(t, sdk.Shutdown(context.Background()))
@@ -51,14 +52,14 @@ func TestNewSDKDisabledInstallsNothing(t *testing.T) {
 func TestNewSDKRejectsTracesWithoutEndpoint(t *testing.T) {
 	_, err := NewSDK(telemetryConfig(config.TelemetryConfig{
 		OpsTracesEnabled: true,
-	}), testLogger())
+	}), testLogger(), PlaneProxy, config.KubernetesResource{})
 	require.ErrorContains(t, err, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 }
 
 func TestNewSDKRejectsMetricsWithoutEndpoint(t *testing.T) {
 	_, err := NewSDK(telemetryConfig(config.TelemetryConfig{
 		OpsMetricsEnabled: true,
-	}), testLogger())
+	}), testLogger(), PlaneProxy, config.KubernetesResource{})
 	require.ErrorContains(t, err, "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
 }
 
@@ -71,7 +72,7 @@ func TestNewSDKTracesProvideTracer(t *testing.T) {
 	sdk, err := NewSDK(telemetryConfig(config.TelemetryConfig{
 		OpsTracesEnabled: true,
 		OTLP:             config.OTLPConfig{TracesEndpoint: "collector.svc:4318"},
-	}), testLogger())
+	}), testLogger(), PlaneProxy, config.KubernetesResource{})
 	require.NoError(t, err)
 	require.NotNil(t, sdk.Tracer())
 	require.NoError(t, sdk.Shutdown(context.Background()))
@@ -87,7 +88,7 @@ func TestNewSDKInstallsTraceContextPropagator(t *testing.T) {
 	sdk, err := NewSDK(telemetryConfig(config.TelemetryConfig{
 		OpsTracesEnabled: true,
 		OTLP:             config.OTLPConfig{TracesEndpoint: "collector.svc:4318"},
-	}), testLogger())
+	}), testLogger(), PlaneProxy, config.KubernetesResource{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sdk.Shutdown(context.Background())) })
 
@@ -101,7 +102,7 @@ func TestNewSDKInstallsTraceContextPropagator(t *testing.T) {
 func TestNewSDKDisabledInstallsNoPropagator(t *testing.T) {
 	usePropagator(t, propagation.NewCompositeTextMapPropagator())
 
-	_, err := NewSDK(telemetryConfig(config.TelemetryConfig{}), testLogger())
+	_, err := NewSDK(telemetryConfig(config.TelemetryConfig{}), testLogger(), PlaneProxy, config.KubernetesResource{})
 	require.NoError(t, err)
 	require.Empty(t, otel.GetTextMapPropagator().Fields())
 }
@@ -234,7 +235,7 @@ func (s *capturingSampler) Description() string { return "capturingSampler" }
 
 func TestResourceIdentifiesTheGateway(t *testing.T) {
 	attrs := map[string]string{}
-	for _, kv := range newResource(telemetryConfig(config.TelemetryConfig{})).Attributes() {
+	for _, kv := range newResource(telemetryConfig(config.TelemetryConfig{}), PlaneProxy, config.KubernetesResource{}).Attributes() {
 		attrs[string(kv.Key)] = kv.Value.AsString()
 	}
 	require.Equal(t, ServiceName, attrs["service.name"])
@@ -246,11 +247,91 @@ func TestNewResourceIdentifiesTheInstance(t *testing.T) {
 	host, err := os.Hostname()
 	require.NoError(t, err)
 
-	res := newResource(&config.Config{AppEnv: "test"})
+	res := newResource(&config.Config{AppEnv: "test"}, PlaneProxy, config.KubernetesResource{})
 
 	got, ok := res.Set().Value(semconv.ServiceInstanceIDKey)
 	require.True(t, ok, "service.instance.id must be set so replicas do not share one series")
 	require.Equal(t, host, got.AsString())
 	name, _ := res.Set().Value(semconv.ServiceNameKey)
 	require.Equal(t, ServiceName, name.AsString(), "service.name must not change")
+}
+
+func TestNewResourceNamesThePlaneWithoutRenamingTheService(t *testing.T) {
+	for _, plane := range []Plane{PlaneAdmin, PlaneProxy, PlaneMCP, PlaneAgent, PlaneWorker, PlaneRun} {
+		t.Run(string(plane), func(t *testing.T) {
+			res := newResource(telemetryConfig(config.TelemetryConfig{}), plane, config.KubernetesResource{})
+
+			got, ok := res.Set().Value(attribute.Key(planeAttribute))
+			require.True(t, ok)
+			require.Equal(t, string(plane), got.AsString())
+			name, _ := res.Set().Value(semconv.ServiceNameKey)
+			require.Equal(t, ServiceName, name.AsString())
+		})
+	}
+}
+
+func TestNewResourceOmitsAnUnknownPlane(t *testing.T) {
+	res := newResource(telemetryConfig(config.TelemetryConfig{}), "", config.KubernetesResource{})
+
+	_, ok := res.Set().Value(attribute.Key(planeAttribute))
+	require.False(t, ok)
+}
+
+func TestNewResourceCarriesTheKubernetesIdentity(t *testing.T) {
+	res := newResource(telemetryConfig(config.TelemetryConfig{}), PlaneMCP, config.KubernetesResource{
+		DeploymentName: "agentgateway-mcp",
+		NamespaceName:  "agentgateway",
+		PodName:        "agentgateway-mcp-7c9d8-abcde",
+	})
+
+	want := map[attribute.Key]string{
+		semconv.K8SDeploymentNameKey: "agentgateway-mcp",
+		semconv.K8SNamespaceNameKey:  "agentgateway",
+		semconv.K8SPodNameKey:        "agentgateway-mcp-7c9d8-abcde",
+	}
+	for key, value := range want {
+		got, ok := res.Set().Value(key)
+		require.True(t, ok, "%s must be on the resource", key)
+		require.Equal(t, value, got.AsString())
+	}
+}
+
+func TestNewResourceLeavesOutUnsetKubernetesFields(t *testing.T) {
+	res := newResource(telemetryConfig(config.TelemetryConfig{}), PlaneProxy, config.KubernetesResource{
+		NamespaceName: "agentgateway",
+	})
+
+	for _, key := range []attribute.Key{semconv.K8SDeploymentNameKey, semconv.K8SPodNameKey} {
+		_, ok := res.Set().Value(key)
+		require.False(t, ok, "%s must not be set to an empty string", key)
+	}
+	got, ok := res.Set().Value(semconv.K8SNamespaceNameKey)
+	require.True(t, ok)
+	require.Equal(t, "agentgateway", got.AsString())
+}
+
+func TestEnvironmentCannotRenameTheService(t *testing.T) {
+	t.Setenv("OTEL_SERVICE_NAME", "renamed")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "service.name=renamed,nt.plane=other")
+
+	res := newResource(telemetryConfig(config.TelemetryConfig{}), PlaneAgent, config.KubernetesResource{})
+	merged, err := resource.Merge(resource.Environment(), res)
+	require.NoError(t, err)
+
+	name, _ := merged.Set().Value(semconv.ServiceNameKey)
+	require.Equal(t, ServiceName, name.AsString())
+	plane, _ := merged.Set().Value(attribute.Key(planeAttribute))
+	require.Equal(t, string(PlaneAgent), plane.AsString())
+}
+
+func TestLoadKubernetesResourceFeedsTheResource(t *testing.T) {
+	t.Setenv("K8S_DEPLOYMENT_NAME", "agentgateway-proxy")
+	t.Setenv("K8S_NAMESPACE_NAME", "agentgateway")
+	t.Setenv("K8S_POD_NAME", "agentgateway-proxy-0")
+
+	res := newResource(telemetryConfig(config.TelemetryConfig{}), PlaneProxy, config.LoadKubernetesResource())
+
+	got, ok := res.Set().Value(semconv.K8SPodNameKey)
+	require.True(t, ok)
+	require.Equal(t, "agentgateway-proxy-0", got.AsString())
 }
