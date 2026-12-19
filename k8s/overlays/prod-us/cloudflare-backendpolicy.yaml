@@ -23,19 +23,24 @@
 # proxy and MCP backends serve long-running upstream calls and need the higher
 # bound. The admin backend keeps the default: its requests are short.
 #
-# --- admin (Cloudflare Armor only; re-enable with the others when proxied) ---
-# apiVersion: networking.gke.io/v1
-# kind: GCPBackendPolicy
-# metadata:
-#   name: cloudflare-only-agentgateway-admin
-# spec:
-#   default:
-#     securityPolicy: neuraltrust-prod-us-cloudflare-only
-#   targetRef:
-#     group: ""
-#     kind: Service
-#     name: agentgateway-admin
-# ---
+# The admin host is proxied by Cloudflare, so its backend carries the
+# Cloudflare-only policy.
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: cloudflare-only-agentgateway-admin
+spec:
+  default:
+    securityPolicy: neuraltrust-prod-us-cloudflare-only
+    # Request logs (AUT-1605), where Cloud Armor matches show. sampleRate is in millionths: 1000000 = every request.
+    logging:
+      enabled: true
+      sampleRate: 1000000
+  targetRef:
+    group: ""
+    kind: Service
+    name: agentgateway-admin
+---
 apiVersion: networking.gke.io/v1
 kind: GCPBackendPolicy
 metadata:
@@ -44,6 +49,10 @@ spec:
   default:
     securityPolicy: neuraltrust-prod-us-gateway-blocklist
     timeoutSec: 300
+    # Request logs (AUT-1605), where Cloud Armor matches show. sampleRate is in millionths: 1000000 = every request.
+    logging:
+      enabled: true
+      sampleRate: 1000000
   targetRef:
     group: ""
     kind: Service
@@ -57,6 +66,10 @@ spec:
   default:
     securityPolicy: neuraltrust-prod-us-gateway-blocklist
     timeoutSec: 300
+    # Request logs (AUT-1605), where Cloud Armor matches show. sampleRate is in millionths: 1000000 = every request.
+    logging:
+      enabled: true
+      sampleRate: 1000000
   targetRef:
     group: ""
     kind: Service
@@ -70,6 +83,10 @@ spec:
   default:
     securityPolicy: neuraltrust-prod-us-gateway-blocklist
     timeoutSec: 3600
+    # Request logs (AUT-1605), where Cloud Armor matches show. sampleRate is in millionths: 1000000 = every request.
+    logging:
+      enabled: true
+      sampleRate: 1000000
   targetRef:
     group: ""
     kind: Service
