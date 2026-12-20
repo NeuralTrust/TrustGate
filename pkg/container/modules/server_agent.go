@@ -104,6 +104,7 @@ func provideAgentAuth(p agentAuthParams) *middleware.AgentAuthMiddleware {
 
 type agentRouterParams struct {
 	dig.In
+	Cfg           *config.Config
 	BaseTransport *middleware.Transport `name:"agentBase"`
 	AuthTransport *middleware.Transport `name:"agentAuth"`
 	OpsMetrics    *o11y.Provider
@@ -135,7 +136,7 @@ func ServerAgent(c *container.Container) error {
 	}
 	if err := c.Provide(
 		func(p agentRouterParams) router.ServerRouter {
-			ops := middleware.NewOpsMetricsMiddleware(p.OpsMetrics, o11y.PlaneAgent)
+			ops := middleware.NewOpsMetricsMiddleware(p.OpsMetrics, o11y.PlaneAgent, middleware.WithSpanClientIP(p.Cfg.ClientIP))
 			return router.NewAgentRouter(p.BaseTransport, p.AuthTransport, p.HealthHandler, ops, p.A2AHandler, p.JWKSHandler)
 		},
 		dig.Name("agent"),

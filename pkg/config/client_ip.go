@@ -25,6 +25,11 @@ import (
 type ClientIPConfig struct {
 	Mode              string
 	TrustedProxyCIDRs []netip.Prefix
+	// CloudflareCIDRs are Cloudflare's edge ranges. A span reads
+	// CF-Connecting-IP only when the trusted client address is inside them:
+	// Cloudflare then set the header itself. Empty means the header is never
+	// read, which is right for every host Cloudflare does not proxy.
+	CloudflareCIDRs []netip.Prefix
 }
 
 func getClientIPConfig() (ClientIPConfig, error) {
@@ -39,5 +44,9 @@ func getClientIPConfig() (ClientIPConfig, error) {
 	if mode == "gcp" && len(prefixes) == 0 {
 		return ClientIPConfig{}, fmt.Errorf("%w: gcp original request IP mode requires ORIGINAL_REQUEST_TRUSTED_PROXY_CIDRS", errors.ErrInvalidConfig)
 	}
-	return ClientIPConfig{Mode: mode, TrustedProxyCIDRs: prefixes}, nil
+	cloudflare, err := parsePrefixListEnv("ORIGINAL_REQUEST_CLOUDFLARE_CIDRS")
+	if err != nil {
+		return ClientIPConfig{}, err
+	}
+	return ClientIPConfig{Mode: mode, TrustedProxyCIDRs: prefixes, CloudflareCIDRs: cloudflare}, nil
 }

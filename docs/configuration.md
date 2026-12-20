@@ -32,6 +32,7 @@ included, on LLM proxy and MCP traffic.
 |---|---|---|
 | `ORIGINAL_REQUEST_IP_MODE` | `peer` | `peer` uses the address of the connection and ignores forwarding headers. `gcp` takes the client address from `X-Forwarded-For`, but only when the connection comes from a trusted proxy range. |
 | `ORIGINAL_REQUEST_TRUSTED_PROXY_CIDRS` | unset | Comma-separated CIDR ranges of the proxies allowed to set `X-Forwarded-For`. Required when the mode is `gcp`: startup fails without it. |
+| `ORIGINAL_REQUEST_CLOUDFLARE_CIDRS` | unset | Cloudflare's edge ranges. A request span's `client.address` takes `CF-Connecting-IP` only when the client address resolved above is inside them; unset, the header is never read. |
 
 In `gcp` mode behind a Google Cloud Application Load Balancer, Google appends the
 client address and the forwarding-rule address as the last two `X-Forwarded-For`

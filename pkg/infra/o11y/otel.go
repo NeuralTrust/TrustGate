@@ -48,6 +48,11 @@ const (
 	// can select "any NeuralTrust gateway" while both generations run.
 	gatewayAttribute = "nt.gateway"
 
+	// planeAttribute names the serving plane of the process (admin, proxy, mcp,
+	// agent, worker or run). service.name stays the same on every plane, so this
+	// is what tells the planes apart on a trace, a metric series or a dashboard.
+	planeAttribute = "nt.plane"
+
 	instrumentationScope = "github.com/NeuralTrust/TrustGate/operational"
 
 	tracesSignalPath  = "/v1/traces"
@@ -81,12 +86,16 @@ type SDK struct {
 // Both signals are off by default. When one is switched on without an endpoint
 // this fails at boot rather than starting a gateway that silently exports
 // nothing — the exact failure AUT-576 took 30 days to notice.
-func NewSDK(cfg *config.Config, logger *slog.Logger) (*SDK, error) {
+//
+// Both signals share one resource: service.name stays trustgate on every plane,
+// and plane and k8s add nt.plane and the k8s.* identity when they are known.
+func NewSDK(cfg *config.Config, logger *slog.Logger, plane Plane, k8s config.KubernetesResource) (*SDK, error) {
 	sdk := &SDK{}
 	tel := cfg.Telemetry
+	res := newResource(cfg, plane, k8s)
 
 	if tel.OpsTracesEnabled {
-		provider, err := newTracerProvider(cfg)
+		provider, err := newTracerProvider(cfg, res)
 		if err != nil {
 			return nil, err
 		}
@@ -108,7 +117,7 @@ func NewSDK(cfg *config.Config, logger *slog.Logger) (*SDK, error) {
 	}
 
 	if tel.OpsMetricsEnabled {
-		provider, err := newMeterProvider(cfg)
+		provider, err := newMeterProvider(cfg, res)
 		if err != nil {
 			return nil, err
 		}
@@ -150,7 +159,7 @@ func (s *SDK) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func newTracerProvider(cfg *config.Config) (*sdktrace.TracerProvider, error) {
+func newTracerProvider(cfg *config.Config, res *resource.Resource) (*sdktrace.TracerProvider, error) {
 	endpoint, err := signalEndpoint(
 		cfg.Telemetry.OTLP.TracesEndpoint, tracesSignalPath, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
 	)
@@ -170,7 +179,7 @@ func newTracerProvider(cfg *config.Config) (*sdktrace.TracerProvider, error) {
 	}
 	return sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(exporter),
-		sdktrace.WithResource(newResource(cfg)),
+		sdktrace.WithResource(res),
 		sdktrace.WithSampler(requestSampler(
 			samplingRatio(cfg.Telemetry.OpsTracesSamplingRatio),
 			probeSamplingRatio(cfg.Telemetry.OpsTracesProbeSamplingRatio),
@@ -226,7 +235,7 @@ func isProbeRoute(attrs []attribute.KeyValue) bool {
 	return false
 }
 
-func newMeterProvider(cfg *config.Config) (*sdkmetric.MeterProvider, error) {
+func newMeterProvider(cfg *config.Config, res *resource.Resource) (*sdkmetric.MeterProvider, error) {
 	endpoint, err := signalEndpoint(
 		cfg.Telemetry.OTLP.MetricsEndpoint, metricsSignalPath, "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
 	)
@@ -245,19 +254,32 @@ func newMeterProvider(cfg *config.Config) (*sdkmetric.MeterProvider, error) {
 		return nil, fmt.Errorf("operational metrics exporter: %w", err)
 	}
 	return sdkmetric.NewMeterProvider(
-		sdkmetric.WithResource(newResource(cfg)),
+		sdkmetric.WithResource(res),
 		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exporter)),
 	), nil
 }
 
-func newResource(cfg *config.Config) *resource.Resource {
-	return resource.NewWithAttributes(semconv.SchemaURL,
+func newResource(cfg *config.Config, plane Plane, k8s config.KubernetesResource) *resource.Resource {
+	attrs := []attribute.KeyValue{
 		semconv.ServiceNameKey.String(ServiceName),
 		semconv.ServiceVersionKey.String(version.Version),
 		semconv.DeploymentEnvironmentNameKey.String(cfg.AppEnv),
 		semconv.ServiceInstanceIDKey.String(instanceID()),
 		attribute.String(gatewayAttribute, ServiceName),
-	)
+	}
+	if plane != "" {
+		attrs = append(attrs, attribute.String(planeAttribute, string(plane)))
+	}
+	for _, kv := range []attribute.KeyValue{
+		semconv.K8SDeploymentNameKey.String(k8s.DeploymentName),
+		semconv.K8SNamespaceNameKey.String(k8s.NamespaceName),
+		semconv.K8SPodNameKey.String(k8s.PodName),
+	} {
+		if kv.Value.AsString() != "" {
+			attrs = append(attrs, kv)
+		}
+	}
+	return resource.NewWithAttributes(semconv.SchemaURL, attrs...)
 }
 
 // instanceID tells replicas apart. Without it every admin, proxy and mcp pod

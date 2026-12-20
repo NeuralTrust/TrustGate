@@ -51,3 +51,30 @@ func TestLoadConfigOriginalClientIP(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConfigCloudflareClientIPRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefixes string
+		want           int
+		invalid        bool
+	}{
+		{"unset never trusts the header", "", 0, false},
+		{"published ranges", "173.245.48.0/20,2400:cb00::/32", 2, false},
+		{"invalid prefix", "cloudflare", 0, true},
+		{"cannot trust all addresses", "0.0.0.0/0", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			minimumEnv(t)
+			t.Setenv("ORIGINAL_REQUEST_IP_MODE", "gcp")
+			t.Setenv("ORIGINAL_REQUEST_TRUSTED_PROXY_CIDRS", "130.211.0.0/22")
+			t.Setenv("ORIGINAL_REQUEST_CLOUDFLARE_CIDRS", tc.prefixes)
+			cfg, err := LoadConfig()
+			if tc.invalid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, cfg.ClientIP.CloudflareCIDRs, tc.want)
+		})
+	}
+}

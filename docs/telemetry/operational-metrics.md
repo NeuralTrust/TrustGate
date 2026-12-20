@@ -100,7 +100,7 @@ Snapshot compilation:
 
 - `trustgate.ratelimit.fail_open` (counter): requests allowed because enforcement failed open. Attribute `reason`.
 - `trustgate.ratelimit.sync.duration` (histogram, seconds): one background sync of plan counters to Redis.
-- `trustgate.ratelimit.sync.errors` (counter): failed background syncs; requests keep being served from memory.
+- `trustgate.ratelimit.sync.errors` (counter): failed background syncs; requests keep being served from memory. Each failed sync also emits a `ratelimit.sync` span with status `Error` and the `ratelimit.tenants`, `ratelimit.failed` and `ratelimit.outage` attributes; a successful or idle sync emits none.
 - `trustgate.ratelimit.sync.dropped` (counter): plan units dropped unsent; `reason` `retention` (Redis unreachable past the retention) or `shutdown` (shutdown flush ran out of time).
 - `trustgate.ratelimit.sync.kicks` (counter): early syncs requested because a tenant's unsynced usage reached a tenth of its cap.
 - `trustgate.ratelimit.tenant_caps.load_errors` (counter): failed reloads of tenant plan caps; the last good copy keeps being used.

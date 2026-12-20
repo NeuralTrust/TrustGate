@@ -26,6 +26,7 @@ import (
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/ratelimit"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Run is the background loop that keeps the pod's counters and Redis in step.
@@ -92,7 +93,6 @@ func (m *Meter) sync(ctx context.Context, final bool) error {
 		return nil
 	}
 
-	ctx, span := m.metrics.tracer.Start(ctx, "ratelimit.sync")
 	started := time.Now()
 	var firstErr error
 	// callFailed is whether Redis itself looked down: a call that failed, or a
@@ -150,14 +150,8 @@ func (m *Meter) sync(ctx context.Context, final bool) error {
 	failed := firstErr != nil
 	m.failing.Store(callFailed)
 	m.metrics.recordSync(ctx, time.Since(started).Seconds(), failed)
-	span.SetAttributes(
-		attribute.Int("ratelimit.tenants", len(entries)),
-		attribute.Bool("ratelimit.failed", failed),
-		attribute.Bool("ratelimit.outage", callFailed),
-	)
 	if failed {
-		span.RecordError(firstErr)
-		span.SetStatus(codes.Error, "sync failed")
+		m.recordFailedSyncSpan(ctx, started, len(entries), callFailed, firstErr)
 		if suppressed, ok := m.syncWarn.allow(m.opts.Now()); ok {
 			m.logger.Warn("rate limit: sync failed; serving from memory",
 				slog.String("component", "ratelimit"),
@@ -165,8 +159,24 @@ func (m *Meter) sync(ctx context.Context, final bool) error {
 				slog.Any("error", firstErr))
 		}
 	}
-	span.End()
 	return firstErr
+}
+
+// recordFailedSyncSpan emits the ratelimit.sync span for a round that failed,
+// back-dated to when the round started. A successful round emits no span: the
+// sync.duration histogram already counts it and times it, and a span per
+// successful round outnumbered the request spans several times over. The round
+// does no traced I/O, so starting the span late loses no child spans.
+func (m *Meter) recordFailedSyncSpan(ctx context.Context, started time.Time, tenants int, outage bool, err error) {
+	_, span := m.metrics.tracer.Start(ctx, "ratelimit.sync", trace.WithTimestamp(started))
+	span.SetAttributes(
+		attribute.Int("ratelimit.tenants", tenants),
+		attribute.Bool("ratelimit.failed", true),
+		attribute.Bool("ratelimit.outage", outage),
+	)
+	span.RecordError(err)
+	span.SetStatus(codes.Error, "sync failed")
+	span.End()
 }
 
 func errOrFirst(err error, results []domain.SyncResult) error {

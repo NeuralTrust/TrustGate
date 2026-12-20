@@ -54,13 +54,13 @@ type Exporter struct {
 	background sync.WaitGroup
 }
 
-func newExporter(pool *pgxpool.Pool, table string, logger *slog.Logger) *Exporter {
+func newExporter(pool *pgxpool.Pool, logger *slog.Logger) *Exporter {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Exporter{
 		pool:      pool,
-		insertSQL: buildInsertSQL(table),
+		insertSQL: buildInsertSQL(),
 		logger:    logger,
 	}
 }
@@ -200,7 +200,9 @@ func insertArgs(rec metrics.SensibleRecord) []any {
 	return args
 }
 
-func buildInsertSQL(table string) string {
+// buildInsertSQL always targets the module-owned table: no value from the
+// settings, which a tenant writes, ever becomes part of the statement.
+func buildInsertSQL() string {
 	cols := metrics.InsertColumns()
 	placeholders := make([]string, len(cols))
 	for i := range cols {
@@ -208,7 +210,7 @@ func buildInsertSQL(table string) string {
 	}
 	return fmt.Sprintf(
 		"INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (%s) DO NOTHING",
-		table,
+		metrics.TableName,
 		strings.Join(cols, ", "),
 		strings.Join(placeholders, ", "),
 		metrics.ColumnTraceID,

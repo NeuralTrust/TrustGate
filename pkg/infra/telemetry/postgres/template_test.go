@@ -106,3 +106,45 @@ func TestValidateConfig_AllowsEmptySettings(t *testing.T) {
 	require.NoError(t, tpl.ValidateConfig(nil))
 	require.NoError(t, tpl.ValidateConfig(map[string]interface{}{}))
 }
+
+func TestOperatorPoolConfig_CapsATenantExporterAtTheTelemetryBudget(t *testing.T) {
+	t.Parallel()
+	const dsn = "postgres://operator@db.example.com:5432/app?pool_max_conns=10"
+
+	tenant, err := operatorPoolConfig(dsn, true)
+	require.NoError(t, err)
+	assert.EqualValues(t, telemetryMaxConns, tenant.MaxConns)
+
+	unset, err := operatorPoolConfig("postgres://operator@db.example.com:5432/app", true)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, unset.MaxConns, telemetryMaxConns, "the default pool size is capped too")
+
+	operator, err := operatorPoolConfig(dsn, false)
+	require.NoError(t, err)
+	assert.EqualValues(t, 10, operator.MaxConns, "an operator exporter keeps the pool it configured")
+}
+
+// A table other than the module-owned one is refused while the exporter is
+// built, before a connection is opened or any SQL runs. With no dsn and no
+// service database, a build that got past the check would fail differently.
+func TestBuildRefusesATableOtherThanTheOwnedOne(t *testing.T) {
+	t.Setenv(defaultDSNEnv, "")
+	tpl := NewTemplate(testLogger(), nil)
+
+	for _, table := range []string{
+		"trustgate_data; DROP TABLE x",
+		"other_table",
+		`"trustgate_data"`,
+		"public.trustgate_data",
+		"TRUSTGATE_DATA",
+	} {
+		settings := map[string]interface{}{"table": table}
+		t.Run(table, func(t *testing.T) {
+			_, err := tpl.WithSettings(settings)
+			require.ErrorContains(t, err, "is not the owned sensible table")
+
+			_, err = tpl.WithTenantSettings(settings)
+			require.ErrorContains(t, err, "is not the owned sensible table")
+		})
+	}
+}
