@@ -16,7 +16,7 @@ A policy that inspects a streamed response per block emits **one** entry for the
 | `streaming.guard_latency_ms_total` | policy | Time this policy spent deciding, summed over blocks; the entry's `latency_ms` |
 | `streaming.guard_latency_ms_max` | stream | Slowest single block across the chain |
 | `streaming.added_latency_ms` | stream | How long held text waited before reaching the client, summed over blocks. **Not** policy cost nor gateway overhead (below) |
-| `streaming.final_pass` | stream | A block covering the end of the response was inspected; `false` = the tail went uninspected |
+| `streaming.final_pass` | stream | The proxy sent the final block to the policy chain. This can be `true` even if inspection failed. The `post_response` skip reason `stream_final_inspected` confirms that every participating policy evaluated the full response |
 | `streaming.cut_at_eval` | policy | Block at which the stream stopped, on the policy the stop is attributable to; `0` on every policy that did not cut (every observe policy) |
 | `streaming.cut_offset_chars` | policy | Characters the client had **already received** when the cut landed: the exposure the cut did not prevent (set by `min_chars_between_evals`) |
 | `streaming.degraded_reason` | stream | Why one block was released without the requested verdict. One value for the whole stream (latest, except `tool_input_uninspected` is never replaced); a failing observe policy or enforcing guardrail never writes it |

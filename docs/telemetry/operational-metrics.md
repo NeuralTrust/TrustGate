@@ -56,7 +56,7 @@ Reported by the TrustGuard plugin client.
 - `trustguard_evaluate_failures_total`: call failures by `reason` ([values](policy-chain-extras.md#trustguard-failures)).
 - `trustguard_stream_evals_total`: per-block evaluations of streamed responses, by `outcome`.
 - `trustguard_stream_responses_total`: streamed responses inspected block by block, by `outcome`.
-- `trustguard_stream_guard_calls_per_response` (histogram): evaluate calls per streamed response.
+- `trustguard_stream_guard_calls_per_response` (histogram) counts the blocks in each streamed response that received a verdict from every participating policy.
 - `trustguard_stream_added_latency_ms` (histogram, `ms`): per streamed response, the sum of how long each held block waited before its first event reached the client.
 
 ### Config Sync and snapshots
