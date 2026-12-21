@@ -134,6 +134,23 @@ Labels never carry a store name, path, field or value.
 
 Set `OPS_TRACES_ENABLED=true` (default `false`) to emit one server span per request, with the same bounded classification as the metrics and no request URL.
 
+### Resource and span attributes
+
+Traces and metrics share one resource:
+
+| Attribute | Value |
+| --- | --- |
+| `service.name` | `trustgate` on every plane |
+| `nt.plane` | the plane the process serves: `admin`, `proxy`, `mcp`, `agent`, `worker` or `run` |
+| `k8s.deployment.name`, `k8s.namespace.name`, `k8s.pod.name` | from `K8S_DEPLOYMENT_NAME`, `K8S_NAMESPACE_NAME` and `K8S_POD_NAME`; left off when unset |
+
+Each request span records the caller and the hop it came through:
+
+- `client.address`: the address the metrics and rate limiters count (in `gcp` mode, the `X-Forwarded-For` entry a trusted proxy appended; otherwise the connection address). When that address is inside `ORIGINAL_REQUEST_CLOUDFLARE_CIDRS`, `CF-Connecting-IP` instead. A caller-supplied header never reaches it; in `peer` mode behind a proxy it is the proxy's address.
+- `network.peer.address`: the connection's remote address, without the port.
+
+`client.address` from `CF-Connecting-IP` only proves the request crossed Cloudflare, not which Cloudflare zone; use it for analysis, never for a limit or an allowlist.
+
 ### Sampling
 
 | Variable | Applies to | Default |

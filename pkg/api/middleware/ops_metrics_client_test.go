@@ -16,6 +16,7 @@ package middleware
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -26,6 +27,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/o11y"
 	"github.com/gofiber/fiber/v2"
 	"github.com/stretchr/testify/require"
+	"github.com/valyala/fasthttp"
 )
 
 // prodClientIP mirrors k8s/overlays/prod: Google front ends and the internal
@@ -164,13 +166,6 @@ func TestResolveSpanClientAddress(t *testing.T) {
 			cfConnecting: "127.0.0.1",
 			want:         "35.191.0.5",
 		},
-		{
-			name:         "a nil resolver records the peer",
-			peer:         "198.51.100.7:52000",
-			forwardedFor: "203.0.113.9",
-			cfConnecting: "203.0.113.10",
-			want:         "198.51.100.7",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -235,5 +230,91 @@ func TestOpsMetricsMiddlewareSpanIgnoresForgedClientHeaders(t *testing.T) {
 			require.NotEmpty(t, span.PeerAddress)
 			require.Equal(t, span.PeerAddress, span.ClientIP)
 		})
+	}
+}
+
+func serveFrom(t *testing.T, mw *OpsMetricsMiddleware, peer *net.TCPAddr, headers map[string]string) {
+	t.Helper()
+	app := fiber.New()
+	app.Use(mw.Middleware())
+	app.Get("/*", func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+
+	var req fasthttp.Request
+	req.Header.SetMethod(fiber.MethodGet)
+	req.SetRequestURI("/v1/models")
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
+	var ctx fasthttp.RequestCtx
+	ctx.Init(&req, peer, nil)
+	app.Handler()(&ctx)
+	require.Equal(t, fiber.StatusOK, ctx.Response.StatusCode())
+}
+
+func TestOpsMetricsMiddlewareSpanUsesTheTrustedClientAddress(t *testing.T) {
+	t.Parallel()
+
+	googleFrontEnd := &net.TCPAddr{IP: net.ParseIP("35.191.0.5"), Port: 41000}
+	for _, tc := range []struct {
+		name       string
+		headers    map[string]string
+		wantClient string
+	}{
+		{
+			name:       "entry the trusted proxy appended",
+			headers:    map[string]string{fiber.HeaderXForwardedFor: "192.0.2.1, 198.51.100.7, 34.120.1.1"},
+			wantClient: "198.51.100.7",
+		},
+		{
+			name: "CF-Connecting-IP behind a Cloudflare edge",
+			headers: map[string]string{
+				fiber.HeaderXForwardedFor: "192.0.2.1, 162.158.1.2, 34.120.1.1",
+				"CF-Connecting-IP":        "203.0.113.9",
+			},
+			wantClient: "203.0.113.9",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			recorder := &recordingOps{enabled: true}
+			mw := NewOpsMetricsMiddleware(recorder, o11y.PlaneProxy, WithSpanClientIP(prodClientIP()))
+
+			serveFrom(t, mw, googleFrontEnd, tc.headers)
+
+			require.Len(t, recorder.finished, 1)
+			require.Equal(t, tc.wantClient, recorder.finished[0].ClientIP)
+			require.Equal(t, "35.191.0.5", recorder.finished[0].PeerAddress)
+		})
+	}
+}
+
+func TestWithSpanClientIPKeepsItsOwnCloudflareRanges(t *testing.T) {
+	t.Parallel()
+
+	cfg := prodClientIP()
+	recorder := &recordingOps{enabled: true}
+	mw := NewOpsMetricsMiddleware(recorder, o11y.PlaneProxy, nil, WithSpanClientIP(cfg))
+	cfg.CloudflareCIDRs[0] = netip.MustParsePrefix("192.0.2.0/24")
+
+	serveFrom(t, mw, &net.TCPAddr{IP: net.ParseIP("35.191.0.5"), Port: 41000}, map[string]string{
+		fiber.HeaderXForwardedFor: "192.0.2.1, 162.158.1.2, 34.120.1.1",
+		"CF-Connecting-IP":        "203.0.113.9",
+	})
+
+	require.Len(t, recorder.finished, 1)
+	require.Equal(t, "203.0.113.9", recorder.finished[0].ClientIP)
+}
+
+func TestSpanPeerAddress(t *testing.T) {
+	t.Parallel()
+
+	for peer, want := range map[string]string{
+		"10.0.0.1:443":         "10.0.0.1",
+		"10.0.0.1":             "10.0.0.1",
+		"[::ffff:10.0.0.1]:80": "10.0.0.1",
+		"[2001:db8::1]:443":    "2001:db8::1",
+		"pipe":                 "",
+	} {
+		require.Equal(t, want, spanPeerAddress(peer), peer)
 	}
 }

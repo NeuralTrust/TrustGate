@@ -88,11 +88,11 @@ type SDK struct {
 // nothing — the exact failure AUT-576 took 30 days to notice.
 //
 // Both signals share one resource: service.name stays trustgate on every plane,
-// and plane and k8s add nt.plane and the k8s.* identity when they are known.
-func NewSDK(cfg *config.Config, logger *slog.Logger, plane Plane, k8s config.KubernetesResource) (*SDK, error) {
+// plane adds nt.plane and cfg.Kubernetes the k8s.* identity when they are known.
+func NewSDK(cfg *config.Config, logger *slog.Logger, plane Plane) (*SDK, error) {
 	sdk := &SDK{}
 	tel := cfg.Telemetry
-	res := newResource(cfg, plane, k8s)
+	res := newResource(cfg, plane)
 
 	if tel.OpsTracesEnabled {
 		provider, err := newTracerProvider(cfg, res)
@@ -259,7 +259,8 @@ func newMeterProvider(cfg *config.Config, res *resource.Resource) (*sdkmetric.Me
 	), nil
 }
 
-func newResource(cfg *config.Config, plane Plane, k8s config.KubernetesResource) *resource.Resource {
+func newResource(cfg *config.Config, plane Plane) *resource.Resource {
+	k8s := cfg.Kubernetes
 	attrs := []attribute.KeyValue{
 		semconv.ServiceNameKey.String(ServiceName),
 		semconv.ServiceVersionKey.String(version.Version),

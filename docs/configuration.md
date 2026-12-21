@@ -67,3 +67,13 @@ Raw-class exporters also get the payloads and the client's trace id as the
 record's trace context. See [pricing](reference.md#pricing-and-cost),
 [`config/telemetry.example.yaml`](../config/telemetry.example.yaml) and
 [`telemetry/examples`](telemetry/examples/README.md).
+
+Operational traces and metrics (`OPS_TRACES_ENABLED`, `OPS_METRICS_ENABLED`)
+name the pod on their resource when these are set. Product events and usage
+records never carry them.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `K8S_DEPLOYMENT_NAME` | unset | Recorded as `k8s.deployment.name`. |
+| `K8S_NAMESPACE_NAME` | unset | Recorded as `k8s.namespace.name`; `k8s/base` sets it from the downward API. |
+| `K8S_POD_NAME` | unset | Recorded as `k8s.pod.name`; `k8s/base` sets it from the downward API. |

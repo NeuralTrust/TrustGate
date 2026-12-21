@@ -153,8 +153,9 @@ func operatorPoolConfig(dsn string, tenant bool) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if tenant && conf.MaxConns > telemetryMaxConns {
-		conf.MaxConns = telemetryMaxConns
+	if tenant {
+		conf.MaxConns = min(conf.MaxConns, telemetryMaxConns)
+		conf.MinConns = min(conf.MinConns, telemetryMinConns)
 	}
 	return conf, nil
 }

@@ -42,11 +42,12 @@ type OpsMetricsMiddleware struct {
 // OpsMetricsOption configures an OpsMetricsMiddleware.
 type OpsMetricsOption func(*OpsMetricsMiddleware)
 
-// WithSpanClientIP names a span's caller the way the plane's metrics and rate
-// limiters do: the trusted client address resolver of ORIGINAL_REQUEST_IP_MODE
-// and ORIGINAL_REQUEST_TRUSTED_PROXY_CIDRS. CF-Connecting-IP is read only when
-// that address is a Cloudflare edge (ORIGINAL_REQUEST_CLOUDFLARE_CIDRS).
-// Without this option a span records the connection address.
+// WithSpanClientIP resolves a span's client.address from the address the
+// plane's metrics and rate limiters count: the trusted client address resolver
+// of ORIGINAL_REQUEST_IP_MODE and ORIGINAL_REQUEST_TRUSTED_PROXY_CIDRS. When
+// that address is a Cloudflare edge (ORIGINAL_REQUEST_CLOUDFLARE_CIDRS), the
+// span records CF-Connecting-IP instead. Without this option a span records
+// the connection address.
 func WithSpanClientIP(cfg config.ClientIPConfig) OpsMetricsOption {
 	return func(m *OpsMetricsMiddleware) {
 		m.resolveClientIP = requestmeta.NewIPResolver(cfg.Mode, cfg.TrustedProxyCIDRs)
@@ -122,14 +123,15 @@ func (m *OpsMetricsMiddleware) Middleware() fiber.Handler {
 	}
 }
 
-// spanClientAddress is the caller a span records as client.address. It is the
-// address the plane's metrics and rate limiters count, so the three agree and a
+// spanClientAddress is the caller a span records as client.address. It starts
+// from the address the plane's metrics and request rate limiters count, so a
 // caller cannot choose it: X-Forwarded-For is read only from a trusted proxy,
-// and only the entry that proxy appended. CF-Connecting-IP is read only when
-// that address is a Cloudflare edge, as Cloudflare sets the header itself and
-// overwrites any value the client sent. On a DNS-only host both headers are the
-// caller's own words and are ignored. The results are new strings, not views of
-// the request buffer, so the span can hold them after the request ends.
+// and only the entry that proxy appended. When that address is a Cloudflare
+// edge, the span records CF-Connecting-IP instead, which Cloudflare sets itself
+// and which the metrics and rate limiters do not read. On a DNS-only host both
+// headers are the caller's own words and are ignored. The results are new
+// strings, not views of the request buffer, so the span can hold them after
+// the request ends.
 func (m *OpsMetricsMiddleware) spanClientAddress(c *fiber.Ctx, peer string) string {
 	return resolveSpanClientAddress(
 		m.resolveClientIP,
@@ -145,9 +147,6 @@ func resolveSpanClientAddress(
 	cloudflareCIDRs []netip.Prefix,
 	peer, forwardedFor, cfConnectingIP string,
 ) string {
-	if resolve == nil {
-		resolve = requestmeta.NewIPResolver("peer", nil)
-	}
 	address := resolve(peer, forwardedFor)
 	if address == "" || len(cloudflareCIDRs) == 0 {
 		return address

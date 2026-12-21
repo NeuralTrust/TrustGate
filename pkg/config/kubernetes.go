@@ -24,9 +24,7 @@ type KubernetesResource struct {
 	PodName        string
 }
 
-// LoadKubernetesResource reads K8S_DEPLOYMENT_NAME, K8S_NAMESPACE_NAME and
-// K8S_POD_NAME. Outside Kubernetes all three are unset and the result is empty.
-func LoadKubernetesResource() KubernetesResource {
+func getKubernetesResource() KubernetesResource {
 	return KubernetesResource{
 		DeploymentName: getEnv("K8S_DEPLOYMENT_NAME", ""),
 		NamespaceName:  getEnv("K8S_NAMESPACE_NAME", ""),

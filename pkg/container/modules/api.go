@@ -152,19 +152,38 @@ type servingPlane o11y.Plane
 
 func servingPlaneModule(plane string) container.Module {
 	return func(c *container.Container) error {
-		return c.Provide(func() servingPlane { return servingPlane(plane) })
+		p := servingPlaneOf(plane)
+		return c.Provide(func() servingPlane { return p })
 	}
+}
+
+// servingPlaneOf names the plane the process serves. Any other first argument
+// starts the proxy, so it is recorded as the proxy instead of failing the boot.
+func servingPlaneOf(plane string) servingPlane {
+	switch plane {
+	case PlaneAdmin:
+		return servingPlane(o11y.PlaneAdmin)
+	case PlaneMCP:
+		return servingPlane(o11y.PlaneMCP)
+	case PlaneAgent:
+		return servingPlane(o11y.PlaneAgent)
+	case PlaneWorker:
+		return servingPlane(o11y.PlaneWorker)
+	case PlaneRun:
+		return servingPlane(o11y.PlaneRun)
+	}
+	return servingPlane(o11y.PlaneProxy)
 }
 
 type sdkParams struct {
 	dig.In
 	Cfg    *config.Config
 	Logger *slog.Logger
-	Plane  servingPlane `optional:"true"`
+	Plane  servingPlane
 }
 
 func provideSDK(p sdkParams) (*o11y.SDK, error) {
-	return o11y.NewSDK(p.Cfg, p.Logger, o11y.Plane(p.Plane), config.LoadKubernetesResource())
+	return o11y.NewSDK(p.Cfg, p.Logger, o11y.Plane(p.Plane))
 }
 
 func API(c *container.Container) error {
