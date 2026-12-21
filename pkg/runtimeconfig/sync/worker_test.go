@@ -267,6 +267,26 @@ func TestWorker_ConvergeDecodeError(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestWorker_ConvergeDecodeErrorKeepsCurrent(t *testing.T) {
+	t.Parallel()
+
+	fetcher := &fakeFetcher{results: []fetchResult{{raw: []byte("sealed"), version: "x"}}}
+	store := NewMemoryStore[string]()
+	current := &Versioned[string]{Version: "v1", Snapshot: "current", Raw: []byte("current")}
+	store.Swap(current)
+
+	transport := &fakeTransport{}
+	worker := NewWorker[string](fetcher, store, transport, nil, failingDecodeCodec{}, nil, WorkerConfig{})
+
+	err := worker.Converge(context.Background())
+	require.ErrorContains(t, err, "decode snapshot")
+
+	got, ok := store.Load()
+	require.True(t, ok)
+	assert.Same(t, current, got)
+	assert.Empty(t, transport.ackedVersions())
+}
+
 func TestWorker_ConvergeIntegrityMismatchKeepsCurrent(t *testing.T) {
 	t.Parallel()
 

@@ -21,6 +21,7 @@ import (
 	"log/slog"
 
 	appauth "github.com/NeuralTrust/TrustGate/pkg/app/auth"
+	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
 	appusage "github.com/NeuralTrust/TrustGate/pkg/app/usage"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
@@ -48,8 +49,17 @@ func ConfigSyncData(c *container.Container) error {
 	}); err != nil {
 		return err
 	}
-	if err := c.Provide(func() configsync.SnapshotCodec[*readmodel.Snapshot] {
-		return infrasnapshot.NewCodec()
+	if err := c.Provide(newDataPlaneSealingKeys); err != nil {
+		return err
+	}
+	if err := c.Provide(func(keys *configsync.SealingKeys, plugins appplugins.Registry) configsync.SnapshotCodec[*readmodel.Snapshot] {
+		return infrasnapshot.NewCodec(
+			infrasnapshot.WithCredentialOpener(keys),
+			infrasnapshot.WithPolicyCredentialPaths(func(slug string) []string {
+				paths, _ := appplugins.PluginCredentialPaths(plugins, slug)
+				return paths
+			}),
+		)
 	}); err != nil {
 		return err
 	}
@@ -67,11 +77,12 @@ func ConfigSyncData(c *container.Container) error {
 	}); err != nil {
 		return err
 	}
-	if err := c.Provide(func(cfg *config.Config, enforcement *appusage.Enforcement, stores *SecretStores, logger *slog.Logger) (*configsyncgrpc.Client, error) {
+	if err := c.Provide(func(cfg *config.Config, enforcement *appusage.Enforcement, stores *SecretStores, keys *configsync.SealingKeys, logger *slog.Logger) (*configsyncgrpc.Client, error) {
 		client, err := configsyncgrpc.NewClient(cfg.ConfigSync, logger)
 		if err != nil {
 			return nil, err
 		}
+		client.SetSealingKeys(keys)
 		client.SetUsageSink(enforcement)
 		client.SetHeartbeat(dataplane.Heartbeat{
 			Version:            version.Version,
@@ -152,4 +163,17 @@ func ConfigSyncData(c *container.Container) error {
 				slog.String("component", "configsync"))
 		}))
 	})
+}
+
+// newDataPlaneSealingKeys loads the sealing keys persisted next to the
+// last-known-good snapshot, before the worker restores it. Keys that cannot be
+// read back are dropped and fetched again from the control plane.
+func newDataPlaneSealingKeys(crypto configsync.Crypto, cfg *config.Config, logger *slog.Logger) *configsync.SealingKeys {
+	keys := configsync.NewSealingKeys(crypto, cfg.ConfigSync.LKGPath)
+	if err := keys.Load(); err != nil {
+		logger.Warn("config-sync: discarding persisted sealing keys",
+			slog.String("component", "configsync"),
+			slog.String("error", err.Error()))
+	}
+	return keys
 }
