@@ -49,6 +49,7 @@ import (
 	infrasnapshot "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot"
 	snapshotpb "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot/proto"
 	configsyncgrpc "github.com/NeuralTrust/TrustGate/pkg/infra/configsync/grpc"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/database"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/o11y"
 	lkgrepo "github.com/NeuralTrust/TrustGate/pkg/infra/repository/configsnapshotlkg"
@@ -153,10 +154,16 @@ func ControlConfigSync(c *container.Container) error {
 	}); err != nil {
 		return err
 	}
-	if err := c.Provide(func(hub *configsyncgrpc.Hub, holder *appsnapshot.Holder, cfg *config.Config, usage appusage.Reader, gateways gatewaydomain.Repository, logger *slog.Logger, revocations configsyncgrpc.RevocationChecker, auth *configsyncgrpc.AuthInterceptor) *configsyncgrpc.Service {
+	if err := c.Provide(newSnapshotSealingKeyring); err != nil {
+		return err
+	}
+	if err := c.Provide(func(hub *configsyncgrpc.Hub, holder *appsnapshot.Holder, cfg *config.Config, usage appusage.Reader, gateways gatewaydomain.Repository, logger *slog.Logger, revocations configsyncgrpc.RevocationChecker, auth *configsyncgrpc.AuthInterceptor, sealing *crypto.SealingKeyring) *configsyncgrpc.Service {
 		opts := []configsyncgrpc.ServiceOption{configsyncgrpc.WithLegacyTokenReports(auth)}
 		if cfg.Usage.Enabled {
 			opts = append(opts, configsyncgrpc.WithUsage(usage, gateways))
+		}
+		if sealing != nil {
+			opts = append(opts, configsyncgrpc.WithSealing(sealing))
 		}
 		return configsyncgrpc.NewService(hub, holder, logger, revocations, opts...)
 	}); err != nil {
@@ -320,4 +327,24 @@ func playgroundSnapshotKeys(cfg *config.Config) ([]readmodel.VerificationKey, er
 		})
 	}
 	return keys, nil
+}
+
+// newSnapshotSealingKeyring builds the keyring that seals snapshot credentials,
+// or nil when CONFIG_SYNC_SEALING_KEY is unset and snapshots stay in clear.
+func newSnapshotSealingKeyring(cfg *config.Config) (*crypto.SealingKeyring, error) {
+	current, previous, err := cfg.ConfigSync.SealingKeys()
+	if err != nil || current == nil {
+		return nil, err
+	}
+	kek := func(k *config.ConfigSyncSealingKey) *crypto.SealingKEK {
+		if k == nil {
+			return nil
+		}
+		return &crypto.SealingKEK{ID: k.ID, Material: k.Material}
+	}
+	keyring, err := crypto.NewSealingKeyring(kek(current), kek(previous))
+	if err != nil {
+		return nil, fmt.Errorf("config sync sealing keyring: %w", err)
+	}
+	return keyring, nil
 }

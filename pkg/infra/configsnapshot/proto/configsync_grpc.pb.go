@@ -33,10 +33,11 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ConfigSync_Sync_FullMethodName         = "/snapshotpb.ConfigSync/Sync"
-	ConfigSync_GetSnapshot_FullMethodName  = "/snapshotpb.ConfigSync/GetSnapshot"
-	ConfigSync_GetManifest_FullMethodName  = "/snapshotpb.ConfigSync/GetManifest"
-	ConfigSync_GetFragments_FullMethodName = "/snapshotpb.ConfigSync/GetFragments"
+	ConfigSync_Sync_FullMethodName           = "/snapshotpb.ConfigSync/Sync"
+	ConfigSync_GetSnapshot_FullMethodName    = "/snapshotpb.ConfigSync/GetSnapshot"
+	ConfigSync_GetManifest_FullMethodName    = "/snapshotpb.ConfigSync/GetManifest"
+	ConfigSync_GetFragments_FullMethodName   = "/snapshotpb.ConfigSync/GetFragments"
+	ConfigSync_GetSealingKeys_FullMethodName = "/snapshotpb.ConfigSync/GetSealingKeys"
 )
 
 // ConfigSyncClient is the client API for ConfigSync service.
@@ -63,6 +64,11 @@ type ConfigSyncClient interface {
 	// fails the call with NOT_FOUND; the data plane then starts again from
 	// GetManifest.
 	GetFragments(ctx context.Context, in *GetFragmentsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[FragmentChunk], error)
+	// GetSealingKeys returns the keys that open the sealed credentials of the
+	// caller's snapshot: the roots for the unscoped in-cluster data plane, only
+	// the gateway's own keys for a data plane scoped to a gateway, and none for
+	// any other scope or when the control plane does not seal.
+	GetSealingKeys(ctx context.Context, in *GetSealingKeysRequest, opts ...grpc.CallOption) (*SealingKeys, error)
 }
 
 type configSyncClient struct {
@@ -134,6 +140,16 @@ func (c *configSyncClient) GetFragments(ctx context.Context, in *GetFragmentsReq
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ConfigSync_GetFragmentsClient = grpc.ServerStreamingClient[FragmentChunk]
 
+func (c *configSyncClient) GetSealingKeys(ctx context.Context, in *GetSealingKeysRequest, opts ...grpc.CallOption) (*SealingKeys, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SealingKeys)
+	err := c.cc.Invoke(ctx, ConfigSync_GetSealingKeys_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ConfigSyncServer is the server API for ConfigSync service.
 // All implementations must embed UnimplementedConfigSyncServer
 // for forward compatibility.
@@ -158,6 +174,11 @@ type ConfigSyncServer interface {
 	// fails the call with NOT_FOUND; the data plane then starts again from
 	// GetManifest.
 	GetFragments(*GetFragmentsRequest, grpc.ServerStreamingServer[FragmentChunk]) error
+	// GetSealingKeys returns the keys that open the sealed credentials of the
+	// caller's snapshot: the roots for the unscoped in-cluster data plane, only
+	// the gateway's own keys for a data plane scoped to a gateway, and none for
+	// any other scope or when the control plane does not seal.
+	GetSealingKeys(context.Context, *GetSealingKeysRequest) (*SealingKeys, error)
 	mustEmbedUnimplementedConfigSyncServer()
 }
 
@@ -179,6 +200,9 @@ func (UnimplementedConfigSyncServer) GetManifest(context.Context, *GetManifestRe
 }
 func (UnimplementedConfigSyncServer) GetFragments(*GetFragmentsRequest, grpc.ServerStreamingServer[FragmentChunk]) error {
 	return status.Error(codes.Unimplemented, "method GetFragments not implemented")
+}
+func (UnimplementedConfigSyncServer) GetSealingKeys(context.Context, *GetSealingKeysRequest) (*SealingKeys, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetSealingKeys not implemented")
 }
 func (UnimplementedConfigSyncServer) mustEmbedUnimplementedConfigSyncServer() {}
 func (UnimplementedConfigSyncServer) testEmbeddedByValue()                    {}
@@ -248,6 +272,24 @@ func _ConfigSync_GetFragments_Handler(srv interface{}, stream grpc.ServerStream)
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ConfigSync_GetFragmentsServer = grpc.ServerStreamingServer[FragmentChunk]
 
+func _ConfigSync_GetSealingKeys_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSealingKeysRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigSyncServer).GetSealingKeys(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigSync_GetSealingKeys_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigSyncServer).GetSealingKeys(ctx, req.(*GetSealingKeysRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ConfigSync_ServiceDesc is the grpc.ServiceDesc for ConfigSync service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -258,6 +300,10 @@ var ConfigSync_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetManifest",
 			Handler:    _ConfigSync_GetManifest_Handler,
+		},
+		{
+			MethodName: "GetSealingKeys",
+			Handler:    _ConfigSync_GetSealingKeys_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

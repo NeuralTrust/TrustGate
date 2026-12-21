@@ -62,6 +62,8 @@ type Service struct {
 	usage         UsageSource
 	usageGateways GatewayResolver
 	usageRetry    time.Duration
+
+	sealing SealingKeySource
 }
 
 // NewService builds the ConfigSync server implementation. revocations may be
