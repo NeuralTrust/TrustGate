@@ -16,6 +16,7 @@ resources:
 components:
 - ../../components/config-sync-public-listener
 - ../../components/config-sync-public-route
+- ../../components/config-sync-public-enforce
 patchesStrategicMerge:
 - patches/hpa-patch.yaml
 - patches/resources-patch.yaml
