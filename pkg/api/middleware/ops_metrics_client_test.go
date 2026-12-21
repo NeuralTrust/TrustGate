@@ -30,8 +30,8 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// prodClientIP mirrors k8s/overlays/prod: Google front ends and the internal
-// load balancer are trusted, plus a part of Cloudflare's edge ranges.
+// prodClientIP models a deployment behind Google front ends and an internal
+// load balancer, which are trusted, plus a part of Cloudflare's edge ranges.
 func prodClientIP() config.ClientIPConfig {
 	return config.ClientIPConfig{
 		Mode: "gcp",

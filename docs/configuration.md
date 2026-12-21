@@ -75,5 +75,5 @@ records never carry them.
 | Variable | Default | Purpose |
 |---|---|---|
 | `K8S_DEPLOYMENT_NAME` | unset | Recorded as `k8s.deployment.name`. |
-| `K8S_NAMESPACE_NAME` | unset | Recorded as `k8s.namespace.name`; `k8s/base` sets it from the downward API. |
-| `K8S_POD_NAME` | unset | Recorded as `k8s.pod.name`; `k8s/base` sets it from the downward API. |
+| `K8S_NAMESPACE_NAME` | unset | Recorded as `k8s.namespace.name`; set it from the Kubernetes downward API. |
+| `K8S_POD_NAME` | unset | Recorded as `k8s.pod.name`; set it from the Kubernetes downward API. |

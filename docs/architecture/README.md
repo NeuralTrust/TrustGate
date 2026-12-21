@@ -99,5 +99,4 @@ tests/functional/     end-to-end tests against the real binary
 frontend/             a standalone admin dashboard
 examples/             runnable client examples
 docs/                 guides and API specs
-k8s/                  Kubernetes manifests
 ```
