@@ -229,12 +229,38 @@ func (d *Dispatcher) Restore(ctx context.Context) {
 		slog.Duration("age", l.now().Sub(oldest)))
 }
 
+// sealedKeyIDSuffix marks a persisted row whose snapshot holds sealed
+// credentials. A build that predates sealing compares key ids exactly, so it
+// discards such a row as key_mismatch and compiles instead of serving sealed
+// values as credentials after an image rollback.
+const sealedKeyIDSuffix = "+sealed"
+
+// SealedCredentialsCodec is implemented by a snapshot codec that tells whether
+// snapshot bytes hold sealed credentials. The dispatcher persists such bytes
+// under a key id older builds reject.
+type SealedCredentialsCodec interface {
+	CredentialsSealed(raw []byte) bool
+}
+
+func (d *Dispatcher) credentialsSealed(raw []byte) bool {
+	c, ok := d.codec.(SealedCredentialsCodec)
+	return ok && c.CredentialsSealed(raw)
+}
+
+func (d *Dispatcher) recordKeyID(raw []byte) string {
+	if d.credentialsSealed(raw) {
+		return d.lkg.sealer.KeyID() + sealedKeyIDSuffix
+	}
+	return d.lkg.sealer.KeyID()
+}
+
 // openRecord returns the snapshot bytes and revocation markers of a trustworthy
 // row, or the reason the row is not trusted. Only the markers are kept; the
 // decoded snapshot, including its catalog, is not retained.
 func (d *Dispatcher) openRecord(rec LKGRecord) ([]byte, []readmodel.SessionRevocation, string) {
 	l := d.lkg
-	if rec.KeyID != l.sealer.KeyID() {
+	sealedRow := rec.KeyID == l.sealer.KeyID()+sealedKeyIDSuffix
+	if rec.KeyID != l.sealer.KeyID() && !sealedRow {
 		return nil, nil, "key_mismatch"
 	}
 	if l.now().Sub(rec.CompiledAt) > l.maxAge {
@@ -246,6 +272,9 @@ func (d *Dispatcher) openRecord(rec LKGRecord) ([]byte, []readmodel.SessionRevoc
 	}
 	if d.codec.Version(raw) != rec.Version {
 		return nil, nil, "checksum_mismatch"
+	}
+	if !sealedRow && d.credentialsSealed(raw) {
+		return nil, nil, "key_mismatch"
 	}
 	snap, err := d.codec.Decode(raw)
 	if err != nil {
@@ -419,7 +448,7 @@ func (d *Dispatcher) persistScope(ctx context.Context, scope string, snap Scoped
 	}
 	written, stored, err := l.store.Save(ctx, LKGRecord{
 		Scope: scope, Version: snap.Version, CompiledAt: compiledAt,
-		KeyID: l.sealer.KeyID(), Payload: payload,
+		KeyID: d.recordKeyID(snap.Bytes()), Payload: payload,
 	})
 	if err != nil {
 		return err

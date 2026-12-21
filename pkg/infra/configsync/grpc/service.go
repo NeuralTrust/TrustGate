@@ -62,6 +62,9 @@ type Service struct {
 	usage         UsageSource
 	usageGateways GatewayResolver
 	usageRetry    time.Duration
+
+	sealing SealingKeySource
+	clear   *clearVariants
 }
 
 // NewService builds the ConfigSync server implementation. revocations may be
@@ -139,7 +142,7 @@ func (s *Service) Sync(stream snapshotpb.ConfigSync_SyncServer) error {
 	if !ok {
 		identity = configsyncrevocation.Identity{Scope: scope}
 	}
-	layered := hello.GetAcceptsLayered() && s.layeredSource() != nil
+	layered := hello.GetAcceptsLayered() && s.layeredSource() != nil && s.servesSealed(ctx, hello.GetAcceptsSealedCredentials())
 	instanceID := hello.GetInstanceId()
 	conn := s.hub.registerStream(identity, instanceID, layered, hello.GetAcceptsSecretRefs())
 	defer s.hub.teardown(conn)
@@ -245,13 +248,28 @@ func sendUsage(stream snapshotpb.ConfigSync_SyncServer, msgs []*snapshotpb.Serve
 // request without accepts_secret_refs for a snapshot that holds references
 // gets FailedPrecondition secret_refs_unsupported, so a plane that predates
 // them keeps its current configuration instead of forwarding a reference as
-// a credential.
+// a credential. While credentials are sealed, a request that is not served
+// sealed snapshots gets the unsealed copy, with its own version.
 func (s *Service) GetSnapshot(req *snapshotpb.GetSnapshotRequest, stream snapshotpb.ConfigSync_GetSnapshotServer) error {
 	scope := ScopeFromContext(stream.Context())
 	identity, _ := IdentityFromContext(stream.Context())
 	parts, version, ok := s.source.SnapshotPartsFor(scope)
 	if !ok {
 		return status.Error(codes.Unavailable, "no snapshot available yet")
+	}
+	inClear := !s.servesSealed(stream.Context(), req.GetAcceptsSealedCredentials())
+	if inClear {
+		raw, clearVersion, err := s.clear.get(scope, version, parts)
+		if err != nil {
+			s.logger.ErrorContext(stream.Context(), "configsync: unseal snapshot for a data plane without sealed credentials",
+				slog.String("component", component),
+				slog.String("scope", scope),
+				slog.String("instance_id", req.GetInstanceId()),
+				slog.String("version", version),
+				slog.Any("error", err))
+			return status.Error(codes.Unavailable, "snapshot unavailable")
+		}
+		parts, version = [][]byte{raw}, clearVersion
 	}
 	// Decided on the parts this call serves, before the not-modified
 	// shortcut, so a publish racing the request cannot slip past the check.
@@ -262,6 +280,9 @@ func (s *Service) GetSnapshot(req *snapshotpb.GetSnapshotRequest, stream snapsho
 	if applied := req.GetAppliedVersion(); applied != "" && applied == version {
 		header := &snapshotpb.SnapshotChunk{Payload: &snapshotpb.SnapshotChunk_Header{Header: &snapshotpb.SnapshotHeader{Version: version, NotModified: true}}}
 		return stream.Send(header)
+	}
+	if inClear {
+		s.clear.served(stream.Context(), s.logger, "get_snapshot", scope, req.GetInstanceId(), version)
 	}
 	s.compressSnapshot(stream.Context())
 	var total int64

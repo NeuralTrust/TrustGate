@@ -86,9 +86,17 @@ type Snapshot struct {
 	// this snapshot (oauthclient.Client as JSON, secrets as SHA-256 digests).
 	// A data plane built before this field ignores it and refuses those clients
 	// at the token endpoint until it reads the field.
-	OauthClients  []*OAuthClient `protobuf:"bytes,20,rep,name=oauth_clients,json=oauthClients,proto3" json:"oauth_clients,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	OauthClients []*OAuthClient `protobuf:"bytes,20,rep,name=oauth_clients,json=oauthClients,proto3" json:"oauth_clients,omitempty"`
+	// credentials_sealed is true when every credential in the gateway entities
+	// of this snapshot is sealed with the key of the gateway that owns it. A data
+	// plane opens them with the keys GetSealingKeys returns, and refuses the
+	// snapshot when it cannot. False (the default, omitted on the wire) means the
+	// credentials are as written, and keeps the bytes and version identical to a
+	// control plane that does not seal. Only data planes that announce
+	// accepts_sealed_credentials are served a snapshot with it set.
+	CredentialsSealed bool `protobuf:"varint,21,opt,name=credentials_sealed,json=credentialsSealed,proto3" json:"credentials_sealed,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Snapshot) Reset() {
@@ -245,6 +253,13 @@ func (x *Snapshot) GetOauthClients() []*OAuthClient {
 		return x.OauthClients
 	}
 	return nil
+}
+
+func (x *Snapshot) GetCredentialsSealed() bool {
+	if x != nil {
+		return x.CredentialsSealed
+	}
+	return false
 }
 
 // KeyGroupBudget is one directory group's budget on a gateway
@@ -1053,7 +1068,7 @@ var File_snapshot_proto protoreflect.FileDescriptor
 const file_snapshot_proto_rawDesc = "" +
 	"\n" +
 	"\x0esnapshot.proto\x12\n" +
-	"snapshotpb\"\xb5\b\n" +
+	"snapshotpb\"\xe4\b\n" +
 	"\bSnapshot\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12/\n" +
 	"\bgateways\x18\x02 \x03(\v2\x13.snapshotpb.GatewayR\bgateways\x122\n" +
@@ -1076,7 +1091,8 @@ const file_snapshot_proto_rawDesc = "" +
 	"\x11usage_enforcement\x18\x11 \x01(\bR\x10usageEnforcement\x12@\n" +
 	"\x0estore_everyone\x18\x12 \x03(\v2\x19.snapshotpb.StoreEveryoneR\rstoreEveryone\x12J\n" +
 	"\x12store_agent_access\x18\x13 \x03(\v2\x1c.snapshotpb.StoreAgentAccessR\x10storeAgentAccess\x12<\n" +
-	"\roauth_clients\x18\x14 \x03(\v2\x17.snapshotpb.OAuthClientR\foauthClientsJ\x04\b\a\x10\bJ\x04\b\v\x10\fR\x05roles\"$\n" +
+	"\roauth_clients\x18\x14 \x03(\v2\x17.snapshotpb.OAuthClientR\foauthClients\x12-\n" +
+	"\x12credentials_sealed\x18\x15 \x01(\bR\x11credentialsSealedJ\x04\b\a\x10\bJ\x04\b\v\x10\fR\x05roles\"$\n" +
 	"\x0eKeyGroupBudget\x12\x12\n" +
 	"\x04json\x18\x01 \x01(\fR\x04json\"}\n" +
 	"\x11SessionRevocation\x12\x1d\n" +

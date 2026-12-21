@@ -23,8 +23,8 @@ import (
 )
 
 const (
-	card10 = `{"name":"Travel planner","supportedInterfaces":[{"url":"https://travel.example.com/a2a","protocolBinding":"JSONRPC","protocolVersion":"1.0"}],"skills":[{"id":"book_trip","name":"Book"}]}`
-	card03 = `{"name":"Travel planner","url":"https://travel.example.com/rpc","protocolVersion":"0.3.0"}`
+	card10   = `{"name":"Travel planner","supportedInterfaces":[{"url":"https://travel.example.com/a2a","protocolBinding":"JSONRPC","protocolVersion":"1.0"}],"skills":[{"id":"book_trip","name":"Book"}]}`
+	card03   = `{"name":"Travel planner","url":"https://travel.example.com/rpc","protocolVersion":"0.3.0"}`
 	cardBoth = `{"name":"Travel planner","url":"https://travel.example.com/rpc","protocolVersion":"0.3.0",` +
 		`"supportedInterfaces":[{"url":"https://travel.example.com/a2a","protocolBinding":"JSONRPC","protocolVersion":"1.0"}]}`
 	cardGRPC = `{"name":"Travel planner","supportedInterfaces":[{"url":"https://travel.example.com:443","protocolBinding":"GRPC","protocolVersion":"1.0"}]}`

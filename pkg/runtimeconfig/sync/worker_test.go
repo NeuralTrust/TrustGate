@@ -267,6 +267,26 @@ func TestWorker_ConvergeDecodeError(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestWorker_ConvergeDecodeErrorKeepsCurrent(t *testing.T) {
+	t.Parallel()
+
+	fetcher := &fakeFetcher{results: []fetchResult{{raw: []byte("sealed"), version: "x"}}}
+	store := NewMemoryStore[string]()
+	current := &Versioned[string]{Version: "v1", Snapshot: "current", Raw: []byte("current")}
+	store.Swap(current)
+
+	transport := &fakeTransport{}
+	worker := NewWorker[string](fetcher, store, transport, nil, failingDecodeCodec{}, nil, WorkerConfig{})
+
+	err := worker.Converge(context.Background())
+	require.ErrorContains(t, err, "decode snapshot")
+
+	got, ok := store.Load()
+	require.True(t, ok)
+	assert.Same(t, current, got)
+	assert.Empty(t, transport.ackedVersions())
+}
+
 func TestWorker_ConvergeIntegrityMismatchKeepsCurrent(t *testing.T) {
 	t.Parallel()
 
@@ -705,4 +725,61 @@ func TestWorker_LogBackstopErrorKeepsIntegrityAtError(t *testing.T) {
 	level, ok := h.levelFor("backstop converge failed")
 	require.True(t, ok, "expected an integrity failure to be logged")
 	assert.Equal(t, slog.LevelError, level)
+}
+
+type recoveringFetcher struct {
+	*fakeFetcher
+	recover   bool
+	recovered []error
+}
+
+func (f *recoveringFetcher) RecoverDecode(_ context.Context, err error) bool {
+	f.recovered = append(f.recovered, err)
+	return f.recover
+}
+
+type decodeAfterRecoverCodec struct {
+	stringCodec
+	fails int
+}
+
+func (c *decodeAfterRecoverCodec) Decode(raw []byte) (string, error) {
+	if c.fails > 0 {
+		c.fails--
+		return "", errors.New("sealed value does not open")
+	}
+	return c.stringCodec.Decode(raw)
+}
+
+func TestWorker_ConvergeDecodesAgainAfterTheFetcherRecovers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		recover   bool
+		fails     int
+		wantSwap  bool
+		wantCalls int
+	}{
+		{name: "recovered", recover: true, fails: 1, wantSwap: true, wantCalls: 1},
+		{name: "fetcher cannot recover", recover: false, fails: 1, wantSwap: false, wantCalls: 1},
+		{name: "recovery is tried once per pull", recover: true, fails: 2, wantSwap: false, wantCalls: 1},
+		{name: "decoded on the first try", recover: true, fails: 0, wantSwap: true, wantCalls: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := []byte("fresh")
+			fetcher := &recoveringFetcher{
+				fakeFetcher: &fakeFetcher{results: []fetchResult{{raw: raw, version: stringCodec{}.Version(raw)}}},
+				recover:     tc.recover,
+			}
+			store := NewMemoryStore[string]()
+			worker := NewWorker[string](fetcher, store, &fakeTransport{}, nil, &decodeAfterRecoverCodec{fails: tc.fails}, nil, WorkerConfig{})
+
+			err := worker.Converge(context.Background())
+			_, swapped := snapshotOf(t, store)
+			assert.Equal(t, tc.wantSwap, swapped)
+			assert.Equal(t, tc.wantSwap, err == nil)
+			assert.Len(t, fetcher.recovered, tc.wantCalls)
+		})
+	}
 }

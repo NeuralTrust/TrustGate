@@ -182,7 +182,7 @@ func (w *Worker[T]) Converge(ctx context.Context) error {
 			return fmt.Errorf("%w: etag %q != body sha256 %q", ErrIntegrity, version, computed)
 		}
 	}
-	snapshot, err := w.codec.Decode(raw)
+	snapshot, err := w.decode(ctx, raw)
 	if err != nil {
 		return fmt.Errorf("configsync: decode snapshot: %w", err)
 	}
@@ -204,6 +204,17 @@ func (w *Worker[T]) Converge(ctx context.Context) error {
 			slog.String("error", err.Error()))
 	}
 	return nil
+}
+
+func (w *Worker[T]) decode(ctx context.Context, raw []byte) (T, error) {
+	snapshot, err := w.codec.Decode(raw)
+	if err == nil {
+		return snapshot, nil
+	}
+	if recoverer, ok := w.fetcher.(DecodeRecoverer); ok && recoverer.RecoverDecode(ctx, err) {
+		return w.codec.Decode(raw)
+	}
+	return snapshot, err
 }
 
 func (w *Worker[T]) fetcherVerifies(version string) bool {

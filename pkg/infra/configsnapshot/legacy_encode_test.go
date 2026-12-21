@@ -74,6 +74,13 @@ type served struct {
 // legacyCompile reproduces CompileAll's assembly followed by the dispatcher's
 // encode of each flavor.
 func legacyCompile(in compileInput) (served, error) {
+	return legacyCompileWith(in, legacyEncode)
+}
+
+// legacyCompileWith is legacyCompile's assembly with each flavor encoded by
+// encode, so an encoder that seals credentials can be held to the same
+// assembly.
+func legacyCompileWith(in compileInput, encode func(readmodel.Data) ([]byte, error)) (served, error) {
 	global := readmodel.Data{}
 	buckets := map[string]*readmodel.Data{}
 	for i := range in.gateways {
@@ -111,16 +118,16 @@ func legacyCompile(in compileInput) (served, error) {
 
 	var out served
 	var err error
-	if out.catalog, err = legacyEncode(catData); err != nil {
+	if out.catalog, err = encode(catData); err != nil {
 		return served{}, err
 	}
-	if out.global, err = legacyEncode(global); err != nil {
+	if out.global, err = encode(global); err != nil {
 		return served{}, err
 	}
 	out.scoped = make(map[string][]byte, len(buckets))
 	for scope, bucket := range buckets {
 		legacySortData(bucket)
-		if out.scoped[scope], err = legacyEncode(*bucket); err != nil {
+		if out.scoped[scope], err = encode(*bucket); err != nil {
 			return served{}, err
 		}
 	}

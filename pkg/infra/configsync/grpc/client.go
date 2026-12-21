@@ -76,6 +76,8 @@ type Client struct {
 
 	layered   bool
 	fragments fragmentCache
+
+	sealingKeys SealingKeyStore
 }
 
 // UsageSink receives the usage snapshots and changes the control plane
@@ -192,6 +194,9 @@ func (c *Client) Fetch(ctx context.Context, etag string) ([]byte, string, bool, 
 	} else {
 		raw, version, notModified, err = c.fetchSnapshotLogged(ctx, etag, started, "")
 	}
+	if err == nil && !notModified {
+		c.ensureSealingKeys(ctx, raw, version)
+	}
 	return raw, version, notModified, fetchErr(err)
 }
 
@@ -215,7 +220,7 @@ func (c *Client) fetchSnapshot(ctx context.Context, etag string) ([]byte, string
 	// worker stops.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := c.cli.GetSnapshot(ctx, &snapshotpb.GetSnapshotRequest{AppliedVersion: etag, InstanceId: c.instanceID, AcceptsSecretRefs: true})
+	stream, err := c.cli.GetSnapshot(ctx, &snapshotpb.GetSnapshotRequest{AppliedVersion: etag, InstanceId: c.instanceID, AcceptsSecretRefs: true, AcceptsSealedCredentials: c.acceptsSealed()})
 	if err != nil {
 		return nil, "", false, fmt.Errorf("configsync: get snapshot: %w", err)
 	}
@@ -361,13 +366,14 @@ func (c *Client) ensureStream(ctx context.Context) (snapshotpb.ConfigSync_SyncCl
 		return nil, streamErr("open sync stream", err)
 	}
 	hello := &snapshotpb.ClientMessage{Msg: &snapshotpb.ClientMessage_Hello{Hello: &snapshotpb.Hello{
-		InstanceId:          c.instanceID,
-		LastAppliedVersion:  c.lastApplied,
-		AcceptsUsage:        c.acceptsUsage.Load(),
-		AcceptsUsageChanges: c.acceptsUsage.Load(),
-		AcceptsManagedLimit: c.acceptsUsage.Load(),
-		AcceptsLayered:      c.layered,
-		AcceptsSecretRefs:   true,
+		InstanceId:               c.instanceID,
+		LastAppliedVersion:       c.lastApplied,
+		AcceptsUsage:             c.acceptsUsage.Load(),
+		AcceptsUsageChanges:      c.acceptsUsage.Load(),
+		AcceptsManagedLimit:      c.acceptsUsage.Load(),
+		AcceptsLayered:           c.layered,
+		AcceptsSecretRefs:        true,
+		AcceptsSealedCredentials: c.sealingKeys != nil,
 	}}}
 	helloResult := make(chan error, 1)
 	go func() { helloResult <- stream.Send(hello) }()

@@ -16,10 +16,12 @@ package secretref
 
 import (
 	"context"
+	"slices"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/provider"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/secretref"
 )
 
@@ -29,7 +31,24 @@ type ValuesResolver interface {
 	Values(ctx context.Context, gatewayID ids.GatewayID, source string, uses []Use) []Resolved
 }
 
-var consumerEmbeddingPath = []string{"lb_config", "embedding_config", "auth"}
+func consumerEmbeddingAuth(c *consumer.Consumer) *registry.APIKeyAuth {
+	if c.LBConfig == nil || c.LBConfig.EmbeddingConfig == nil {
+		return nil
+	}
+	return c.LBConfig.EmbeddingConfig.Auth
+}
+
+var consumerFields = []credentialField[*consumer.Consumer]{
+	{path: []string{"lb_config", "embedding_config", "auth", "api_key"}, at: func(c *consumer.Consumer) *string {
+		return fieldOf(consumerEmbeddingAuth(c), func(a *registry.APIKeyAuth) *string { return &a.APIKey })
+	}},
+	{path: []string{"lb_config", "embedding_config", "auth", "header_value"}, at: func(c *consumer.Consumer) *string {
+		return fieldOf(consumerEmbeddingAuth(c), func(a *registry.APIKeyAuth) *string { return &a.HeaderValue })
+	}},
+	{path: []string{"lb_config", "embedding_config", "auth", "param_value"}, at: func(c *consumer.Consumer) *string {
+		return fieldOf(consumerEmbeddingAuth(c), func(a *registry.APIKeyAuth) *string { return &a.ParamValue })
+	}},
+}
 
 // ConsumerRefs lists the declared locations of c that hold a reference or
 // embed one, and where c sends them: its embedding provider and model.
@@ -44,16 +63,60 @@ func ConsumerRefs(c *consumer.Consumer) EntityRefs {
 		return refs
 	}
 	hosts := hostList(provider.DefaultHost(e.Provider))
-	for _, f := range []struct{ key, value string }{{"api_key", e.Auth.APIKey}, {"header_value", e.Auth.HeaderValue}} {
-		path := append(append([]string(nil), consumerEmbeddingPath...), f.key)
+	for _, f := range consumerFields {
+		if !domain.IsLocation(domain.EntityConsumer, f.path) {
+			continue
+		}
+		value := *f.at(c)
+		path := slices.Clone(f.path)
 		switch {
-		case domain.IsRef(f.value):
-			refs.Uses = append(refs.Uses, Use{Path: path, Raw: f.value, Hosts: hosts})
-		case domain.ContainsRef(f.value):
-			refs.Embedded = append(refs.Embedded, Use{Path: path, Raw: f.value})
+		case domain.IsRef(value):
+			refs.Uses = append(refs.Uses, Use{Path: path, Raw: value, Hosts: hosts})
+		case domain.ContainsRef(value):
+			refs.Embedded = append(refs.Embedded, Use{Path: path, Raw: value})
 		}
 	}
 	return refs.owned()
+}
+
+// MapConsumerCredentials returns c with fn applied to every embedding
+// credential it holds. Empty values and values that are or embed a reference
+// are left as they are. c is never modified: the result is a copy when
+// anything changed, and c itself otherwise.
+func MapConsumerCredentials(c *consumer.Consumer, fn CredentialFunc) (*consumer.Consumer, error) {
+	if c == nil {
+		return nil, nil
+	}
+	var out *consumer.Consumer
+	for _, f := range consumerFields {
+		v := f.at(c)
+		if v == nil || !mappable(*v) {
+			continue
+		}
+		mapped, err := fn(*v)
+		if err != nil {
+			return nil, err
+		}
+		if out == nil {
+			out = copyConsumerEmbedding(c)
+		}
+		*f.at(out) = mapped
+	}
+	if out == nil {
+		return c, nil
+	}
+	return out, nil
+}
+
+func setConsumerField(c *consumer.Consumer, key, value string) {
+	for _, f := range consumerFields {
+		if f.path[len(f.path)-1] == key {
+			if v := f.at(c); v != nil {
+				*v = value
+			}
+			return
+		}
+	}
 }
 
 // GatewayConsumers returns consumers with every one whose embedding
@@ -88,13 +151,7 @@ func GatewayConsumers(ctx context.Context, r ValuesResolver, gatewayID ids.Gatew
 			out[o.index] = copyConsumerEmbedding(consumers[o.index])
 			copied[o.index] = true
 		}
-		auth := out[o.index].LBConfig.EmbeddingConfig.Auth
-		switch o.key {
-		case "api_key":
-			auth.APIKey = resolved[i].Value
-		case "header_value":
-			auth.HeaderValue = resolved[i].Value
-		}
+		setConsumerField(out[o.index], o.key, resolved[i].Value)
 	}
 	return out
 }

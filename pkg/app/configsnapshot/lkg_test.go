@@ -32,6 +32,7 @@ import (
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	infrasnapshot "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot"
 	"github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/snapshot/readmodel"
+	configsync "github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/sync"
 )
 
 // fakeLKGStore mirrors the repository's guards: Save writes only a newer row.
@@ -697,5 +698,49 @@ func TestLKG_PersistIntervalThrottlesWritesAndFlushesTheLatest(t *testing.T) {
 	d.FlushPendingLKG(ctx)
 	if got := h.store.attemptCount(""); got != 2 {
 		t.Fatalf("nothing is pending after a flush, got %d global writes", got)
+	}
+}
+
+// sealedMarkingCodec reports every snapshot as holding sealed credentials, as
+// the sealing codec does for a snapshot with a sealed value.
+type sealedMarkingCodec struct{ infrasnapshot.Codec }
+
+func (sealedMarkingCodec) CredentialsSealed([]byte) bool { return true }
+
+func TestLKG_SealedSnapshotsArePersistedUnderAKeyIDOlderBuildsReject(t *testing.T) {
+	t.Parallel()
+	h := newLKGHarness(t)
+	build := func(codec configsync.SnapshotCodec[*readmodel.Snapshot]) (*appsnapshot.Dispatcher, *appsnapshot.Holder, *togglingCompiler) {
+		holder := appsnapshot.NewHolder()
+		comp := &togglingCompiler{inner: newDispatchCompiler(h.gateways)}
+		logger := slog.New(slog.NewTextHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		d := appsnapshot.NewDispatcher(comp, codec, holder, &fakeBroadcaster{}, &fakeOutbox{}, logger, appsnapshot.DispatcherConfig{},
+			appsnapshot.WithLKG(h.store, h.sealer, appsnapshot.LKGConfig{MaxAge: 24 * time.Hour, Now: h.clock.Now}))
+		return d, holder, comp
+	}
+
+	first, _, _ := build(sealedMarkingCodec{infrasnapshot.NewCodec()})
+	if err := first.Dispatch(context.Background()); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	row := h.store.row("")
+	if row.KeyID == h.sealer.KeyID() || !strings.HasPrefix(row.KeyID, h.sealer.KeyID()) {
+		t.Fatalf("a sealed snapshot was persisted under key id %q, which a build that predates sealing accepts", row.KeyID)
+	}
+
+	restored, holder, comp := build(sealedMarkingCodec{infrasnapshot.NewCodec()})
+	comp.fail.Store(true)
+	restored.Restore(context.Background())
+	if _, _, ok := holder.Snapshot(); !ok {
+		t.Fatal("this build must restore its own sealed rows")
+	}
+
+	row.KeyID = h.sealer.KeyID()
+	h.store.put(row)
+	relabelled, holder, comp := build(sealedMarkingCodec{infrasnapshot.NewCodec()})
+	comp.fail.Store(true)
+	relabelled.Restore(context.Background())
+	if _, _, ok := holder.Snapshot(); ok {
+		t.Fatal("a sealed snapshot under the plain key id must not be restored")
 	}
 }

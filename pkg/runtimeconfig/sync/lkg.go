@@ -62,39 +62,7 @@ func (s *LKGStore[T]) Persist(v *Versioned[T]) error {
 		return fmt.Errorf("configsync: encrypt lkg: %w", err)
 	}
 
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("configsync: create lkg dir: %w", err)
-	}
-
-	tmp, err := os.CreateTemp(dir, lkgTempPattern)
-	if err != nil {
-		return fmt.Errorf("configsync: create temp lkg: %w", err)
-	}
-	tmpName := tmp.Name()
-	renamed := false
-	defer func() {
-		if !renamed {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if _, err := tmp.Write(ciphertext); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("configsync: write temp lkg: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("configsync: sync temp lkg: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("configsync: close temp lkg: %w", err)
-	}
-	if err := os.Rename(tmpName, s.path); err != nil {
-		return fmt.Errorf("configsync: rename lkg: %w", err)
-	}
-	renamed = true
-	return syncDir(dir)
+	return WriteFileAtomic(s.path, lkgTempPattern, ciphertext)
 }
 
 func (s *LKGStore[T]) Age() (time.Duration, bool) {
@@ -105,14 +73,51 @@ func (s *LKGStore[T]) Age() (time.Duration, bool) {
 	return time.Since(info.ModTime()), true
 }
 
+// WriteFileAtomic replaces path with data through a temporary file in the
+// same directory: the data is synced before the rename and the directory
+// after it, so a crash leaves either the old file or the new one.
+func WriteFileAtomic(path, tempPattern string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("configsync: create dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, tempPattern)
+	if err != nil {
+		return fmt.Errorf("configsync: create temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("configsync: write temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("configsync: sync temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("configsync: close temp file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("configsync: rename %s: %w", filepath.Base(path), err)
+	}
+	renamed = true
+	return syncDir(dir)
+}
+
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
-		return fmt.Errorf("configsync: open lkg dir: %w", err)
+		return fmt.Errorf("configsync: open dir: %w", err)
 	}
 	defer func() { _ = d.Close() }()
 	if err := d.Sync(); err != nil {
-		return fmt.Errorf("configsync: sync lkg dir: %w", err)
+		return fmt.Errorf("configsync: sync dir: %w", err)
 	}
 	return nil
 }

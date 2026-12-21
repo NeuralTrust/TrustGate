@@ -60,6 +60,8 @@ func (s *Service) currentNotice(scope string, layered bool) (notice, bool) {
 // Like GetSnapshot, it refuses a manifest whose fragments hold secret
 // references to a request without accepts_secret_refs. GetFragments needs no
 // check of its own: it serves only digests of manifests of the caller's scope.
+// While credentials are sealed, a request that is not served sealed snapshots
+// gets Unimplemented too, and pulls the unsealed single blob instead.
 func (s *Service) GetManifest(ctx context.Context, req *snapshotpb.GetManifestRequest) (*snapshotpb.Manifest, error) {
 	identity, _ := IdentityFromContext(ctx)
 	if s.revoked(identity) {
@@ -68,6 +70,10 @@ func (s *Service) GetManifest(ctx context.Context, req *snapshotpb.GetManifestRe
 	source := s.layeredSource()
 	if source == nil {
 		return nil, status.Error(codes.Unimplemented, "layered snapshots are not served")
+	}
+	if !s.servesSealed(ctx, req.GetAcceptsSealedCredentials()) {
+		s.clear.served(ctx, s.logger, "get_manifest", ScopeFromContext(ctx), req.GetInstanceId(), req.GetAppliedVersion())
+		return nil, status.Error(codes.Unimplemented, "layered snapshots are served only to data planes that open sealed credentials")
 	}
 	scope := ScopeFromContext(ctx)
 	manifest, ok := source.ManifestFor(scope)

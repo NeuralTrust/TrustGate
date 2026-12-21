@@ -41,6 +41,13 @@ service ConfigSync {
   // fails the call with NOT_FOUND; the data plane then starts again from
   // GetManifest.
   rpc GetFragments(GetFragmentsRequest) returns (stream FragmentChunk);
+
+  // GetSealingKeys returns every key that opens the sealed credentials of the
+  // caller's snapshot: the hosted roots for the unscoped in-cluster data plane
+  // on the private listener, only the gateway's own keys for a data plane
+  // scoped to a gateway, and none for any other scope or when the control
+  // plane does not seal. The response replaces what the caller held.
+  rpc GetSealingKeys(GetSealingKeysRequest) returns (SealingKeys);
 }
 
 message ClientMessage {
@@ -75,6 +82,10 @@ message Hello {
   // never forwards a reference-shaped value as a credential. Snapshots that
   // hold references are served only to streams that set it.
   bool accepts_secret_refs = 7;
+  // accepts_sealed_credentials says the data plane opens credentials sealed
+  // with the keys GetSealingKeys returns. While the control plane seals,
+  // streams without it get credentials in clear through GetSnapshot only.
+  bool accepts_sealed_credentials = 8;
 }
 
 message Ack {
@@ -220,6 +231,8 @@ message GetManifestRequest {
   string instance_id = 2;
   // accepts_secret_refs: see Hello.accepts_secret_refs.
   bool accepts_secret_refs = 3;
+  // accepts_sealed_credentials: see Hello.accepts_sealed_credentials.
+  bool accepts_sealed_credentials = 4;
 }
 
 message Manifest {
@@ -251,6 +264,28 @@ message GetSnapshotRequest {
   string instance_id = 2;
   // accepts_secret_refs: see Hello.accepts_secret_refs.
   bool accepts_secret_refs = 3;
+  // accepts_sealed_credentials: see Hello.accepts_sealed_credentials.
+  bool accepts_sealed_credentials = 4;
+}
+
+message GetSealingKeysRequest {
+  string instance_id = 1;
+}
+
+message SealingKeys {
+  repeated SealingKey keys = 1;
+}
+
+// SealingKey is one key of GetSealingKeys. A root key opens the credentials of
+// every gateway of its class sealed under kid; a gateway key opens only
+// gateway_id's. own_plane names the class of gateways served by their own data
+// plane, whose root never leaves the control plane.
+message SealingKey {
+  string kid = 1;
+  bytes key = 2;
+  bool root = 3;
+  string gateway_id = 4;
+  bool own_plane = 5;
 }
 
 message SnapshotChunk {
