@@ -111,7 +111,10 @@ type Fragments struct {
 	sealing       sealing
 }
 
-var _ appsnapshot.FragmentEncoder = (*Fragments)(nil)
+var (
+	_ appsnapshot.FragmentEncoder        = (*Fragments)(nil)
+	_ appsnapshot.SealedCredentialsCodec = Codec{}
+)
 
 // NewFragments returns an empty fragment encoder that leaves credentials in
 // clear, like NewCodec().

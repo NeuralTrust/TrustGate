@@ -170,12 +170,8 @@ func TestSealedCredentials_E2E(t *testing.T) {
 	path := chatCompletionsPath(t, consumerA)
 	policySecret := "sk-sealed-policy-" + uuid.NewString()
 	CreatePolicy(t, gatewayA, map[string]any{
-		"name": uniqueName("sealed-cache"), "slug": "semantic_cache", "enabled": true, "priority": 0,
-		"settings": map[string]any{
-			"similarity_threshold": 0.85,
-			"ttl":                  "10m",
-			"embedding":            map[string]any{"provider": "openai", "model": "text-embedding-3-small", "api_key": policySecret},
-		},
+		"name": uniqueName("sealed-moderation"), "slug": "openai_moderation", "enabled": true, "priority": 0,
+		"settings": map[string]any{"api_key": policySecret},
 	})
 
 	gatewayB := CreateGateway(t, sealedGatewayPayload("otlp-sealed-b-"+uuid.NewString()))

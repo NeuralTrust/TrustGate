@@ -508,6 +508,12 @@ func TestFragmentsSealedIdentityMutationSequence(t *testing.T) {
 	t.Parallel()
 	keyring := testKeyring(t, "k1")
 	codec := sealingCodec(keyring)
+	roots, err := crypto.NewSealingKeySet(keyring.RootKeys()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedPlane := NewCodec(WithCredentialOpener(roots), WithPolicyCredentialPaths(policyPaths))
+	openedSealedGlobal := false
 	for _, seed := range identitySeeds(t, 10) {
 		w := newWorld(seed)
 		if allSkipped(w.in) {
@@ -524,6 +530,10 @@ func TestFragmentsSealedIdentityMutationSequence(t *testing.T) {
 			label := fmt.Sprintf("seed %d step %d", seed, i)
 			assertSealedIdentical(t, label, w.in, got, codec)
 			assertHostedFragmentsShared(t, label, w.in, got.Layered.Global, got.Layered.Scoped)
+			if _, err := sharedPlane.Decode(append(append([]byte(nil), got.Catalog...), got.Global...)); err != nil {
+				t.Fatalf("%s: a shared plane holding only the hosted roots cannot decode the global snapshot: %v", label, err)
+			}
+			openedSealedGlobal = openedSealedGlobal || bytes.Contains(got.Global, []byte(crypto.SnapshotSealPrefix))
 			touched, catalog := w.step()
 			if allSkipped(w.in) {
 				break
@@ -531,5 +541,27 @@ func TestFragmentsSealedIdentityMutationSequence(t *testing.T) {
 			credentialWorld(w)
 			w.apply(t, f, touched, catalog)
 		}
+	}
+	if !openedSealedGlobal {
+		t.Fatal("no step produced a sealed global snapshot, so the hosted-roots decode proved nothing")
+	}
+}
+
+func TestCodecCredentialsSealedTellsSealedFromClearBytes(t *testing.T) {
+	t.Parallel()
+	_, data := credentialedGateway(t, "rollback")
+	sealed, err := sealingCodec(testKeyring(t, "k1")).Encode(readmodel.Build(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear, err := NewCodec(WithPolicyCredentialPaths(policyPaths)).Encode(readmodel.Build(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !(Codec{}).CredentialsSealed(sealed) {
+		t.Fatal("sealed bytes reported as clear: an image rollback would serve them as credentials")
+	}
+	if (Codec{}).CredentialsSealed(clear) {
+		t.Fatal("clear bytes reported as sealed")
 	}
 }

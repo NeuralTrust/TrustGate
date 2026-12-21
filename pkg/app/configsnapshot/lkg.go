@@ -235,14 +235,15 @@ func (d *Dispatcher) Restore(ctx context.Context) {
 // values as credentials after an image rollback.
 const sealedKeyIDSuffix = "+sealed"
 
-// sealedCredentialsCodec is a codec that tells whether snapshot bytes hold
-// sealed credentials.
-type sealedCredentialsCodec interface {
+// SealedCredentialsCodec is implemented by a snapshot codec that tells whether
+// snapshot bytes hold sealed credentials. The dispatcher persists such bytes
+// under a key id older builds reject.
+type SealedCredentialsCodec interface {
 	CredentialsSealed(raw []byte) bool
 }
 
 func (d *Dispatcher) credentialsSealed(raw []byte) bool {
-	c, ok := d.codec.(sealedCredentialsCodec)
+	c, ok := d.codec.(SealedCredentialsCodec)
 	return ok && c.CredentialsSealed(raw)
 }
 
