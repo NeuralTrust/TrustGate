@@ -20,9 +20,15 @@ import (
 	"log/slog"
 	"strings"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
 	snapshotpb "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot/proto"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
 )
+
+const sealingKeysFetchedMetric = "trustgate.configsync.sealing_keys_fetched"
 
 // SealingKeyStore holds the keys that open sealed snapshot credentials.
 // *configsync.SealingKeys satisfies it.
@@ -70,6 +76,7 @@ func (c *Client) ensureSealingKeys(ctx context.Context, raw []byte, version stri
 		return
 	}
 	if err := c.fetchSealingKeys(ctx, keys); err != nil {
+		c.countSealingFetch(ctx, "error")
 		c.logger.WarnContext(ctx, "configsync: fetch sealing keys",
 			slog.String("component", component),
 			slog.String("version", version),
@@ -81,10 +88,31 @@ func (c *Client) ensureSealingKeys(ctx context.Context, raw []byte, version stri
 	c.sealingTriedVersion = version
 	c.mu.Unlock()
 	if still := keys.Missing(missing); len(still) > 0 {
+		c.countSealingFetch(ctx, "missing")
 		c.logger.WarnContext(ctx, "configsync: control plane holds no key for sealed snapshot values",
 			slog.String("component", component),
 			slog.String("version", version),
 			slog.String("missing_kids", strings.Join(still, ",")))
+		return
+	}
+	c.countSealingFetch(ctx, "ok")
+}
+
+func (c *Client) countSealingFetch(ctx context.Context, outcome string) {
+	c.sealingFetchOnce.Do(func() {
+		if c.sealingFetches != nil {
+			return
+		}
+		counter, err := otel.Meter("trustgate/configsync").Int64Counter(sealingKeysFetchedMetric,
+			metric.WithDescription("GetSealingKeys calls a data plane made for keys a snapshot needs, by outcome"))
+		if err != nil {
+			c.logger.Warn("failed to create config-sync metric", slog.String("metric", sealingKeysFetchedMetric), slog.String("error", err.Error()))
+			return
+		}
+		c.sealingFetches = counter
+	})
+	if c.sealingFetches != nil {
+		c.sealingFetches.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
 	}
 }
 

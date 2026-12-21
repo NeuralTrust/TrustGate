@@ -21,12 +21,17 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/configsyncrevocation"
 	snapshotpb "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot/proto"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -190,4 +195,53 @@ func TestClearVariantsBuildEachScopeOnItsOwn(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, a, again)
 	require.Equal(t, int32(2), unsealer.calls.Load())
+}
+
+func counterSums(t *testing.T, reader *sdkmetric.ManualReader, name, attr string) map[string]int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	got := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != name {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			require.True(t, ok)
+			for _, dp := range sum.DataPoints {
+				v, _ := dp.Attributes.Value(attribute.Key(attr))
+				got[v.AsString()] += dp.Value
+			}
+		}
+	}
+	return got
+}
+
+func TestService_ClearPullsAreCountedAndLoggedOncePerVersion(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { require.NoError(t, provider.Shutdown(context.Background())) })
+	counter, err := provider.Meter("configsync").Int64Counter(clearSnapshotServedMetric)
+	require.NoError(t, err)
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	src := &fakeSource{}
+	src.set([]byte("sealed-secret-blob"), "v1-sealed")
+	svc := NewService(NewHub(discardLogger(), nil), src, logger, nil, WithClearVariants(&fakeUnsealer{}))
+	svc.clear.counter = counter
+	lis, _ := newBufServer(t, svc)
+	client := dialRaw(t, lis)
+
+	for range 2 {
+		_, err := pullSnapshot(t, client, &snapshotpb.GetSnapshotRequest{InstanceId: "old-dp"})
+		require.NoError(t, err)
+	}
+	_, err = pullSnapshot(t, client, &snapshotpb.GetSnapshotRequest{InstanceId: "new-dp", AcceptsSealedCredentials: true})
+	require.NoError(t, err)
+
+	require.Equal(t, map[string]int64{"get_snapshot": 2}, counterSums(t, reader, clearSnapshotServedMetric, "op"))
+	require.Equal(t, 1, strings.Count(logs.String(), "clear_credentials_on_old_data_plane"))
+	require.NotContains(t, logs.String(), "sealed-secret-blob")
 }

@@ -72,6 +72,7 @@ func (s *Service) GetManifest(ctx context.Context, req *snapshotpb.GetManifestRe
 		return nil, status.Error(codes.Unimplemented, "layered snapshots are not served")
 	}
 	if !s.servesSealed(ctx, req.GetAcceptsSealedCredentials()) {
+		s.clear.served(ctx, s.logger, "get_manifest", ScopeFromContext(ctx), req.GetInstanceId(), req.GetAppliedVersion())
 		return nil, status.Error(codes.Unimplemented, "layered snapshots are served only to data planes that open sealed credentials")
 	}
 	scope := ScopeFromContext(ctx)

@@ -323,6 +323,24 @@ base64 → exactly 32 bytes). `/readyz` gates on snapshot presence (`503` until
 first converge or LKG restore) and exposes **no** `postgres` dependency on the
 DB-less plane.
 
+**Sealed credentials.** With `CONFIG_SYNC_SEALING_KEY` set on the control
+plane, every credential in the snapshot (registry, auth, consumer embedding,
+gateway exporter and policy plugin credential paths, all from one slot list in
+`pkg/app/secretref`) is sealed as `tgsealed1:<kid>:<base64url>` with a key
+derived for the gateway that owns it, and the snapshot is marked
+`credentials_sealed`. Sealing is deterministic, so versions and fragment
+digests stay stable. A data plane sends `accepts_sealed_credentials` in
+`Hello`, `GetSnapshot` and `GetManifest`, fetches the keys of its scope with
+`GetSealingKeys` when a snapshot names a key id it lacks, keeps them at
+`CONFIG_SYNC_LKG_PATH` + `.keys` encrypted with `CONFIG_SYNC_LKG_KEY`, and
+opens the snapshot once on decode: requests never decrypt, and the LKG stays
+sealed. A snapshot it cannot open is refused and the current one kept. A data
+plane without the capability, or with a scope that is not a gateway, gets an
+unsealed copy through `GetSnapshot` and `Unimplemented` on `GetManifest`.
+Without the key snapshots are compiled exactly as before. Rotate by moving the
+current key to `CONFIG_SYNC_SEALING_KEY_PREVIOUS*` and setting a new one; drop
+the previous key once every data plane has converged.
+
 **Vault on Redis (DB-less MCP):** `vaultrepo.NewRedisRepository` instead of
 Postgres. Key `vault:{gatewayID}:{principalSub}:{provider}`; `Find` miss →
 `vaultdomain.ErrNotFound` (re-consent).
@@ -339,6 +357,8 @@ Proto: [`pkg/infra/configsnapshot/proto/snapshot.proto`](pkg/infra/configsnapsho
 | `CONFIG_SYNC_TLS_INSECURE` | skip TLS verify (local dev only) | `false` |
 | `CONFIG_SYNC_LKG_PATH` | encrypted LKG file path | `/var/lib/trustgate/snapshot.lkg` |
 | `CONFIG_SYNC_LKG_KEY` | AES-256 key, base64 → 32 bytes | `""` |
+| `CONFIG_SYNC_SEALING_KEY` / `_ID` | CP: AES-256 key (base64 → 32 bytes) and its id that seal snapshot credentials; unset serves them in clear | `""` |
+| `CONFIG_SYNC_SEALING_KEY_PREVIOUS` / `_ID` | CP: the key a rotation replaced, kept for data planes still on it | `""` |
 | `CONFIG_SYNC_POLL_INTERVAL` | backstop re-pull interval | `5m` |
 | `CONFIG_SYNC_RECOMPILE_DEBOUNCE` | CP recompile debounce (full-compile mode only) | `250ms` |
 | `CONFIG_SYNC_OUTBOX_GAP_EXPIRY` | CP: how long the outbox cursor waits for a missing seq | `30s` |

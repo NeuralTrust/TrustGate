@@ -269,6 +269,7 @@ func (s *Service) GetSnapshot(req *snapshotpb.GetSnapshotRequest, stream snapsho
 			return status.Error(codes.Unavailable, "snapshot unavailable")
 		}
 		parts, version = [][]byte{raw}, clearVersion
+		s.clear.served(stream.Context(), s.logger, "get_snapshot", scope, req.GetInstanceId(), version)
 	}
 	// Decided on the parts this call serves, before the not-modified
 	// shortcut, so a publish racing the request cannot slip past the check.

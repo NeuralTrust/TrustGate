@@ -16,12 +16,16 @@ package configsync
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 func testSealingKeyring(t *testing.T, id string) *crypto.SealingKeyring {
@@ -158,5 +162,72 @@ func TestSealingKeysWithoutPathStayInMemory(t *testing.T) {
 	}
 	if plain, err := held.Open("any-gateway", sealed); err != nil || plain != "secret" {
 		t.Fatalf("Open = %q, %v; want secret", plain, err)
+	}
+}
+
+func TestSealingKeysCountOpenFailuresByReason(t *testing.T) {
+	t.Parallel()
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	counter, err := provider.Meter("configsync").Int64Counter(sealedOpenFailuresMetric)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := crypto.NewSealingKeyring(&crypto.SealingKEK{ID: "k1", Material: bytes.Repeat([]byte{1}, 32)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := crypto.NewSealingKeyring(&crypto.SealingKEK{ID: "k2", Material: bytes.Repeat([]byte{2}, 32)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, err := cp.KeysFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := NewSealingKeys(nil, "")
+	keys.failures = counter
+	if err := keys.Add(roots...); err != nil {
+		t.Fatal(err)
+	}
+	ofB, err := cp.Seal("gw-b", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown, err := other.Seal("gw-a", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := ofB[:len(ofB)-2] + "AA"
+	for _, value := range []string{unknown, tampered, "tgsealed1:k1:!!"} {
+		if _, err := keys.Open("gw-b", value); err == nil {
+			t.Fatalf("opening %q succeeded", value)
+		}
+	}
+	if plain, err := keys.Open("gw-b", ofB); err != nil || plain != "secret" {
+		t.Fatalf("Open = %q, %v", plain, err)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok || m.Name != sealedOpenFailuresMetric {
+				continue
+			}
+			for _, dp := range sum.DataPoints {
+				v, _ := dp.Attributes.Value(attribute.Key("reason"))
+				got[v.AsString()] += dp.Value
+			}
+		}
+	}
+	want := map[string]int64{"unknown_kid": 1, "wrong_gateway": 1, "corrupt": 1}
+	if len(got) != len(want) || got["unknown_kid"] != 1 || got["wrong_gateway"] != 1 || got["corrupt"] != 1 {
+		t.Fatalf("open failures = %v, want %v", got, want)
 	}
 }

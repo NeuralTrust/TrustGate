@@ -69,6 +69,8 @@ Data plane:
 - `trustgate.configsync.snapshot.source` (gauge): `1` for the source of the served snapshot (`none`, `lkg`, `live`), `0` for the others; attribute `source`. `live` means applied by a successful converge, not currently connected to the control plane.
 - `trustgate.configsync.snapshot.age` (gauge, seconds): since the served snapshot was applied; absent while none is loaded.
 - `trustgate.configsync.secret_refs_on_old_data_plane` (counter): snapshot versions withheld from data planes that do not understand secret references. Attribute `op`.
+- `trustgate.configsync.sealing_keys_fetched` (counter): `GetSealingKeys` calls made for keys a pulled snapshot needs, by `outcome` (`ok`, `error`, `missing` when the control plane holds no key for a named key id).
+- `trustgate.configsync.sealed_open_failures` (counter): sealed credentials the data plane could not open, by `reason` (`unknown_kid`, `wrong_gateway`, `corrupt`). The snapshot that holds them is refused and the current one kept.
 
 Control plane (admin):
 
@@ -76,6 +78,7 @@ Control plane (admin):
 - `trustgate.configsync.admin_snapshot.age` (gauge, seconds): since compiled; absent while none is served.
 - `trustgate.configsync.admin_lkg.persist` (counter): persist attempts by `result` (`ok`, `superseded`, `error`).
 - `trustgate.configsync.admin_lkg.load` (counter): persisted rows seen at boot by `result` (`ok`, `expired`, `key_mismatch`, `undecryptable`, `checksum_mismatch`, `error`).
+- `trustgate.configsync.clear_snapshot_served` (counter): pulls answered for data planes that do not open sealed credentials while `CONFIG_SYNC_SEALING_KEY` is set. Attribute `op` (`get_snapshot`: served the unsealed copy; `get_manifest`: refused a layered pull). Each scope, instance and version also logs `clear_credentials_on_old_data_plane` once.
 - `trustgate.configsync.listener.admissions` (counter): attributes `listener`, `credential_class`, `decision`, `rpc_group`.
 - `trustgate.configsync.legacy_token_accepts` (observable counter): RPCs accepted with the previous signing secret or without `instance_id`. Attribute `event`.
 - `trustgate.configsync.legacy_token_streams` (observable up-down counter): open `Sync` streams authenticated that way. Attribute `event`.

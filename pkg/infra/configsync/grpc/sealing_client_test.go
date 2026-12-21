@@ -24,6 +24,7 @@ import (
 	snapshotpb "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot/proto"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
 	configsync "github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/sync"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -157,12 +158,20 @@ func TestClientFetchesSealingKeysAtMostOncePerVersion(t *testing.T) {
 
 func TestClientRetriesSealingKeysAfterAFailedFetch(t *testing.T) {
 	t.Parallel()
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	counter, err := provider.Meter("configsync").Int64Counter(sealingKeysFetchedMetric)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cp := sealingTestKeyring(t, "k1")
 	srv := &sealingServer{keyring: cp, scope: "gw-a"}
 	srv.keyFailures.Store(1)
 	srv.serve(sealedBlob(t, cp, "gw-a"), "v1")
 	lis, _ := newBufServer(t, srv)
 	client := dialClient(t, lis, "dp-1")
+	client.sealingFetches = counter
 	keys := configsync.NewSealingKeys(nil, "")
 	client.SetSealingKeys(keys)
 
@@ -176,6 +185,9 @@ func TestClientRetriesSealingKeysAfterAFailedFetch(t *testing.T) {
 	}
 	if missing := keys.Missing([]string{"k1"}); len(missing) != 0 {
 		t.Fatalf("keys still missing after the retry: %v", missing)
+	}
+	if got := counterSums(t, reader, sealingKeysFetchedMetric, "outcome"); got["error"] != 1 || got["ok"] != 1 || len(got) != 2 {
+		t.Fatalf("fetch outcomes = %v, want one error and one ok", got)
 	}
 }
 

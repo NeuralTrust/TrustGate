@@ -40,10 +40,17 @@ second, TLS-only listener for data planes outside that network; it needs
 `CONFIG_SYNC_GRPC_TLS_CERT` and `CONFIG_SYNC_GRPC_TLS_KEY`. In the default
 `CONFIG_SYNC_GRPC_PUBLIC_MODE=enforce` (other value: `observe`) it also needs
 `CONFIG_SYNC_AUTH_MODE` set to `signed` or `composite`, and every RPC (snapshots,
-fragments, MCP Store installations, personal keys) requires a verified instance
+fragments, sealing keys, MCP Store installations, personal keys) requires a verified instance
 token whose `product` claim is `trustgate` and whose `instance_id` names one
 gateway. The private listener also accepts the shared Config Sync token and
 tenant-scoped tokens.
+
+With `CONFIG_SYNC_SEALING_KEY` set, the admin plane seals every credential in
+the snapshot with a key derived for the gateway that owns it. A data plane that
+sends `accepts_sealed_credentials` fetches its keys with `GetSealingKeys`: the
+shared token gets the roots that open every gateway, a gateway-scoped token
+only its gateway's keys, any other scope none. Older data planes get an
+unsealed copy through `GetSnapshot`.
 
 ## Repository layout
 

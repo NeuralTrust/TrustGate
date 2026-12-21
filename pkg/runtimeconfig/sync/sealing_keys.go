@@ -15,6 +15,7 @@
 package configsync
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,11 +24,15 @@ import (
 	"sync"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
 
 const (
-	sealingKeysSuffix      = ".keys"
-	sealingKeysTempPattern = ".keys-*.tmp"
+	sealedOpenFailuresMetric = "trustgate.configsync.sealed_open_failures"
+	sealingKeysSuffix        = ".keys"
+	sealingKeysTempPattern   = ".keys-*.tmp"
 )
 
 // ErrSealingKeysCorrupt reports a persisted sealing key file that cannot be
@@ -44,6 +49,9 @@ type SealingKeys struct {
 	crypto Crypto
 	path   string
 	mu     sync.Mutex
+
+	failuresOnce sync.Once
+	failures     metric.Int64Counter
 }
 
 // NewSealingKeys returns an empty key set persisted at lkgPath + ".keys".
@@ -98,7 +106,37 @@ func (k *SealingKeys) Load() error {
 // Open returns the plaintext of a sealed value of gatewayID and any other
 // value unchanged.
 func (k *SealingKeys) Open(gatewayID, value string) (string, error) {
-	return k.set.Open(gatewayID, value)
+	plain, err := k.set.Open(gatewayID, value)
+	if err != nil {
+		k.countOpenFailure(err)
+	}
+	return plain, err
+}
+
+func (k *SealingKeys) countOpenFailure(err error) {
+	k.failuresOnce.Do(func() {
+		if k.failures != nil {
+			return
+		}
+		if counter, cerr := otel.Meter("trustgate/configsync").Int64Counter(sealedOpenFailuresMetric,
+			metric.WithDescription("Sealed snapshot credentials a data plane could not open, by reason")); cerr == nil {
+			k.failures = counter
+		}
+	})
+	if k.failures != nil {
+		k.failures.Add(context.Background(), 1, metric.WithAttributes(attribute.String("reason", openFailureReason(err))))
+	}
+}
+
+func openFailureReason(err error) string {
+	switch {
+	case errors.Is(err, crypto.ErrUnknownSealingKey):
+		return "unknown_kid"
+	case errors.Is(err, crypto.ErrSealedOpen):
+		return "wrong_gateway"
+	default:
+		return "corrupt"
+	}
 }
 
 // Missing returns the key ids in kids that no held key covers.
