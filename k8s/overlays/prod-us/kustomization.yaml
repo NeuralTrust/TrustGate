@@ -13,6 +13,8 @@ resources:
 - psc-httproutes.yaml
 - psc-healthchecks.yaml
 - psc-backendpolicies.yaml
+components:
+- ../../components/config-sync-public-listener
 patchesStrategicMerge:
 - patches/hpa-patch.yaml
 - patches/resources-patch.yaml
