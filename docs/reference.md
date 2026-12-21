@@ -105,6 +105,9 @@ ingress-nginx, `session_id` is dropped unless `enable-underscores-in-headers` is
 `"true"`. On APIs other than OpenAI Responses a generated id stands for one
 stateless request: it is echoed but hidden from telemetry and the session store.
 
+MCP tool calls carry no session id to TrustGuard, and `X-Session-Id` is ignored
+on MCP. `Mcp-Session-Id` is recorded in telemetry only.
+
 ## Pricing and cost
 
 Prices are USD per token. An LLM registry's `pricing` field sets contract rates:
