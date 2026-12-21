@@ -286,6 +286,9 @@ func (e *executor) RunStreamSegment(ctx context.Context, in StageInput, seg Stre
 		if seg.Closing || verdict == nil {
 			continue
 		}
+		if verdict.Uninspected {
+			outcome.FailedEntries++
+		}
 		if verdict.Incomplete != nil && ctx.Err() == nil {
 			spans.noteFailure(spanKey(seg, entry), verdict.Incomplete)
 		}

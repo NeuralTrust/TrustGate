@@ -115,7 +115,7 @@ func initInstruments() {
 		}
 		if h, err := meter.Int64Histogram(
 			"trustguard_stream_guard_calls_per_response",
-			metric.WithDescription("TrustGuard evaluate calls issued per streamed response"),
+			metric.WithDescription("Blocks with verdicts from all participating policies per streamed response"),
 		); err == nil {
 			streamGuardCalls = h
 		}

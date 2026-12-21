@@ -987,6 +987,26 @@ func TestExecutor_RunStreamSegment_MaskSurvivesAFailOpenEntryBehindIt(t *testing
 	assert.Equal(t, 1, out.FailedEntries)
 }
 
+func TestExecutor_RunStreamSegment_UninspectedFinalPreservesTheMaskAndContinues(t *testing.T) {
+	t.Parallel()
+
+	exec, pols, inspectors := streamChain(t,
+		entrySpec{slug: "masker", mode: policy.ModeEnforce, verdict: &SegmentVerdict{HasTransform: true, Transformed: "masked"}},
+		entrySpec{slug: "unavailable", mode: policy.ModeEnforce, verdict: &SegmentVerdict{Uninspected: true}},
+		entrySpec{slug: "reader", mode: policy.ModeEnforce},
+	)
+	in := StageInput{Stage: policy.StagePreResponse, Policies: pols, Response: &infracontext.ResponseContext{}}
+	out, err := runSegment(t, exec, in, segment(1, true))
+	require.NoError(t, err)
+	require.NotNil(t, out)
+	assert.Equal(t, 1, out.FailedEntries)
+	assert.False(t, out.Block)
+	assert.True(t, out.HasTransform)
+	assert.Equal(t, "masked", out.Transformed)
+	require.Len(t, inspectors["reader"].seen, 1)
+	assert.Equal(t, "masked", inspectors["reader"].seen[0].Accumulated)
+}
+
 // An entry that failed three blocks in a row is not called again, and one that
 // returns in between starts over.
 func TestExecutor_RunStreamSegment_EntryIsRetiredAfterThreeFailuresInARow(t *testing.T) {
