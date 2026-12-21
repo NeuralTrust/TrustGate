@@ -53,7 +53,7 @@ var expected = []stageResult{
 	{"enforce", "grpc-public"},
 }
 
-var applied = map[string]int{"dev": 2, "prod": 1, "prod-us": 1}
+var applied = map[string]int{"dev": 2, "prod": 2, "prod-us": 2}
 
 type resource = map[string]any
 
