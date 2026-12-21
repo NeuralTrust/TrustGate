@@ -870,8 +870,8 @@ type OutboundConfig struct {
 	// link-local and other non-public addresses. On by default: hybrid and
 	// self-hosted gateways serve one operator and reach its private model
 	// hosts, IdPs and collectors. The destinations are tenant input, so shared
-	// gateways turn it off (OUTBOUND_ALLOW_PRIVATE_NETWORKS=false in
-	// k8s/overlays/*/config.env).
+	// gateways turn it off (OUTBOUND_ALLOW_PRIVATE_NETWORKS=false, in
+	// testdata/shared-gateway.env).
 	AllowPrivateNetworks bool
 }
 
@@ -932,8 +932,8 @@ type OpenAIModerationConfig struct {
 // identity performs). That identity is shared by every tenant on the gateway,
 // so on a multi-tenant deploy it is a cross-tenant confused deputy. On by
 // default for single-operator (hybrid, self-hosted) gateways; shared gateways
-// turn it off (MODEL_ARMOR_ALLOW_AMBIENT_IDENTITY=false in
-// k8s/overlays/*/config.env).
+// turn it off (MODEL_ARMOR_ALLOW_AMBIENT_IDENTITY=false, in
+// testdata/shared-gateway.env).
 type ModelArmorConfig struct {
 	BaseURL              string
 	Timeout              time.Duration

@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - 'k8s/**'
       - '.github/**'
 
 concurrency:
@@ -13,19 +12,12 @@ concurrency:
 
 permissions:
   contents: write
-  id-token: write
 
 jobs:
   release:
-    uses: NeuralTrust/workflows/.github/workflows/ai-release-bump.yml@main
-    with:
-      image_scan_enabled: true
-      image_name: agentgateway
-      dev_gcp_project_id: ${{ vars.DEV_GCP_PROJECT_ID }}
+    uses: NeuralTrust/workflows-oss/.github/workflows/ai-release-bump.yml@v1.0.0
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
       DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-      WIF_PROVIDER: ${{ secrets.DEV_WIF_PROVIDER }}
-      WIF_SERVICE_ACCOUNT: ${{ secrets.DEV_WIF_SERVICE_ACCOUNT }}

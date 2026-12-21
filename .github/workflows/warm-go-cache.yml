@@ -8,7 +8,7 @@ name: Warm Go build cache
 on:
   push:
     branches: [develop]
-    paths-ignore: ["k8s/**", "docs/**", "**/*.md"]
+    paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
 
 permissions:

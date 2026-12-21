@@ -81,8 +81,7 @@ make gen-mocks
 
 Releases follow [Semantic Versioning](https://semver.org/) and are tagged `vMAJOR.MINOR.PATCH`. Contributors do not tag releases:
 
-- A push to `main` that changes the product (anything outside `k8s/` and `.github/`) runs the [Auto Release](.github/workflows/auto-release.yml) workflow, which picks the next version from the commits since the last release, then creates the tag and the GitHub release.
-- Publishing a release runs the [Release](.github/workflows/release.yml) workflow.
+- A push to `main` that changes the product (anything outside `.github/`) runs the [Auto Release](.github/workflows/auto-release.yml) workflow, which picks the next version from the commits since the last release, then creates the tag and the GitHub release.
 
 ## Security
 
