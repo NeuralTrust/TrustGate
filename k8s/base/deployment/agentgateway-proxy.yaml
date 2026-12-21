@@ -46,6 +46,16 @@ spec:
           value: "true"
         - name: CONFIG_SYNC_TLS_INSECURE
           value: "true"
+        - name: K8S_DEPLOYMENT_NAME
+          value: agentgateway-proxy
+        - name: K8S_NAMESPACE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: K8S_POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
         ports:
         - containerPort: 8081
           name: http

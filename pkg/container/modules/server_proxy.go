@@ -77,6 +77,7 @@ func bodyTenant(c *fiber.Ctx) string {
 
 type proxyRouterParams struct {
 	dig.In
+	Cfg            *config.Config
 	Transport      *middleware.Transport `name:"proxy"`
 	HealthHandler  *apihandler.HealthHandler
 	ProxyHandler   *proxyhttp.ForwardedHandler
@@ -100,7 +101,7 @@ func ServerProxy(c *container.Container) error {
 	}
 	if err := c.Provide(
 		func(p proxyRouterParams) router.ServerRouter {
-			ops := middleware.NewOpsMetricsMiddleware(p.OpsMetrics, o11y.PlaneProxy)
+			ops := middleware.NewOpsMetricsMiddleware(p.OpsMetrics, o11y.PlaneProxy, middleware.WithSpanClientIP(p.Cfg.ClientIP))
 			return router.NewProxyRouter(
 				p.Transport, p.HealthHandler, p.ProxyHandler, ops, p.Diagnostics, p.RegistryModels, p.SecretTest, p.PolicyTest)
 		},

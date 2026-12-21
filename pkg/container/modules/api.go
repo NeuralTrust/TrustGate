@@ -146,8 +146,48 @@ func snapshotReport(status *configsync.SnapshotStatus) func() apihandler.Snapsho
 	}
 }
 
+// servingPlane is the plane the binary was started as. It has its own type so
+// that dig never hands it to a constructor asking for a request's o11y.Plane.
+type servingPlane o11y.Plane
+
+func servingPlaneModule(plane string) container.Module {
+	return func(c *container.Container) error {
+		p := servingPlaneOf(plane)
+		return c.Provide(func() servingPlane { return p })
+	}
+}
+
+// servingPlaneOf names the plane the process serves. Any other first argument
+// starts the proxy, so it is recorded as the proxy instead of failing the boot.
+func servingPlaneOf(plane string) servingPlane {
+	switch plane {
+	case PlaneAdmin:
+		return servingPlane(o11y.PlaneAdmin)
+	case PlaneMCP:
+		return servingPlane(o11y.PlaneMCP)
+	case PlaneAgent:
+		return servingPlane(o11y.PlaneAgent)
+	case PlaneWorker:
+		return servingPlane(o11y.PlaneWorker)
+	case PlaneRun:
+		return servingPlane(o11y.PlaneRun)
+	}
+	return servingPlane(o11y.PlaneProxy)
+}
+
+type sdkParams struct {
+	dig.In
+	Cfg    *config.Config
+	Logger *slog.Logger
+	Plane  servingPlane
+}
+
+func provideSDK(p sdkParams) (*o11y.SDK, error) {
+	return o11y.NewSDK(p.Cfg, p.Logger, o11y.Plane(p.Plane))
+}
+
 func API(c *container.Container) error {
-	if err := c.Provide(o11y.NewSDK); err != nil {
+	if err := c.Provide(provideSDK); err != nil {
 		return err
 	}
 	if err := c.Provide(o11y.NewProvider); err != nil {

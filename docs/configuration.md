@@ -32,6 +32,7 @@ included, on LLM proxy and MCP traffic.
 |---|---|---|
 | `ORIGINAL_REQUEST_IP_MODE` | `peer` | `peer` uses the address of the connection and ignores forwarding headers. `gcp` takes the client address from `X-Forwarded-For`, but only when the connection comes from a trusted proxy range. |
 | `ORIGINAL_REQUEST_TRUSTED_PROXY_CIDRS` | unset | Comma-separated CIDR ranges of the proxies allowed to set `X-Forwarded-For`. Required when the mode is `gcp`: startup fails without it. |
+| `ORIGINAL_REQUEST_CLOUDFLARE_CIDRS` | unset | Cloudflare's edge ranges. A request span's `client.address` takes `CF-Connecting-IP` only when the client address resolved above is inside them; unset, the header is never read. |
 
 In `gcp` mode behind a Google Cloud Application Load Balancer, Google appends the
 client address and the forwarding-rule address as the last two `X-Forwarded-For`
@@ -66,3 +67,13 @@ Raw-class exporters also get the payloads and the client's trace id as the
 record's trace context. See [pricing](reference.md#pricing-and-cost),
 [`config/telemetry.example.yaml`](../config/telemetry.example.yaml) and
 [`telemetry/examples`](telemetry/examples/README.md).
+
+Operational traces and metrics (`OPS_TRACES_ENABLED`, `OPS_METRICS_ENABLED`)
+name the pod on their resource when these are set. Product events and usage
+records never carry them.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `K8S_DEPLOYMENT_NAME` | unset | Recorded as `k8s.deployment.name`. |
+| `K8S_NAMESPACE_NAME` | unset | Recorded as `k8s.namespace.name`; `k8s/base` sets it from the downward API. |
+| `K8S_POD_NAME` | unset | Recorded as `k8s.pod.name`; `k8s/base` sets it from the downward API. |

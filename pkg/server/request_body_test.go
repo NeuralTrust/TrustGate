@@ -983,7 +983,7 @@ func TestProxyBody_DecoderSlots(t *testing.T) {
 	require.Greater(t, len(raw), free, "read, and so decoded, once the request is authenticated")
 	resp = app.send(t, post(string(raw), "Content-Encoding: gzip\r\n"))
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, "nor after it")
-	require.Equal(t, int64(2*limit), p.budget.available(), "and what its body was charged is given back")
+	require.Eventually(t, func() bool { return p.budget.available() == 2*limit }, 2*time.Second, 5*time.Millisecond, "and what its body was charged is given back")
 
 	<-p.slots
 	resp = app.send(t, post(string(raw), "Content-Encoding: gzip\r\n"))

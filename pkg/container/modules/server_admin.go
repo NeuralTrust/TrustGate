@@ -66,6 +66,7 @@ func adminTransport(m adminMiddlewares) *middleware.Transport {
 
 type adminRouterParams struct {
 	dig.In
+	Cfg            *config.Config
 	Transport      *middleware.Transport `name:"admin"`
 	OpsMetrics     *o11y.Provider
 	AdminAuth      *middleware.AdminAuthMiddleware
@@ -181,7 +182,7 @@ func ServerAdmin(c *container.Container) error {
 		func(p adminRouterParams) router.ServerRouter {
 			return router.NewAdminRouter(router.AdminRouterDeps{
 				MiddlewareTransport:       p.Transport,
-				OpsMetrics:                middleware.NewOpsMetricsMiddleware(p.OpsMetrics, o11y.PlaneAdmin),
+				OpsMetrics:                middleware.NewOpsMetricsMiddleware(p.OpsMetrics, o11y.PlaneAdmin, middleware.WithSpanClientIP(p.Cfg.ClientIP)),
 				AdminAuth:                 p.AdminAuth,
 				AdminAuthz:                p.AdminAuthz,
 				HealthHandler:             p.HealthHandler,

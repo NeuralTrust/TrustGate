@@ -17,11 +17,15 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
+	"github.com/NeuralTrust/TrustGate/pkg/common/requestmeta"
+	"github.com/NeuralTrust/TrustGate/pkg/config"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/o11y"
 	"github.com/gofiber/fiber/v2"
 )
@@ -29,12 +33,40 @@ import (
 const opsOutcomeKey = "trustgate.ops.outcome"
 
 type OpsMetricsMiddleware struct {
-	recorder o11y.RequestRecorder
-	plane    o11y.Plane
+	recorder        o11y.RequestRecorder
+	plane           o11y.Plane
+	resolveClientIP func(peer, forwardedFor string) string
+	cloudflareCIDRs []netip.Prefix
 }
 
-func NewOpsMetricsMiddleware(recorder o11y.RequestRecorder, plane o11y.Plane) *OpsMetricsMiddleware {
-	return &OpsMetricsMiddleware{recorder: recorder, plane: plane}
+// OpsMetricsOption configures an OpsMetricsMiddleware.
+type OpsMetricsOption func(*OpsMetricsMiddleware)
+
+// WithSpanClientIP resolves a span's client.address from the address the
+// plane's metrics and rate limiters count: the trusted client address resolver
+// of ORIGINAL_REQUEST_IP_MODE and ORIGINAL_REQUEST_TRUSTED_PROXY_CIDRS. When
+// that address is a Cloudflare edge (ORIGINAL_REQUEST_CLOUDFLARE_CIDRS), the
+// span records CF-Connecting-IP instead. Without this option a span records
+// the connection address.
+func WithSpanClientIP(cfg config.ClientIPConfig) OpsMetricsOption {
+	return func(m *OpsMetricsMiddleware) {
+		m.resolveClientIP = requestmeta.NewIPResolver(cfg.Mode, cfg.TrustedProxyCIDRs)
+		m.cloudflareCIDRs = slices.Clone(cfg.CloudflareCIDRs)
+	}
+}
+
+func NewOpsMetricsMiddleware(recorder o11y.RequestRecorder, plane o11y.Plane, opts ...OpsMetricsOption) *OpsMetricsMiddleware {
+	m := &OpsMetricsMiddleware{
+		recorder:        recorder,
+		plane:           plane,
+		resolveClientIP: requestmeta.NewIPResolver("peer", nil),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
 }
 
 func (m *OpsMetricsMiddleware) Middleware() fiber.Handler {
@@ -72,6 +104,7 @@ func (m *OpsMetricsMiddleware) Middleware() fiber.Handler {
 			Duration:    time.Since(start),
 		}
 		m.recorder.RecordRequest(c.UserContext(), request)
+		peer := c.Context().RemoteAddr().String()
 		// Cloned for the same reason boundedMethod returns a constant: the header
 		// value is a view of the response buffer, which is reused by the next
 		// request, while the span holds the attribute until the batch exporter
@@ -79,33 +112,67 @@ func (m *OpsMetricsMiddleware) Middleware() fiber.Handler {
 		// seven bytes had become the string "nosniff" from a later response's
 		// X-Content-Type-Options header.
 		span.Finish(o11y.SpanOutcome{
-			Request:    request,
-			TraceID:    strings.Clone(c.GetRespHeader(HeaderTraceID)),
-			StatusCode: status,
-			ErrorType:  spanErrorType(c, status),
-			ClientIP:   spanClientAddress(c),
+			Request:     request,
+			TraceID:     strings.Clone(c.GetRespHeader(HeaderTraceID)),
+			StatusCode:  status,
+			ErrorType:   spanErrorType(c, status),
+			ClientIP:    m.spanClientAddress(c, peer),
+			PeerAddress: spanPeerAddress(peer),
 		})
 		return err
 	}
 }
 
-// spanClientAddress is the real caller for the span: the CF-Connecting-IP header
-// Cloudflare sets to the true client, else the first X-Forwarded-For hop. Behind
-// a reverse proxy the socket peer is the edge/LB, so it is not used. Cloned for
-// the same reason TraceID is: the header is a view of the request buffer, which
-// the next request reuses while the span still holds the attribute.
-func spanClientAddress(c *fiber.Ctx) string {
-	if ip := strings.TrimSpace(c.Get("CF-Connecting-IP")); ip != "" {
-		return strings.Clone(ip)
+// spanClientAddress is the caller a span records as client.address. It starts
+// from the address the plane's metrics and request rate limiters count, so a
+// caller cannot choose it: X-Forwarded-For is read only from a trusted proxy,
+// and only the entry that proxy appended. When that address is a Cloudflare
+// edge, the span records CF-Connecting-IP instead, which Cloudflare sets itself
+// and which the metrics and rate limiters do not read. On a DNS-only host both
+// headers are the caller's own words and are ignored. The results are new
+// strings, not views of the request buffer, so the span can hold them after
+// the request ends.
+func (m *OpsMetricsMiddleware) spanClientAddress(c *fiber.Ctx, peer string) string {
+	return resolveSpanClientAddress(
+		m.resolveClientIP,
+		m.cloudflareCIDRs,
+		peer,
+		c.Get(fiber.HeaderXForwardedFor),
+		c.Get("CF-Connecting-IP"),
+	)
+}
+
+func resolveSpanClientAddress(
+	resolve func(peer, forwardedFor string) string,
+	cloudflareCIDRs []netip.Prefix,
+	peer, forwardedFor, cfConnectingIP string,
+) string {
+	address := resolve(peer, forwardedFor)
+	if address == "" || len(cloudflareCIDRs) == 0 {
+		return address
 	}
-	xff := c.Get(fiber.HeaderXForwardedFor)
-	if xff == "" {
-		return ""
+	edge, err := netip.ParseAddr(address)
+	if err != nil || !slices.ContainsFunc(cloudflareCIDRs, func(prefix netip.Prefix) bool { return prefix.Contains(edge) }) {
+		return address
 	}
-	if i := strings.IndexByte(xff, ','); i >= 0 {
-		xff = xff[:i]
+	client, err := netip.ParseAddr(strings.TrimSpace(cfConnectingIP))
+	if err != nil || client.Zone() != "" || client.IsUnspecified() || client.IsMulticast() {
+		return address
 	}
-	return strings.Clone(strings.TrimSpace(xff))
+	return client.Unmap().String()
+}
+
+// spanPeerAddress is the connection's remote address, without the port: the
+// load balancer or proxy in front of the plane, recorded as
+// network.peer.address so a span shows which hop client.address came through.
+func spanPeerAddress(peer string) string {
+	if addressPort, err := netip.ParseAddrPort(peer); err == nil {
+		return addressPort.Addr().Unmap().String()
+	}
+	if address, err := netip.ParseAddr(peer); err == nil {
+		return address.Unmap().String()
+	}
+	return ""
 }
 
 // spanErrorType names why a request failed without its message, which can carry

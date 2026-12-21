@@ -112,6 +112,26 @@ func TestStartRequestSpanRecordsWhyARequestFailed(t *testing.T) {
 	require.Equal(t, "5xx", attrs["http.response.status_class"].AsString())
 }
 
+func TestStartRequestSpanRecordsClientAndPeerAddress(t *testing.T) {
+	provider, recorder := recordingProvider(t)
+
+	_, span := provider.StartRequestSpan(context.Background(), "POST mcp.oauth", RouteMCPOAuth)
+	span.Finish(SpanOutcome{
+		Request:     Request{Route: RouteMCPOAuth, StatusClass: "2xx", Outcome: OutcomeAllowed},
+		ClientIP:    "198.51.100.7",
+		PeerAddress: "35.191.0.5",
+	})
+
+	ended := recorder.Ended()
+	require.Len(t, ended, 1)
+	attrs := map[string]string{}
+	for _, kv := range ended[0].Attributes() {
+		attrs[string(kv.Key)] = kv.Value.AsString()
+	}
+	require.Equal(t, "198.51.100.7", attrs["client.address"])
+	require.Equal(t, "35.191.0.5", attrs["network.peer.address"])
+}
+
 func TestStartRequestSpanWithoutTracerIsNoop(t *testing.T) {
 	provider := &Provider{metricsEnabled: true}
 	ctx := context.Background()

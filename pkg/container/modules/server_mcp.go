@@ -67,6 +67,7 @@ func mcpAuthTransport(m mcpMiddlewares) *middleware.Transport {
 
 type mcpRouterParams struct {
 	dig.In
+	Cfg                        *config.Config
 	BaseTransport              *middleware.Transport `name:"mcpBase"`
 	AuthTransport              *middleware.Transport `name:"mcpAuth"`
 	OpsMetrics                 *o11y.Provider
@@ -108,7 +109,7 @@ func ServerMCP(c *container.Container) error {
 	}
 	if err := c.Provide(
 		func(p mcpRouterParams) router.ServerRouter {
-			ops := middleware.NewOpsMetricsMiddleware(p.OpsMetrics, o11y.PlaneMCP)
+			ops := middleware.NewOpsMetricsMiddleware(p.OpsMetrics, o11y.PlaneMCP, middleware.WithSpanClientIP(p.Cfg.ClientIP))
 			return router.NewMCPRouter(
 				p.BaseTransport,
 				p.AuthTransport,

@@ -107,7 +107,7 @@ func TestExporterInsertsSensibleRowIdempotently(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, runMigrations(ctx, pool, discardLogger()))
 
-	e := newExporter(pool, metrics.TableName, discardLogger())
+	e := newExporter(pool, discardLogger())
 	defer e.Close()
 
 	resp := "hello-resp"
@@ -155,7 +155,7 @@ func TestExporterStoresTheRequestMetadataOfTheSensibleView(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, runMigrations(ctx, pool, discardLogger()))
 
-	e := newExporter(pool, metrics.TableName, discardLogger())
+	e := newExporter(pool, discardLogger())
 	defer e.Close()
 
 	trace := "meta-" + time.Now().Format("150405.000000000")
@@ -208,7 +208,7 @@ func TestExporterStoresTheMetaToolMarkOfTheSensibleView(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, runMigrations(ctx, pool, discardLogger()))
 
-	e := newExporter(pool, metrics.TableName, discardLogger())
+	e := newExporter(pool, discardLogger())
 	defer e.Close()
 
 	stamp := time.Now().Format("150405.000000000")
