@@ -43,7 +43,7 @@ const sealedSentinel = "SENTINEL-CREDENTIAL-"
 func testKeyring(t *testing.T, id string) *crypto.SealingKeyring {
 	t.Helper()
 	material := bytes.Repeat([]byte{id[0]}, 32)
-	k, err := crypto.NewSealingKeyring(&crypto.SealingKEK{ID: id, Material: material}, nil)
+	k, err := crypto.NewSealingKeyring(crypto.SealingKEK{ID: id, Material: material})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func testKeyring(t *testing.T, id string) *crypto.SealingKeyring {
 func policyPaths(string) []string { return []string{"embedding.api_key"} }
 
 func sealingCodec(k *crypto.SealingKeyring) Codec {
-	return NewCodec(WithCredentialSealer(k), WithCredentialOpener(k), WithPolicyCredentialPaths(policyPaths))
+	return NewCodec(WithCredentialKeyring(k), WithPolicyCredentialPaths(policyPaths))
 }
 
 func credentialedGateway(t *testing.T, name string) (gatewaydomain.Gateway, readmodel.Data) {
@@ -144,7 +144,23 @@ func TestCodecSealsEveryCredential(t *testing.T) {
 	}
 }
 
-func TestCodecSealsNothingWithoutGateways(t *testing.T) {
+func TestCodecFlagsSealedExactlyWhenAValueIsSealed(t *testing.T) {
+	t.Parallel()
+	gw, _ := credentialedGateway(t, "bare")
+	gw.Telemetry = nil
+	raw, err := sealingCodec(testKeyring(t, "k1")).Encode(readmodel.Build(readmodel.Data{Gateways: []gatewaydomain.Gateway{gw}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sealedFlag(t, raw) {
+		t.Fatal("a snapshot without credentials is marked credentials_sealed")
+	}
+	if _, err := NewCodec().Decode(raw); err != nil {
+		t.Fatalf("decode without an opener: %v", err)
+	}
+}
+
+func TestCodecSealsCredentialsOfAMissingGatewayUnderTheOwnPlaneRoot(t *testing.T) {
 	t.Parallel()
 	_, data := credentialedGateway(t, "orphan")
 	data.Gateways = nil
@@ -153,14 +169,82 @@ func TestCodecSealsNothingWithoutGateways(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(raw, []byte(crypto.SnapshotSealPrefix)) {
-		t.Fatal("a snapshot without gateways carries sealed values")
+	if bytes.Contains(raw, []byte(sealedSentinel)) {
+		t.Fatal("a credential of a gateway the snapshot does not carry is in clear")
 	}
-	if sealedFlag(t, raw) {
-		t.Fatal("a snapshot without gateways is marked credentials_sealed")
+	if !sealedFlag(t, raw) {
+		t.Fatal("a snapshot with sealed values is not marked credentials_sealed")
 	}
-	if _, err := NewCodec().Decode(raw); err != nil {
-		t.Fatalf("decode without an opener: %v", err)
+	roots, err := crypto.NewSealingKeySet(k.RootKeys()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewCodec(WithCredentialOpener(roots), WithPolicyCredentialPaths(policyPaths)).Decode(raw); !errors.Is(err, ErrSealedCredentialUnavailable) {
+		t.Fatalf("hosted roots opened a gateway they cannot place: err = %v", err)
+	}
+}
+
+func TestCodecHostedRootsOpenOnlyHostedGateways(t *testing.T) {
+	t.Parallel()
+	hostedGW, hosted := credentialedGateway(t, "hosted")
+	ownGW, own := credentialedGateway(t, "own")
+	own.Gateways[0].Entitlements = gatewaydomain.Entitlements{DataPlane: gatewaydomain.DataPlaneHybrid}
+	if !own.Gateways[0].ServedByOwnDataPlane() || hostedGW.ServedByOwnDataPlane() {
+		t.Fatal("test gateways do not have the expected data plane")
+	}
+	k := testKeyring(t, "k1")
+	roots, err := crypto.NewSealingKeySet(k.RootKeys()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootCodec := NewCodec(WithCredentialOpener(roots), WithPolicyCredentialPaths(policyPaths))
+	hostedRaw, err := sealingCodec(k).Encode(readmodel.Build(hosted))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rootCodec.Decode(hostedRaw); err != nil {
+		t.Fatalf("hosted roots cannot open a hosted gateway: %v", err)
+	}
+	ownRaw, err := sealingCodec(k).Encode(readmodel.Build(own))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rootCodec.Decode(ownRaw); !errors.Is(err, ErrSealedCredentialUnavailable) {
+		t.Fatalf("hosted roots opened a gateway served by its own data plane: err = %v", err)
+	}
+	ownKeys, err := k.GatewayKeys(ownGW.ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownSet, err := crypto.NewSealingKeySet(ownKeys...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewCodec(WithCredentialOpener(ownSet), WithPolicyCredentialPaths(policyPaths)).Decode(ownRaw); err != nil {
+		t.Fatalf("the gateway's own keys cannot open its snapshot: %v", err)
+	}
+}
+
+func TestUnsealLeavesNoSealedValueInAnyEntity(t *testing.T) {
+	t.Parallel()
+	_, data := credentialedGateway(t, "every-slot")
+	codec := sealingCodec(testKeyring(t, "k1"))
+	sealed, err := codec.Encode(readmodel.Build(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(sealed), crypto.SnapshotSealPrefix); got != 6 {
+		t.Fatalf("sealed %d credentials, want every one of the 6 slots", got)
+	}
+	clear, err := codec.Unseal(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(clear, []byte(crypto.SnapshotSealPrefix)) {
+		t.Fatal("an entity kept a sealed value after Unseal")
+	}
+	if got := strings.Count(string(clear), sealedSentinel); got != 6 {
+		t.Fatalf("unsealed %d credentials, want 6", got)
 	}
 }
 
@@ -228,7 +312,7 @@ func TestCodecDecodeRefusesWhatItCannotOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keysA, err := keyring.KeysFor(gwA.ID.String())
+	keysA, err := keyring.GatewayKeys(gwA.ID.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +514,7 @@ func TestFragmentsSealedIdentityMutationSequence(t *testing.T) {
 			continue
 		}
 		credentialWorld(w)
-		f := NewFragments(WithCredentialSealer(keyring), WithPolicyCredentialPaths(policyPaths))
+		f := codec.Fragments()
 		w.rebuild(t, f)
 		for i := 0; i < 20; i++ {
 			got, err := f.Assemble(w.shared())

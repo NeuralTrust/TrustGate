@@ -21,13 +21,19 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"sync"
+	"time"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
+
+	"github.com/NeuralTrust/TrustGate/pkg/common/otelcount"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
 )
 
-const clearSnapshotServedMetric = "trustgate.configsync.clear_snapshot_served"
+const (
+	clearSnapshotServedMetric = "trustgate.configsync.clear_snapshot_served"
+	clearVariantIdle          = 15 * time.Minute
+	maxClearVariants          = 128
+)
 
 // SnapshotUnsealer turns a snapshot with sealed credentials into the one a
 // data plane that cannot open them is served. *configsnapshot.Codec built
@@ -36,52 +42,69 @@ type SnapshotUnsealer interface {
 	Unseal(raw []byte) ([]byte, error)
 }
 
-// WithClearVariants turns sealing on for the snapshots this service serves:
-// data planes that announce accepts_sealed_credentials, for a scope that may
-// hold keys, get the snapshot as compiled, and every other one a copy with the
-// credentials opened, pulled only as a single blob.
-func WithClearVariants(u SnapshotUnsealer) ServiceOption {
-	return func(s *Service) {
-		s.clear = &clearVariants{unsealer: u, entries: map[string]*clearEntry{}, logged: map[string]struct{}{}}
-	}
-}
-
 // clearVariants holds, per scope, the unsealed copy of the latest snapshot a
 // data plane without the capability asked for. It is built on the first such
 // request and only for the scopes those planes pull, so a fleet that opens
-// sealed credentials never pays for it.
+// sealed credentials never pays for it. A copy no pull asked for in
+// clearVariantIdle is dropped, and at most maxClearVariants are kept, so
+// credentials in clear do not stay in memory once old planes are gone.
 type clearVariants struct {
 	unsealer SnapshotUnsealer
+	now      func() time.Time
 	mu       sync.Mutex
 	entries  map[string]*clearEntry
 	logged   map[string]struct{}
-
-	counterOnce sync.Once
-	counter     metric.Int64Counter
 }
 
 type clearEntry struct {
-	mu      sync.Mutex
-	primary string
-	raw     []byte
-	version string
+	mu       sync.Mutex
+	primary  string
+	raw      []byte
+	version  string
+	lastUsed time.Time
 }
 
-func (c *clearVariants) get(scope, primary string, parts [][]byte) ([]byte, string, error) {
+func newClearVariants(u SnapshotUnsealer) *clearVariants {
+	return &clearVariants{unsealer: u, now: time.Now, entries: map[string]*clearEntry{}, logged: map[string]struct{}{}}
+}
+
+func (c *clearVariants) entry(scope string) *clearEntry {
+	now := c.now()
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	var oldest string
+	for s, e := range c.entries {
+		if s == scope {
+			continue
+		}
+		if now.Sub(e.lastUsed) > clearVariantIdle {
+			delete(c.entries, s)
+			continue
+		}
+		if oldest == "" || e.lastUsed.Before(c.entries[oldest].lastUsed) {
+			oldest = s
+		}
+	}
 	e, ok := c.entries[scope]
 	if !ok {
+		if len(c.entries) >= maxClearVariants && oldest != "" {
+			delete(c.entries, oldest)
+		}
 		e = &clearEntry{}
 		c.entries[scope] = e
 	}
-	c.mu.Unlock()
+	e.lastUsed = now
+	return e
+}
 
+func (c *clearVariants) get(scope, primary string, parts [][]byte) ([]byte, string, error) {
+	e := c.entry(scope)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.raw != nil && e.primary == primary {
 		return e.raw, e.version, nil
 	}
-	raw, err := c.unsealer.Unseal(bytes.Join(parts, nil))
+	raw, err := c.unseal(parts)
 	if err != nil {
 		return nil, "", err
 	}
@@ -90,25 +113,32 @@ func (c *clearVariants) get(scope, primary string, parts [][]byte) ([]byte, stri
 	return e.raw, e.version, nil
 }
 
+// unseal opens only the parts that hold a sealed value. The others, such as
+// the catalog, are joined as they are: a part that carries the
+// credentials_sealed flag always holds a sealed value too.
+func (c *clearVariants) unseal(parts [][]byte) ([]byte, error) {
+	prefix := []byte(crypto.SnapshotSealPrefix)
+	out := make([][]byte, len(parts))
+	for i, part := range parts {
+		if !bytes.Contains(part, prefix) {
+			out[i] = part
+			continue
+		}
+		opened, err := c.unsealer.Unseal(part)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = opened
+	}
+	return bytes.Join(out, nil), nil
+}
+
 // served records that a data plane without the capability got credentials in
 // clear: a counter labeled only by where it happened, and a log once per
 // scope, instance and version that never carries snapshot content.
 func (c *clearVariants) served(ctx context.Context, logger *slog.Logger, op, scope, instanceID, version string) {
-	c.counterOnce.Do(func() {
-		if c.counter != nil {
-			return
-		}
-		counter, err := otel.Meter("trustgate/configsync").Int64Counter(clearSnapshotServedMetric,
-			metric.WithDescription("Snapshot pulls answered for data planes that do not open sealed credentials"))
-		if err != nil {
-			logger.Warn("failed to create config-sync metric", slog.String("metric", clearSnapshotServedMetric), slog.String("error", err.Error()))
-			return
-		}
-		c.counter = counter
-	})
-	if c.counter != nil {
-		c.counter.Add(ctx, 1, metric.WithAttributes(attribute.String("op", op)))
-	}
+	otelcount.Add(ctx, "trustgate/configsync", clearSnapshotServedMetric,
+		"Snapshots served in clear to data planes that do not open sealed credentials", 1, attribute.String("op", op))
 	key := op + "\x00" + scope + "\x00" + instanceID + "\x00" + version
 	c.mu.Lock()
 	_, seen := c.logged[key]

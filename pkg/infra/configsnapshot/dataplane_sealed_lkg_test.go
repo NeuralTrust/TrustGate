@@ -18,6 +18,8 @@ import (
 	"bytes"
 	"errors"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/configsync/sealingkeys"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,7 +37,7 @@ func TestDataPlaneRestoresSealedLKGWithPersistedKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gatewayKeys, err := cp.KeysFor(gw.ID.String())
+	gatewayKeys, err := cp.GatewayKeys(gw.ID.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +53,7 @@ func TestDataPlaneRestoresSealedLKGWithPersistedKeys(t *testing.T) {
 	}
 
 	running := newDataPlaneKeys(t, lkgCrypto, lkgPath)
-	if err := running.Add(gatewayKeys...); err != nil {
+	if err := running.Replace(gatewayKeys...); err != nil {
 		t.Fatal(err)
 	}
 	snap, err := NewCodec(WithCredentialOpener(running), WithPolicyCredentialPaths(policyPaths)).Decode(sealed)
@@ -75,9 +77,6 @@ func TestDataPlaneRestoresSealedLKGWithPersistedKeys(t *testing.T) {
 	}
 
 	restarted := newDataPlaneKeys(t, lkgCrypto, lkgPath)
-	if err := restarted.Load(); err != nil {
-		t.Fatal(err)
-	}
 	restored, err := dataPlane(restarted).Load()
 	if err != nil {
 		t.Fatal(err)
@@ -94,9 +93,6 @@ func TestDataPlaneRestoresSealedLKGWithPersistedKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	keyless := newDataPlaneKeys(t, lkgCrypto, lkgPath)
-	if err := keyless.Load(); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := dataPlane(keyless).Load(); !errors.Is(err, ErrSealedCredentialUnavailable) {
 		t.Fatalf("restore without keys: err = %v, want ErrSealedCredentialUnavailable", err)
 	}
@@ -104,7 +100,7 @@ func TestDataPlaneRestoresSealedLKGWithPersistedKeys(t *testing.T) {
 
 func newDataPlaneKeys(t *testing.T, c configsync.Crypto, lkgPath string) *sealingkeys.Keys {
 	t.Helper()
-	k, err := sealingkeys.New(c, lkgPath)
+	k, err := sealingkeys.LoadKeys(c, lkgPath, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

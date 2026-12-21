@@ -36,14 +36,17 @@ func TestGetSealingKeys_WithoutSealingServesNoKeys(t *testing.T) {
 
 type failingKeys struct{}
 
-func (failingKeys) KeysFor(string) ([]crypto.SealingKey, error) {
+func (failingKeys) RootKeys() []crypto.SealingKey { return nil }
+
+func (failingKeys) GatewayKeys(string) ([]crypto.SealingKey, error) {
 	return nil, errors.New("derive failed")
 }
 
 func TestGetSealingKeys_DerivationFailureIsInternal(t *testing.T) {
 	t.Parallel()
-	svc := NewService(NewHub(discardLogger(), nil), nil, discardLogger(), nil, WithSealing(failingKeys{}))
-	_, err := svc.GetSealingKeys(WithScope(t.Context(), ""), &snapshotpb.GetSealingKeysRequest{})
+	svc := NewService(NewHub(discardLogger(), nil), nil, discardLogger(), nil, WithSealing(failingKeys{}, &fakeUnsealer{}))
+	ctx := WithIdentity(WithScope(t.Context(), "gw"), configsyncrevocation.Identity{Scope: "gw", InstanceScoped: true})
+	_, err := svc.GetSealingKeys(ctx, &snapshotpb.GetSealingKeysRequest{})
 	require.Equal(t, codes.Internal, status.Code(err))
 }
 
@@ -53,9 +56,11 @@ func TestSealingScope(t *testing.T) {
 		name     string
 		identity *configsyncrevocation.Identity
 		scope    string
+		public   bool
 		ok       bool
 	}{
 		{name: "unscoped", scope: "", ok: true},
+		{name: "unscoped on the public listener", scope: "", public: true, ok: false},
 		{name: "instance token", identity: &configsyncrevocation.Identity{Scope: "gw", InstanceScoped: true}, scope: "gw", ok: true},
 		{name: "legacy scope claim", identity: &configsyncrevocation.Identity{Scope: "tenant"}, scope: "tenant", ok: false},
 		{name: "scope without identity", scope: "gw", ok: false},
@@ -64,6 +69,9 @@ func TestSealingScope(t *testing.T) {
 			ctx := WithScope(t.Context(), tc.scope)
 			if tc.identity != nil {
 				ctx = WithIdentity(ctx, *tc.identity)
+			}
+			if tc.public {
+				ctx = withPublicListener(ctx)
 			}
 			scope, ok := sealingScope(ctx)
 			require.Equal(t, tc.scope, scope)
@@ -78,9 +86,9 @@ func (revokeAll) Revoked(configsyncrevocation.Identity) bool { return true }
 
 func TestGetSealingKeys_RevokedTokenIsRefused(t *testing.T) {
 	t.Parallel()
-	keyring, err := crypto.NewSealingKeyring(&crypto.SealingKEK{ID: "k1", Material: make([]byte, 32)}, nil)
+	keyring, err := crypto.NewSealingKeyring(crypto.SealingKEK{ID: "k1", Material: make([]byte, 32)})
 	require.NoError(t, err)
-	svc := NewService(NewHub(discardLogger(), nil), nil, discardLogger(), revokeAll{}, WithSealing(keyring))
+	svc := NewService(NewHub(discardLogger(), nil), nil, discardLogger(), revokeAll{}, WithSealing(keyring, &fakeUnsealer{}))
 	ctx := WithIdentity(WithScope(t.Context(), "gw"), configsyncrevocation.Identity{Scope: "gw", InstanceScoped: true})
 	_, err = svc.GetSealingKeys(ctx, &snapshotpb.GetSealingKeysRequest{})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
@@ -88,13 +96,42 @@ func TestGetSealingKeys_RevokedTokenIsRefused(t *testing.T) {
 
 func TestGetSealingKeys_RootsNeverLeaveThroughThePublicListener(t *testing.T) {
 	t.Parallel()
-	keyring, err := crypto.NewSealingKeyring(&crypto.SealingKEK{ID: "k1", Material: make([]byte, 32)}, nil)
+	keyring, err := crypto.NewSealingKeyring(crypto.SealingKEK{ID: "k1", Material: make([]byte, 32)})
 	require.NoError(t, err)
-	svc := NewService(NewHub(discardLogger(), nil), nil, discardLogger(), nil, WithSealing(keyring))
+	svc := NewService(NewHub(discardLogger(), nil), nil, discardLogger(), nil, WithSealing(keyring, &fakeUnsealer{}))
 	_, err = svc.GetSealingKeys(withPublicListener(WithScope(t.Context(), "")), &snapshotpb.GetSealingKeysRequest{})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
 	resp, err := svc.GetSealingKeys(WithScope(t.Context(), ""), &snapshotpb.GetSealingKeysRequest{})
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.GetKeys())
+}
+
+func TestGetSealingKeys_HandsEachScopeOnlyItsKeys(t *testing.T) {
+	t.Parallel()
+	keyring, err := crypto.NewSealingKeyring(crypto.SealingKEK{ID: "k1", Material: make([]byte, 32)})
+	require.NoError(t, err)
+	svc := NewService(NewHub(discardLogger(), nil), nil, discardLogger(), nil, WithSealing(keyring, &fakeUnsealer{}))
+
+	roots, err := svc.GetSealingKeys(WithScope(t.Context(), ""), &snapshotpb.GetSealingKeysRequest{})
+	require.NoError(t, err)
+	require.NotEmpty(t, roots.GetKeys())
+	for _, k := range roots.GetKeys() {
+		require.True(t, k.GetRoot())
+		require.False(t, k.GetOwnPlane(), "the shared data planes never get the own-plane root")
+	}
+
+	ctx := WithIdentity(WithScope(t.Context(), "gw"), configsyncrevocation.Identity{Scope: "gw", InstanceScoped: true})
+	scoped, err := svc.GetSealingKeys(ctx, &snapshotpb.GetSealingKeysRequest{})
+	require.NoError(t, err)
+	require.Len(t, scoped.GetKeys(), 2)
+	for _, k := range scoped.GetKeys() {
+		require.False(t, k.GetRoot())
+		require.Equal(t, "gw", k.GetGatewayId())
+	}
+
+	legacy := WithIdentity(WithScope(t.Context(), "tenant"), configsyncrevocation.Identity{Scope: "tenant"})
+	none, err := svc.GetSealingKeys(legacy, &snapshotpb.GetSealingKeysRequest{})
+	require.NoError(t, err)
+	require.Empty(t, none.GetKeys())
 }

@@ -38,8 +38,8 @@ import (
 func testSealingKeyring(t *testing.T) *crypto.SealingKeyring {
 	t.Helper()
 	keyring, err := crypto.NewSealingKeyring(
-		&crypto.SealingKEK{ID: "k2", Material: bytes.Repeat([]byte{2}, 32)},
-		&crypto.SealingKEK{ID: "k1", Material: bytes.Repeat([]byte{1}, 32)},
+		crypto.SealingKEK{ID: "k2", Material: bytes.Repeat([]byte{2}, 32)},
+		crypto.WithPreviousKEK(crypto.SealingKEK{ID: "k1", Material: bytes.Repeat([]byte{1}, 32)}),
 	)
 	require.NoError(t, err)
 	return keyring
@@ -55,7 +55,7 @@ func (f *listenerFixture) startSealing(t *testing.T, mode string, keys SealingKe
 	require.NoError(t, err)
 	gateways := &fakeGateways{byID: map[ids.GatewayID]*gateway.Gateway{f.own.ID: f.own, f.sibling.ID: f.sibling}}
 	store := NewInstallationsService(newMemInstallations(), nil, gateways, logger)
-	srv, err := NewServer(cfg, NewService(NewHub(logger, nil), f.holder, logger, gate, WithSealing(keys)), store, auth, logger)
+	srv, err := NewServer(cfg, NewService(NewHub(logger, nil), f.holder, logger, gate, WithSealing(keys, &fakeUnsealer{})), store, auth, logger)
 	require.NoError(t, err)
 	srv.gracefulStopTimeout = 50 * time.Millisecond
 	done := make(chan error, 1)
@@ -73,9 +73,9 @@ func TestGetSealingKeys_ServesOnlyTheCallersScope(t *testing.T) {
 	f.publish(t, "first")
 	keyring := testSealingKeyring(t)
 	own, sibling := f.own.ID.String(), f.sibling.ID.String()
-	ownValue, err := keyring.Seal(own, "own-secret")
+	ownValue, err := keyring.Seal(own, f.own.ServedByOwnDataPlane(), "own-secret")
 	require.NoError(t, err)
-	siblingValue, err := keyring.Seal(sibling, "sibling-secret")
+	siblingValue, err := keyring.Seal(sibling, f.sibling.ServedByOwnDataPlane(), "sibling-secret")
 	require.NoError(t, err)
 
 	claims := validClaims()
@@ -92,6 +92,7 @@ func TestGetSealingKeys_ServesOnlyTheCallersScope(t *testing.T) {
 			require.Len(t, keys, 2)
 			for _, k := range keys {
 				require.True(t, k.GetRoot())
+				require.False(t, k.GetOwnPlane())
 				require.Empty(t, k.GetGatewayId())
 			}
 			set := keySet(t, keys)
@@ -99,7 +100,7 @@ func TestGetSealingKeys_ServesOnlyTheCallersScope(t *testing.T) {
 			requireOpens(t, set, sibling, siblingValue, "sibling-secret")
 		}},
 		{name: "scoped token gets only its gateway key", addr: srv.public.lis.Addr().String(), token: instanceTestToken(t, own, "active", "trustgate"), check: func(t *testing.T, keys []*snapshotpb.SealingKey) {
-			require.Len(t, keys, 2)
+			require.Len(t, keys, 4)
 			for _, k := range keys {
 				require.False(t, k.GetRoot())
 				require.Equal(t, own, k.GetGatewayId())
@@ -152,13 +153,18 @@ func TestGetSealingKeys_ObservingPublicListenerKeepsTheRoots(t *testing.T) {
 	resp, err = private.GetSealingKeys(ctx, &snapshotpb.GetSealingKeysRequest{InstanceId: t.Name()})
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.GetKeys())
+
+	_, err = shared.GetManifest(ctx, &snapshotpb.GetManifestRequest{AcceptsSealedCredentials: true})
+	require.Equal(t, codes.Unimplemented, status.Code(err), "a shared token on the public listener gets no keys, so it is not served sealed snapshots")
+	_, err = private.GetManifest(ctx, &snapshotpb.GetManifestRequest{AcceptsSealedCredentials: true})
+	require.NoError(t, err)
 }
 
 func keySet(t *testing.T, keys []*snapshotpb.SealingKey) *crypto.SealingKeySet {
 	t.Helper()
 	var out []crypto.SealingKey
 	for _, k := range keys {
-		out = append(out, crypto.SealingKey{KID: k.GetKid(), Key: k.GetKey(), Root: k.GetRoot(), GatewayID: k.GetGatewayId()})
+		out = append(out, crypto.SealingKey{KID: k.GetKid(), Key: k.GetKey(), Root: k.GetRoot(), OwnPlane: k.GetOwnPlane(), GatewayID: k.GetGatewayId()})
 	}
 	set, err := crypto.NewSealingKeySet(out...)
 	require.NoError(t, err)

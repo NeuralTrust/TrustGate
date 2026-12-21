@@ -58,7 +58,6 @@ func TestConfigSyncSealingKeys_Validate(t *testing.T) {
 		{name: "id without key", cfg: ConfigSyncConfig{SealingKeyID: "k1"}, wantErr: true},
 		{name: "previous without current", cfg: ConfigSyncConfig{SealingKeyPrevious: sealingKey(2), SealingKeyPreviousID: "k1"}, wantErr: true},
 		{name: "key without id", cfg: ConfigSyncConfig{SealingKey: sealingKey(1)}, wantErr: true},
-		{name: "bad id", cfg: ConfigSyncConfig{SealingKey: sealingKey(1), SealingKeyID: "k:1"}, wantErr: true},
 		{name: "not base64", cfg: ConfigSyncConfig{SealingKey: "!!!", SealingKeyID: "k1"}, wantErr: true},
 		{name: "short key", cfg: ConfigSyncConfig{SealingKey: base64.StdEncoding.EncodeToString([]byte("short")), SealingKeyID: "k1"}, wantErr: true},
 		{name: "previous without id", cfg: ConfigSyncConfig{SealingKey: sealingKey(1), SealingKeyID: "k2", SealingKeyPrevious: sealingKey(2)}, wantErr: true},

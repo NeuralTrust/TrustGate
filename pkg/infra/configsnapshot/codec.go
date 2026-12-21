@@ -15,6 +15,7 @@
 package configsnapshot
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -34,6 +35,7 @@ import (
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	storeaccessdomain "github.com/NeuralTrust/TrustGate/pkg/domain/storeaccess"
 	snapshotpb "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot/proto"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
 	"github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/snapshot/readmodel"
 	configsync "github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/sync"
 	"google.golang.org/protobuf/proto"
@@ -88,6 +90,13 @@ func (c Codec) Decode(raw []byte) (*readmodel.Snapshot, error) {
 	return readmodel.Build(data), nil
 }
 
+// CredentialsSealed reports whether raw may hold sealed credentials. It checks
+// the sealed prefix only, so a literal value that starts with it also
+// counts, and callers use it to keep such bytes from builds that cannot open them.
+func (Codec) CredentialsSealed(raw []byte) bool {
+	return bytes.Contains(raw, []byte(crypto.SnapshotSealPrefix))
+}
+
 func unmarshalSnapshot(raw []byte, msg *snapshotpb.Snapshot) error {
 	if err := proto.Unmarshal(raw, msg); err != nil {
 		return fmt.Errorf("configsnapshot: unmarshal snapshot: %w", err)
@@ -111,12 +120,9 @@ func (Codec) VersionParts(parts ...[]byte) string {
 }
 
 func toProto(data readmodel.Data, seal sealing) (*snapshotpb.Snapshot, error) {
-	var err error
-	sealed := seal.sealer != nil && len(data.Gateways) > 0
-	if sealed {
-		if data, err = seal.seal(data); err != nil {
-			return nil, err
-		}
+	data, sealed, err := seal.seal(data)
+	if err != nil {
+		return nil, err
 	}
 	msg := &snapshotpb.Snapshot{Version: data.Version, CredentialsSealed: sealed}
 	owners := registryOwners(data.Registries)

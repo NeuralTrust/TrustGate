@@ -38,10 +38,11 @@ import (
 // configuration it has.
 var ErrSealedCredentialUnavailable = errors.New("configsnapshot: sealed credentials cannot be opened")
 
-// CredentialSealer seals one credential of a gateway's entity.
-// *crypto.SealingKeyring satisfies it.
+// CredentialSealer seals one credential of a gateway's entity. ownPlane
+// tells whether the gateway is served by its own data plane, whose values are
+// sealed under a root the shared data planes never hold.
 type CredentialSealer interface {
-	Seal(gatewayID, plaintext string) (string, error)
+	Seal(gatewayID string, ownPlane bool, plaintext string) (string, error)
 }
 
 // CredentialOpener opens one sealed credential of a gateway's entity and
@@ -51,19 +52,37 @@ type CredentialOpener interface {
 	Open(gatewayID, value string) (string, error)
 }
 
-// CodecOption configures a Codec or a Fragments encoder.
+// CredentialKeyring seals credentials and opens them again: the control
+// plane needs both, to read back the snapshots it persisted.
+// *crypto.SealingKeyring satisfies it.
+type CredentialKeyring interface {
+	CredentialSealer
+	CredentialOpener
+}
+
+// CodecOption configures a Codec.
 type CodecOption func(*sealing)
 
-// WithCredentialSealer seals every credential of the gateway entities a
-// snapshot carries and marks the snapshot credentials_sealed.
-func WithCredentialSealer(s CredentialSealer) CodecOption {
-	return func(c *sealing) { c.sealer = s }
+// WithCredentialKeyring seals every credential of the gateway entities a
+// snapshot carries, marks the snapshot credentials_sealed, and opens them
+// again on decode. A nil keyring leaves credentials in clear.
+func WithCredentialKeyring(k CredentialKeyring) CodecOption {
+	return func(c *sealing) {
+		if k == nil {
+			return
+		}
+		c.sealer, c.opener = k, k
+	}
 }
 
 // WithCredentialOpener opens the credentials of a snapshot marked
 // credentials_sealed when it is decoded.
 func WithCredentialOpener(o CredentialOpener) CodecOption {
-	return func(c *sealing) { c.opener = o }
+	return func(c *sealing) {
+		if o != nil {
+			c.opener = o
+		}
+	}
 }
 
 // WithPolicyCredentialPaths names the settings paths of a policy's plugin
@@ -82,7 +101,9 @@ type sealing struct {
 func newSealing(opts []CodecOption) sealing {
 	var s sealing
 	for _, opt := range opts {
-		opt(&s)
+		if opt != nil {
+			opt(&s)
+		}
 	}
 	return s
 }
@@ -94,13 +115,34 @@ func (s sealing) paths(slug string) []string {
 	return s.policyPaths(slug)
 }
 
-func (s sealing) sealFor(gatewayID string) secretref.CredentialFunc {
-	return func(value string) (string, error) {
-		sealed, err := s.sealer.Seal(gatewayID, value)
-		if err != nil {
-			return "", fmt.Errorf("configsnapshot: seal credential: %w", err)
+// credentialFor returns the function applied to every credential of one
+// gateway's entities.
+type credentialFor func(gatewayID string) secretref.CredentialFunc
+
+// sealFor seals with the key of the gateway's class and records in sealed
+// whether any value was sealed: the snapshot is marked credentials_sealed
+// exactly when it holds a sealed value. A gateway the data does not carry is
+// treated as served by its own data plane, so shared roots never open it.
+func (s sealing) sealFor(data readmodel.Data, sealed *bool) credentialFor {
+	ownPlane := make(map[string]bool, len(data.Gateways))
+	for i := range data.Gateways {
+		ownPlane[data.Gateways[i].ID.String()] = data.Gateways[i].ServedByOwnDataPlane()
+	}
+	return func(gatewayID string) secretref.CredentialFunc {
+		own, known := ownPlane[gatewayID]
+		if !known {
+			own = true
 		}
-		return sealed, nil
+		return func(value string) (string, error) {
+			out, err := s.sealer.Seal(gatewayID, own, value)
+			if err != nil {
+				return "", fmt.Errorf("configsnapshot: seal credential: %w", err)
+			}
+			if out != "" {
+				*sealed = true
+			}
+			return out, nil
+		}
 	}
 }
 
@@ -117,11 +159,17 @@ func (s sealing) openFor(gatewayID string) secretref.CredentialFunc {
 	}
 }
 
-func (s sealing) seal(data readmodel.Data) (readmodel.Data, error) {
+// seal returns data with every credential sealed and whether any was.
+func (s sealing) seal(data readmodel.Data) (readmodel.Data, bool, error) {
 	if s.sealer == nil {
-		return data, nil
+		return data, false, nil
 	}
-	return s.mapData(data, s.sealFor)
+	sealed := false
+	out, err := s.mapData(data, s.sealFor(data, &sealed))
+	if err != nil {
+		return readmodel.Data{}, false, err
+	}
+	return out, sealed, nil
 }
 
 func (s sealing) open(data readmodel.Data) (readmodel.Data, error) {
@@ -131,32 +179,71 @@ func (s sealing) open(data readmodel.Data) (readmodel.Data, error) {
 	return s.mapData(data, s.openFor)
 }
 
-func (s sealing) mapData(data readmodel.Data, fn func(gatewayID string) secretref.CredentialFunc) (readmodel.Data, error) {
-	var err error
-	if data.Gateways, err = mapEach(data.Gateways, func(g *gatewaydomain.Gateway) (*gatewaydomain.Gateway, error) {
-		return secretref.MapGatewayCredentials(g, fn(g.ID.String()))
-	}); err != nil {
-		return readmodel.Data{}, err
+// credentialEntity is one snapshot entity that holds credentials. mapData and
+// Unseal both walk credentialEntities, so an entity added there is sealed,
+// opened and unsealed alike.
+type credentialEntity struct {
+	mapData func(s sealing, data *readmodel.Data, fn credentialFor) error
+	unseal  func(s sealing, msg *snapshotpb.Snapshot, fn credentialFor) error
+}
+
+var credentialEntities = []credentialEntity{
+	entity(func(d *readmodel.Data) *[]gatewaydomain.Gateway { return &d.Gateways },
+		(*snapshotpb.Snapshot).GetGateways, (*snapshotpb.Gateway).GetJson, func(m *snapshotpb.Gateway, b []byte) { m.Json = b }, "gateway",
+		func(_ sealing, g *gatewaydomain.Gateway, fn credentialFor) (*gatewaydomain.Gateway, error) {
+			return secretref.MapGatewayCredentials(g, fn(g.ID.String()))
+		}),
+	entity(func(d *readmodel.Data) *[]consumerdomain.Consumer { return &d.Consumers },
+		(*snapshotpb.Snapshot).GetConsumers, (*snapshotpb.Consumer).GetJson, func(m *snapshotpb.Consumer, b []byte) { m.Json = b }, "consumer",
+		func(_ sealing, c *consumerdomain.Consumer, fn credentialFor) (*consumerdomain.Consumer, error) {
+			return secretref.MapConsumerCredentials(c, fn(c.GatewayID.String()))
+		}),
+	entity(func(d *readmodel.Data) *[]registrydomain.Registry { return &d.Registries },
+		(*snapshotpb.Snapshot).GetRegistries, (*snapshotpb.Registry).GetJson, func(m *snapshotpb.Registry, b []byte) { m.Json = b }, "registry",
+		func(_ sealing, r *registrydomain.Registry, fn credentialFor) (*registrydomain.Registry, error) {
+			return secretref.MapRegistryCredentials(r, fn(r.GatewayID.String()))
+		}),
+	entity(func(d *readmodel.Data) *[]policydomain.Policy { return &d.Policies },
+		(*snapshotpb.Snapshot).GetPolicies, (*snapshotpb.Policy).GetJson, func(m *snapshotpb.Policy, b []byte) { m.Json = b }, "policy",
+		func(s sealing, p *policydomain.Policy, fn credentialFor) (*policydomain.Policy, error) {
+			return secretref.MapPolicyCredentials(p, s.paths(p.Slug), fn(p.GatewayID.String()))
+		}),
+	entity(func(d *readmodel.Data) *[]authdomain.Auth { return &d.Auths },
+		(*snapshotpb.Snapshot).GetAuths, (*snapshotpb.Auth).GetJson, func(m *snapshotpb.Auth, b []byte) { m.Json = b }, "auth",
+		func(_ sealing, a *authdomain.Auth, fn credentialFor) (*authdomain.Auth, error) {
+			return secretref.MapAuthCredentials(a, fn(a.GatewayID.String()))
+		}),
+}
+
+func entity[T any, M any](
+	items func(*readmodel.Data) *[]T,
+	messages func(*snapshotpb.Snapshot) []M,
+	get func(M) []byte,
+	set func(M, []byte),
+	name string,
+	apply func(sealing, *T, credentialFor) (*T, error),
+) credentialEntity {
+	return credentialEntity{
+		mapData: func(s sealing, data *readmodel.Data, fn credentialFor) error {
+			slot := items(data)
+			mapped, err := mapEach(*slot, func(v *T) (*T, error) { return apply(s, v, fn) })
+			if err != nil {
+				return err
+			}
+			*slot = mapped
+			return nil
+		},
+		unseal: func(s sealing, msg *snapshotpb.Snapshot, fn credentialFor) error {
+			return unsealBlobs(messages(msg), name, get, set, func(v *T) (*T, error) { return apply(s, v, fn) })
+		},
 	}
-	if data.Consumers, err = mapEach(data.Consumers, func(c *consumerdomain.Consumer) (*consumerdomain.Consumer, error) {
-		return secretref.MapConsumerCredentials(c, fn(c.GatewayID.String()))
-	}); err != nil {
-		return readmodel.Data{}, err
-	}
-	if data.Registries, err = mapEach(data.Registries, func(r *registrydomain.Registry) (*registrydomain.Registry, error) {
-		return secretref.MapRegistryCredentials(r, fn(r.GatewayID.String()))
-	}); err != nil {
-		return readmodel.Data{}, err
-	}
-	if data.Policies, err = mapEach(data.Policies, func(p *policydomain.Policy) (*policydomain.Policy, error) {
-		return secretref.MapPolicyCredentials(p, s.paths(p.Slug), fn(p.GatewayID.String()))
-	}); err != nil {
-		return readmodel.Data{}, err
-	}
-	if data.Auths, err = mapEach(data.Auths, func(a *authdomain.Auth) (*authdomain.Auth, error) {
-		return secretref.MapAuthCredentials(a, fn(a.GatewayID.String()))
-	}); err != nil {
-		return readmodel.Data{}, err
+}
+
+func (s sealing) mapData(data readmodel.Data, fn credentialFor) (readmodel.Data, error) {
+	for _, e := range credentialEntities {
+		if err := e.mapData(s, &data, fn); err != nil {
+			return readmodel.Data{}, err
+		}
 	}
 	return data, nil
 }
@@ -198,36 +285,10 @@ func (c Codec) Unseal(raw []byte) ([]byte, error) {
 	if c.sealing.opener == nil {
 		return nil, fmt.Errorf("%w: no sealing keys", ErrSealedCredentialUnavailable)
 	}
-	open := c.sealing.openFor
-	if err := unsealBlobs(msg.GetGateways(), "gateway", (*snapshotpb.Gateway).GetJson, func(m *snapshotpb.Gateway, b []byte) { m.Json = b },
-		func(g *gatewaydomain.Gateway) (*gatewaydomain.Gateway, error) {
-			return secretref.MapGatewayCredentials(g, open(g.ID.String()))
-		}); err != nil {
-		return nil, err
-	}
-	if err := unsealBlobs(msg.GetConsumers(), "consumer", (*snapshotpb.Consumer).GetJson, func(m *snapshotpb.Consumer, b []byte) { m.Json = b },
-		func(v *consumerdomain.Consumer) (*consumerdomain.Consumer, error) {
-			return secretref.MapConsumerCredentials(v, open(v.GatewayID.String()))
-		}); err != nil {
-		return nil, err
-	}
-	if err := unsealBlobs(msg.GetRegistries(), "registry", (*snapshotpb.Registry).GetJson, func(m *snapshotpb.Registry, b []byte) { m.Json = b },
-		func(r *registrydomain.Registry) (*registrydomain.Registry, error) {
-			return secretref.MapRegistryCredentials(r, open(r.GatewayID.String()))
-		}); err != nil {
-		return nil, err
-	}
-	if err := unsealBlobs(msg.GetPolicies(), "policy", (*snapshotpb.Policy).GetJson, func(m *snapshotpb.Policy, b []byte) { m.Json = b },
-		func(p *policydomain.Policy) (*policydomain.Policy, error) {
-			return secretref.MapPolicyCredentials(p, c.sealing.paths(p.Slug), open(p.GatewayID.String()))
-		}); err != nil {
-		return nil, err
-	}
-	if err := unsealBlobs(msg.GetAuths(), "auth", (*snapshotpb.Auth).GetJson, func(m *snapshotpb.Auth, b []byte) { m.Json = b },
-		func(a *authdomain.Auth) (*authdomain.Auth, error) {
-			return secretref.MapAuthCredentials(a, open(a.GatewayID.String()))
-		}); err != nil {
-		return nil, err
+	for _, e := range credentialEntities {
+		if err := e.unseal(c.sealing, &msg, c.sealing.openFor); err != nil {
+			return nil, err
+		}
 	}
 	msg.CredentialsSealed = false
 	return marshalDeterministic(&msg)

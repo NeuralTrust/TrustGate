@@ -18,7 +18,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"github.com/NeuralTrust/TrustGate/pkg/infra/configsync/sealingkeys"
 	"log/slog"
 
 	appauth "github.com/NeuralTrust/TrustGate/pkg/app/auth"
@@ -32,6 +31,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/cache"
 	infrasnapshot "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot"
 	configsyncgrpc "github.com/NeuralTrust/TrustGate/pkg/infra/configsync/grpc"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/configsync/sealingkeys"
 	"github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/snapshot/readmodel"
 	configsync "github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/sync"
 	"github.com/NeuralTrust/TrustGate/pkg/version"
@@ -53,15 +53,7 @@ func ConfigSyncData(c *container.Container) error {
 	if err := c.Provide(newDataPlaneSealingKeys); err != nil {
 		return err
 	}
-	if err := c.Provide(func(keys *sealingkeys.Keys, plugins appplugins.Registry) configsync.SnapshotCodec[*readmodel.Snapshot] {
-		return infrasnapshot.NewCodec(
-			infrasnapshot.WithCredentialOpener(keys),
-			infrasnapshot.WithPolicyCredentialPaths(func(slug string) []string {
-				paths, _ := appplugins.PluginCredentialPaths(plugins, slug)
-				return paths
-			}),
-		)
-	}); err != nil {
+	if err := c.Provide(newDataPlaneSnapshotCodec); err != nil {
 		return err
 	}
 	if err := c.Provide(func() *configsync.SnapshotStatus {
@@ -166,18 +158,25 @@ func ConfigSyncData(c *container.Container) error {
 	})
 }
 
+// newDataPlaneSnapshotCodec decodes pulled snapshots and opens their sealed
+// credentials, policy credentials included, with the keys the plane holds.
+func newDataPlaneSnapshotCodec(keys *sealingkeys.Keys, plugins appplugins.Registry, logger *slog.Logger) configsync.SnapshotCodec[*readmodel.Snapshot] {
+	return infrasnapshot.NewCodec(
+		infrasnapshot.WithCredentialOpener(keys),
+		infrasnapshot.WithPolicyCredentialPaths(policyCredentialPaths(plugins, logger)),
+	)
+}
+
 // newDataPlaneSealingKeys loads the sealing keys persisted next to the
 // last-known-good snapshot, before the worker restores it. Keys that cannot be
-// read back are dropped and fetched again from the control plane.
+// read back are dropped and fetched again from the control plane. The
+// key-encryption key belongs to the control plane only: a data plane that has
+// it configured is warned about, since it would open every gateway's
+// credentials if the pod were compromised.
 func newDataPlaneSealingKeys(crypto configsync.Crypto, cfg *config.Config, logger *slog.Logger) (*sealingkeys.Keys, error) {
-	keys, err := sealingkeys.New(crypto, cfg.ConfigSync.LKGPath)
-	if err != nil {
-		return nil, err
+	if cfg.ConfigSync.SealingKey != "" || cfg.ConfigSync.SealingKeyPrevious != "" {
+		logger.Warn("config-sync: CONFIG_SYNC_SEALING_KEY is set on a data plane; keep it in the control plane secret only",
+			slog.String("component", "configsync"))
 	}
-	if err := keys.Load(); err != nil {
-		logger.Warn("config-sync: discarding persisted sealing keys",
-			slog.String("component", "configsync"),
-			slog.String("error", err.Error()))
-	}
-	return keys, nil
+	return sealingkeys.LoadKeys(crypto, cfg.ConfigSync.LKGPath, logger)
 }

@@ -24,6 +24,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"hash"
 	"regexp"
 	"slices"
 	"strings"
@@ -35,15 +36,17 @@ import (
 const SnapshotSealPrefix = "tgsealed1:"
 
 const (
-	sealingKeyLen     = 32
-	sealingNonceLen   = 12
-	sealingRootInfo   = "trustgate/configsync/sealing-root/v1|"
-	sealingGWInfo     = "trustgate/configsync/sealing-gateway/v1|"
-	sealingEncInfo    = "trustgate/configsync/sealing-enc/v1"
-	sealingSIVInfo    = "trustgate/configsync/sealing-siv/v1"
-	sealingAADPrefix  = "tgsealed1|"
-	sealingMinPayload = sealingNonceLen + 16
-	sealingMinEncoded = (sealingMinPayload*8 + 5) / 6
+	sealingKeyLen       = 32
+	sealingNonceLen     = 12
+	sealingHostedRoot   = "trustgate/configsync/sealing-root/v1|"
+	sealingOwnPlaneRoot = "trustgate/configsync/sealing-root-own-plane/v1|"
+	sealingGWInfo       = "trustgate/configsync/sealing-gateway/v1|"
+	sealingEncInfo      = "trustgate/configsync/sealing-enc/v1"
+	sealingSIVInfo      = "trustgate/configsync/sealing-siv/v1"
+	sealingAADPrefix    = "tgsealed1|"
+	sealingMinPayload   = sealingNonceLen + 16
+	sealingMinEncoded   = (sealingMinPayload*8 + 5) / 6
+	maxGatewayCiphers   = 4096
 )
 
 var sealingKIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -69,65 +72,88 @@ type SealingKEK struct {
 }
 
 // SealingKey is a key handed to a data plane. A root key opens the values of
-// every gateway under its id; a gateway key opens only GatewayID's values.
+// every gateway of its class under its id; a gateway key opens only
+// GatewayID's. OwnPlane names the class: gateways served by their own data
+// plane (hybrid or dedicated) are sealed under a root the shared in-cluster
+// data planes never receive.
 type SealingKey struct {
 	KID       string
 	Key       []byte
 	Root      bool
+	OwnPlane  bool
 	GatewayID string
+}
+
+// SealingKeyringOption configures a SealingKeyring.
+type SealingKeyringOption func(*keyringOptions)
+
+type keyringOptions struct {
+	previous *SealingKEK
+}
+
+// WithPreviousKEK keeps the key a rotation replaced, so values sealed under it
+// still open and data planes still on it still get its keys.
+func WithPreviousKEK(kek SealingKEK) SealingKeyringOption {
+	return func(o *keyringOptions) { o.previous = &kek }
 }
 
 // SealingKeyring seals snapshot credentials on the control plane. Each value
 // is sealed with the key of the gateway that owns it, derived from the current
-// root; the previous root only opens values sealed before a rotation.
+// root of the gateway's class; the previous roots only open values sealed
+// before a rotation.
 type SealingKeyring struct {
 	current  string
 	previous string
-	roots    map[string][]byte
-	cache    *gatewayCiphers
+	set      *SealingKeySet
 }
 
-// NewSealingKeyring derives one root per KEK. previous may be nil.
-func NewSealingKeyring(current, previous *SealingKEK) (*SealingKeyring, error) {
-	if current == nil {
-		return nil, fmt.Errorf("%w: a current key is required", ErrInvalidSealingKey)
-	}
-	k := &SealingKeyring{current: current.ID, roots: map[string][]byte{}, cache: newGatewayCiphers()}
-	for _, kek := range []*SealingKEK{current, previous} {
-		if kek == nil {
-			continue
+// NewSealingKeyring derives a hosted and an own-plane root from each KEK.
+func NewSealingKeyring(current SealingKEK, opts ...SealingKeyringOption) (*SealingKeyring, error) {
+	var o keyringOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
 		}
+	}
+	keks := []SealingKEK{current}
+	if o.previous != nil {
+		if o.previous.ID == current.ID {
+			return nil, fmt.Errorf("%w: current and previous key ids must differ", ErrInvalidSealingKey)
+		}
+		keks = append(keks, *o.previous)
+	}
+	var roots []SealingKey
+	for _, kek := range keks {
 		if err := validateSealingKey(kek.ID, kek.Material); err != nil {
 			return nil, err
 		}
-		if _, dup := k.roots[kek.ID]; dup {
-			return nil, fmt.Errorf("%w: current and previous key ids must differ", ErrInvalidSealingKey)
+		for _, ownPlane := range []bool{false, true} {
+			root, err := deriveRoot(kek, ownPlane)
+			if err != nil {
+				return nil, err
+			}
+			roots = append(roots, SealingKey{KID: kek.ID, Key: root, Root: true, OwnPlane: ownPlane})
 		}
-		root, err := hkdf.Key(sha256.New, kek.Material, nil, sealingRootInfo+kek.ID, sealingKeyLen)
-		if err != nil {
-			return nil, fmt.Errorf("crypto: derive sealing root: %w", err)
-		}
-		k.roots[kek.ID] = root
 	}
-	if previous != nil {
-		k.previous = previous.ID
+	set, err := NewSealingKeySet(roots...)
+	if err != nil {
+		return nil, err
+	}
+	k := &SealingKeyring{current: current.ID, set: set}
+	if o.previous != nil {
+		k.previous = o.previous.ID
 	}
 	return k, nil
 }
 
-// CurrentKID is the key id new values are sealed under.
-func (k *SealingKeyring) CurrentKID() string { return k.current }
-
-// Seal seals plaintext for gatewayID under the current key. Sealing is
-// deterministic, so an unchanged value seals to the same bytes. An empty value
-// stays empty.
-func (k *SealingKeyring) Seal(gatewayID, plaintext string) (string, error) {
+// Seal seals plaintext for gatewayID under the current key of the gateway's
+// class. Sealing is deterministic, so an unchanged value seals to the same
+// bytes. An empty value stays empty.
+func (k *SealingKeyring) Seal(gatewayID string, ownPlane bool, plaintext string) (string, error) {
 	if plaintext == "" {
 		return "", nil
 	}
-	c, err := k.cache.get(k.current, gatewayID, func() ([]byte, error) {
-		return deriveGatewayKey(k.roots[k.current], gatewayID)
-	})
+	c, err := k.set.classCipher(k.current, gatewayID, ownPlane)
 	if err != nil {
 		return "", err
 	}
@@ -135,91 +161,102 @@ func (k *SealingKeyring) Seal(gatewayID, plaintext string) (string, error) {
 }
 
 // Open returns the plaintext of a value Seal produced for gatewayID under the
-// current or previous key. A value without the sealed prefix is returned
-// unchanged.
+// current or previous key, of either class. A value without the sealed prefix
+// is returned unchanged.
 func (k *SealingKeyring) Open(gatewayID, value string) (string, error) {
-	if !IsSnapshotSealed(value) {
-		return value, nil
-	}
-	kid, payload, err := parseSnapshotSealed(value)
-	if err != nil {
-		return "", err
-	}
-	root, ok := k.roots[kid]
-	if !ok {
-		return "", fmt.Errorf("%w: %q", ErrUnknownSealingKey, kid)
-	}
-	c, err := k.cache.get(kid, gatewayID, func() ([]byte, error) { return deriveGatewayKey(root, gatewayID) })
-	if err != nil {
-		return "", err
-	}
-	return c.open(kid, payload)
+	return k.set.Open(gatewayID, value)
 }
 
-// KeysFor returns the keys a data plane of scope may hold: the roots for the
-// unscoped in-cluster plane, and only the gateway's own keys for a plane
-// scoped to a gateway. The key-encryption keys never leave the keyring.
-func (k *SealingKeyring) KeysFor(scope string) ([]SealingKey, error) {
+// RootKeys returns the hosted roots of the current and previous keys. They
+// open the values of every gateway the shared data planes serve, and none of
+// a gateway served by its own data plane.
+func (k *SealingKeyring) RootKeys() []SealingKey {
 	var out []SealingKey
-	for _, kid := range []string{k.current, k.previous} {
-		if kid == "" {
-			continue
+	for _, kid := range k.kids() {
+		if root, ok := k.set.root(kid, false); ok {
+			out = append(out, SealingKey{KID: kid, Key: root, Root: true})
 		}
-		root := k.roots[kid]
-		if scope == "" {
-			out = append(out, SealingKey{KID: kid, Key: bytes.Clone(root), Root: true})
-			continue
+	}
+	return out
+}
+
+// GatewayKeys returns gatewayID's keys of both classes under the current and
+// previous keys: they open only that gateway's values, whichever data plane
+// serves it.
+func (k *SealingKeyring) GatewayKeys(gatewayID string) ([]SealingKey, error) {
+	var out []SealingKey
+	for _, kid := range k.kids() {
+		for _, ownPlane := range []bool{false, true} {
+			root, ok := k.set.root(kid, ownPlane)
+			if !ok {
+				continue
+			}
+			key, err := deriveGatewayKey(root, gatewayID)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, SealingKey{KID: kid, Key: key, OwnPlane: ownPlane, GatewayID: gatewayID})
 		}
-		gw, err := deriveGatewayKey(root, scope)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, SealingKey{KID: kid, Key: gw, GatewayID: scope})
 	}
 	return out, nil
+}
+
+func (k *SealingKeyring) kids() []string {
+	if k.previous == "" {
+		return []string{k.current}
+	}
+	return []string{k.current, k.previous}
+}
+
+type keyClass struct {
+	kid      string
+	ownPlane bool
 }
 
 // SealingKeySet holds the keys a data plane received and opens the values
 // they cover. It is safe for concurrent use.
 type SealingKeySet struct {
 	mu       sync.RWMutex
-	roots    map[string][]byte
-	gateways map[string]map[string][]byte
+	roots    map[keyClass][]byte
+	gateways map[keyClass]map[string][]byte
 	cache    *gatewayCiphers
 }
 
 // NewSealingKeySet builds a set from received keys.
 func NewSealingKeySet(keys ...SealingKey) (*SealingKeySet, error) {
-	s := &SealingKeySet{roots: map[string][]byte{}, gateways: map[string]map[string][]byte{}, cache: newGatewayCiphers()}
-	if err := s.Add(keys...); err != nil {
+	s := &SealingKeySet{cache: newGatewayCiphers()}
+	if err := s.Replace(keys...); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-// Add merges keys into the set. A key already held is replaced.
-func (s *SealingKeySet) Add(keys ...SealingKey) error {
+// Replace makes keys the whole content of the set, so keys the control plane
+// no longer hands out are dropped. On an invalid key the set is unchanged.
+func (s *SealingKeySet) Replace(keys ...SealingKey) error {
+	roots := map[keyClass][]byte{}
+	gateways := map[keyClass]map[string][]byte{}
 	for _, key := range keys {
 		if err := validateSealingKey(key.KID, key.Key); err != nil {
 			return err
 		}
-		if !key.Root && key.GatewayID == "" {
+		class := keyClass{kid: key.KID, ownPlane: key.OwnPlane}
+		material := bytes.Clone(key.Key)
+		if key.Root {
+			roots[class] = material
+			continue
+		}
+		if key.GatewayID == "" {
 			return fmt.Errorf("%w: a gateway key needs its gateway id", ErrInvalidSealingKey)
 		}
+		if gateways[class] == nil {
+			gateways[class] = map[string][]byte{}
+		}
+		gateways[class][key.GatewayID] = material
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, key := range keys {
-		material := bytes.Clone(key.Key)
-		if key.Root {
-			s.roots[key.KID] = material
-			continue
-		}
-		if s.gateways[key.KID] == nil {
-			s.gateways[key.KID] = map[string][]byte{}
-		}
-		s.gateways[key.KID][key.GatewayID] = material
-	}
+	s.roots, s.gateways = roots, gateways
 	s.cache.reset()
 	return nil
 }
@@ -228,34 +265,52 @@ func (s *SealingKeySet) Add(keys ...SealingKey) error {
 func (s *SealingKeySet) HasKID(kid string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	_, root := s.roots[kid]
-	return root || len(s.gateways[kid]) > 0
+	for _, ownPlane := range []bool{false, true} {
+		class := keyClass{kid: kid, ownPlane: ownPlane}
+		if _, ok := s.roots[class]; ok || len(s.gateways[class]) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
-// Keys returns a copy of every key held, sorted by key id and gateway.
+// Keys returns a copy of every key held, sorted by key id, class and gateway.
 func (s *SealingKeySet) Keys() []SealingKey {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []SealingKey
-	for kid, root := range s.roots {
-		out = append(out, SealingKey{KID: kid, Key: bytes.Clone(root), Root: true})
+	for class, root := range s.roots {
+		out = append(out, SealingKey{KID: class.kid, Key: bytes.Clone(root), Root: true, OwnPlane: class.ownPlane})
 	}
-	for kid, gws := range s.gateways {
+	for class, gws := range s.gateways {
 		for gw, key := range gws {
-			out = append(out, SealingKey{KID: kid, Key: bytes.Clone(key), GatewayID: gw})
+			out = append(out, SealingKey{KID: class.kid, Key: bytes.Clone(key), OwnPlane: class.ownPlane, GatewayID: gw})
 		}
 	}
 	slices.SortFunc(out, func(a, b SealingKey) int {
 		if c := strings.Compare(a.KID, b.KID); c != 0 {
 			return c
 		}
+		if a.OwnPlane != b.OwnPlane {
+			if a.OwnPlane {
+				return 1
+			}
+			return -1
+		}
+		if a.Root != b.Root {
+			if a.Root {
+				return -1
+			}
+			return 1
+		}
 		return strings.Compare(a.GatewayID, b.GatewayID)
 	})
 	return out
 }
 
-// Open returns the plaintext of a sealed value of gatewayID. A value without
-// the sealed prefix is returned unchanged.
+// Open returns the plaintext of a sealed value of gatewayID, trying the keys
+// of both classes the set holds. A value without the sealed prefix is
+// returned unchanged.
 func (s *SealingKeySet) Open(gatewayID, value string) (string, error) {
 	if !IsSnapshotSealed(value) {
 		return value, nil
@@ -264,25 +319,46 @@ func (s *SealingKeySet) Open(gatewayID, value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	c, err := s.cipher(kid, gatewayID)
-	if err != nil {
-		return "", err
+	held := false
+	for _, ownPlane := range []bool{false, true} {
+		c, err := s.classCipher(kid, gatewayID, ownPlane)
+		if errors.Is(err, ErrUnknownSealingKey) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		held = true
+		if plain, err := c.open(kid, payload); err == nil {
+			return plain, nil
+		}
 	}
-	return c.open(kid, payload)
+	if !held {
+		return "", fmt.Errorf("%w: %q", ErrUnknownSealingKey, kid)
+	}
+	return "", ErrSealedOpen
 }
 
-// cipher reads the key and fills the cache under one read lock, so an Add that
-// replaces the key and resets the cache cannot be followed by a cipher built
-// from the replaced material.
-func (s *SealingKeySet) cipher(kid, gatewayID string) (*gatewayCipher, error) {
+func (s *SealingKeySet) root(kid string, ownPlane bool) ([]byte, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	root, hasRoot := s.roots[kid]
-	gwKey, hasGW := s.gateways[kid][gatewayID]
+	root, ok := s.roots[keyClass{kid: kid, ownPlane: ownPlane}]
+	return bytes.Clone(root), ok
+}
+
+// classCipher reads the key and fills the cache under one read lock, so a
+// Replace that swaps the keys and resets the cache cannot be followed by a
+// cipher built from the replaced material.
+func (s *SealingKeySet) classCipher(kid, gatewayID string, ownPlane bool) (*gatewayCipher, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	class := keyClass{kid: kid, ownPlane: ownPlane}
+	root, hasRoot := s.roots[class]
+	gwKey, hasGW := s.gateways[class][gatewayID]
 	if !hasRoot && !hasGW {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownSealingKey, kid)
 	}
-	return s.cache.get(kid, gatewayID, func() ([]byte, error) {
+	return s.cache.get(class, gatewayID, func() ([]byte, error) {
 		if hasGW {
 			return bytes.Clone(gwKey), nil
 		}
@@ -341,9 +417,6 @@ func isBase64URLByte(c byte) bool {
 	}
 }
 
-// ValidSealingKID reports whether kid is a usable key id.
-func ValidSealingKID(kid string) bool { return sealingKIDPattern.MatchString(kid) }
-
 func validateSealingKey(kid string, material []byte) error {
 	if !sealingKIDPattern.MatchString(kid) {
 		return fmt.Errorf("%w: key id must match [A-Za-z0-9._-]{1,64}", ErrInvalidSealingKey)
@@ -352,6 +425,18 @@ func validateSealingKey(kid string, material []byte) error {
 		return fmt.Errorf("%w: key material must be exactly %d bytes", ErrInvalidSealingKey, sealingKeyLen)
 	}
 	return nil
+}
+
+func deriveRoot(kek SealingKEK, ownPlane bool) ([]byte, error) {
+	info := sealingHostedRoot
+	if ownPlane {
+		info = sealingOwnPlaneRoot
+	}
+	root, err := hkdf.Key(sha256.New, kek.Material, nil, info+kek.ID, sealingKeyLen)
+	if err != nil {
+		return nil, fmt.Errorf("crypto: derive sealing root: %w", err)
+	}
+	return root, nil
 }
 
 func deriveGatewayKey(root []byte, gatewayID string) ([]byte, error) {
@@ -379,7 +464,7 @@ func parseSnapshotSealed(value string) (kid string, payload []byte, err error) {
 
 type gatewayCipher struct {
 	aead cipher.AEAD
-	mac  []byte
+	macs sync.Pool
 }
 
 func newGatewayCipher(dek []byte) (*gatewayCipher, error) {
@@ -399,7 +484,9 @@ func newGatewayCipher(dek []byte) (*gatewayCipher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("crypto: %w", err)
 	}
-	return &gatewayCipher{aead: aead, mac: mac}, nil
+	c := &gatewayCipher{aead: aead}
+	c.macs.New = func() any { return hmac.New(sha256.New, mac) }
+	return c, nil
 }
 
 // seal derives the nonce from the plaintext (a synthetic IV) so recompiles stay
@@ -407,11 +494,19 @@ func newGatewayCipher(dek []byte) (*gatewayCipher, error) {
 // length is visible, and two different plaintexts share a nonce only on a
 // 96-bit HMAC collision.
 func (c *gatewayCipher) seal(kid, plaintext string) string {
-	h := hmac.New(sha256.New, c.mac)
-	h.Write([]byte(plaintext))
-	nonce := h.Sum(nil)[:sealingNonceLen]
-	sealed := c.aead.Seal(bytes.Clone(nonce), nonce, []byte(plaintext), []byte(sealingAADPrefix+kid))
-	return SnapshotSealPrefix + kid + ":" + base64.RawURLEncoding.EncodeToString(sealed)
+	plain := []byte(plaintext)
+	h := c.macs.Get().(hash.Hash)
+	h.Reset()
+	h.Write(plain)
+	var sum [sha256.Size]byte
+	nonce := h.Sum(sum[:0])[:sealingNonceLen]
+	c.macs.Put(h)
+	sealed := c.aead.Seal(append(make([]byte, 0, sealingNonceLen+len(plain)+c.aead.Overhead()), nonce...), nonce, plain, []byte(sealingAADPrefix+kid))
+	out := make([]byte, 0, len(SnapshotSealPrefix)+len(kid)+1+base64.RawURLEncoding.EncodedLen(len(sealed)))
+	out = append(out, SnapshotSealPrefix...)
+	out = append(out, kid...)
+	out = append(out, ':')
+	return string(base64.RawURLEncoding.AppendEncode(out, sealed))
 }
 
 func (c *gatewayCipher) open(kid string, payload []byte) (string, error) {
@@ -424,13 +519,23 @@ func (c *gatewayCipher) open(kid string, payload []byte) (string, error) {
 
 type gatewayCiphers struct {
 	mu sync.Mutex
-	m  map[string]*gatewayCipher
+	m  map[gatewayCipherKey]*gatewayCipher
 }
 
-func newGatewayCiphers() *gatewayCiphers { return &gatewayCiphers{m: map[string]*gatewayCipher{}} }
+type gatewayCipherKey struct {
+	class     keyClass
+	gatewayID string
+}
 
-func (g *gatewayCiphers) get(kid, gatewayID string, dek func() ([]byte, error)) (*gatewayCipher, error) {
-	key := kid + "|" + gatewayID
+func newGatewayCiphers() *gatewayCiphers {
+	return &gatewayCiphers{m: map[gatewayCipherKey]*gatewayCipher{}}
+}
+
+// get returns the cached cipher of a gateway's key, building it on a miss. The
+// cache is cleared when it reaches maxGatewayCiphers, so deleted gateways do
+// not pin ciphers for the life of the process.
+func (g *gatewayCiphers) get(class keyClass, gatewayID string, dek func() ([]byte, error)) (*gatewayCipher, error) {
+	key := gatewayCipherKey{class: class, gatewayID: gatewayID}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if c, ok := g.m[key]; ok {
@@ -443,6 +548,9 @@ func (g *gatewayCiphers) get(kid, gatewayID string, dek func() ([]byte, error)) 
 	c, err := newGatewayCipher(material)
 	if err != nil {
 		return nil, err
+	}
+	if len(g.m) >= maxGatewayCiphers {
+		clear(g.m)
 	}
 	g.m[key] = c
 	return c, nil

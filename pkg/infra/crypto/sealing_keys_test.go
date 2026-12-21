@@ -34,9 +34,20 @@ func kek(id string, fill byte) *crypto.SealingKEK {
 
 func mustKeyring(t *testing.T, current, previous *crypto.SealingKEK) *crypto.SealingKeyring {
 	t.Helper()
-	k, err := crypto.NewSealingKeyring(current, previous)
+	k, err := newKeyring(current, previous)
 	require.NoError(t, err)
 	return k
+}
+
+func newKeyring(current, previous *crypto.SealingKEK) (*crypto.SealingKeyring, error) {
+	var opts []crypto.SealingKeyringOption
+	if previous != nil {
+		opts = append(opts, crypto.WithPreviousKEK(*previous))
+	}
+	if current == nil {
+		current = &crypto.SealingKEK{}
+	}
+	return crypto.NewSealingKeyring(*current, opts...)
 }
 
 func TestNewSealingKeyring_Validation(t *testing.T) {
@@ -54,7 +65,7 @@ func TestNewSealingKeyring_Validation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := crypto.NewSealingKeyring(tt.current, tt.previous)
+			_, err := newKeyring(tt.current, tt.previous)
 			assert.ErrorIs(t, err, crypto.ErrInvalidSealingKey)
 		})
 	}
@@ -63,18 +74,18 @@ func TestNewSealingKeyring_Validation(t *testing.T) {
 func TestSealingKeyring_SealIsDeterministicAndOpens(t *testing.T) {
 	k := mustKeyring(t, kek("k1", 1), nil)
 
-	a, err := k.Seal("gw-a", "sk-secret")
+	a, err := k.Seal("gw-a", false, "sk-secret")
 	require.NoError(t, err)
-	b, err := k.Seal("gw-a", "sk-secret")
+	b, err := k.Seal("gw-a", false, "sk-secret")
 	require.NoError(t, err)
 	assert.Equal(t, a, b)
 	assert.True(t, strings.HasPrefix(a, "tgsealed1:k1:"))
 	assert.NotContains(t, a, "sk-secret")
 
-	other, err := k.Seal("gw-a", "sk-other")
+	other, err := k.Seal("gw-a", false, "sk-other")
 	require.NoError(t, err)
 	assert.NotEqual(t, a, other)
-	otherGW, err := k.Seal("gw-b", "sk-secret")
+	otherGW, err := k.Seal("gw-b", false, "sk-secret")
 	require.NoError(t, err)
 	assert.NotEqual(t, a, otherGW)
 
@@ -88,7 +99,7 @@ func TestSealingKeyring_SealIsDeterministicAndOpens(t *testing.T) {
 
 func TestSealingKeyring_EmptyAndUnsealedPassThrough(t *testing.T) {
 	k := mustKeyring(t, kek("k1", 1), nil)
-	sealed, err := k.Seal("gw-a", "")
+	sealed, err := k.Seal("gw-a", false, "")
 	require.NoError(t, err)
 	assert.Empty(t, sealed)
 
@@ -102,13 +113,13 @@ func TestSealingKeyring_EmptyAndUnsealedPassThrough(t *testing.T) {
 
 func TestSealingKeyring_SealNeedsGateway(t *testing.T) {
 	k := mustKeyring(t, kek("k1", 1), nil)
-	_, err := k.Seal("", "x")
+	_, err := k.Seal("", false, "x")
 	assert.ErrorIs(t, err, crypto.ErrInvalidSealingKey)
 }
 
 func TestSealingKeyring_OpenFailures(t *testing.T) {
 	k := mustKeyring(t, kek("k1", 1), nil)
-	sealed, err := k.Seal("gw-a", "sk-secret")
+	sealed, err := k.Seal("gw-a", false, "sk-secret")
 	require.NoError(t, err)
 	payload := strings.TrimPrefix(sealed, "tgsealed1:k1:")
 	raw, err := base64.RawURLEncoding.DecodeString(payload)
@@ -117,7 +128,7 @@ func TestSealingKeyring_OpenFailures(t *testing.T) {
 	tampered := "tgsealed1:k1:" + base64.RawURLEncoding.EncodeToString(raw)
 
 	other := mustKeyring(t, kek("k2", 1), nil)
-	swappedKID, err := other.Seal("gw-a", "sk-secret")
+	swappedKID, err := other.Seal("gw-a", false, "sk-secret")
 	require.NoError(t, err)
 	relabelled := strings.Replace(swappedKID, "tgsealed1:k2:", "tgsealed1:k1:", 1)
 
@@ -144,58 +155,88 @@ func TestSealingKeyring_OpenFailures(t *testing.T) {
 
 func TestSealingKeyring_PreviousKeyOpensAfterRotation(t *testing.T) {
 	old := mustKeyring(t, kek("k1", 1), nil)
-	sealed, err := old.Seal("gw-a", "sk-secret")
+	sealed, err := old.Seal("gw-a", false, "sk-secret")
 	require.NoError(t, err)
 
 	rotated := mustKeyring(t, kek("k2", 2), kek("k1", 1))
-	assert.Equal(t, "k2", rotated.CurrentKID())
 	plain, err := rotated.Open("gw-a", sealed)
 	require.NoError(t, err)
 	assert.Equal(t, "sk-secret", plain)
 
-	resealed, err := rotated.Seal("gw-a", "sk-secret")
+	resealed, err := rotated.Seal("gw-a", false, "sk-secret")
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(resealed, "tgsealed1:k2:"))
 }
 
-func TestSealingKeyring_KeysFor(t *testing.T) {
+func TestSealingKeyring_RootAndGatewayKeys(t *testing.T) {
 	current, previous := kek("k2", 2), kek("k1", 1)
 	k := mustKeyring(t, current, previous)
 
-	roots, err := k.KeysFor("")
-	require.NoError(t, err)
+	roots := k.RootKeys()
 	require.Len(t, roots, 2)
 	for _, key := range roots {
 		assert.True(t, key.Root)
+		assert.False(t, key.OwnPlane)
 		assert.Empty(t, key.GatewayID)
 		assert.NotEqual(t, current.Material, key.Key)
 		assert.NotEqual(t, previous.Material, key.Key)
 	}
 	assert.Equal(t, []string{"k2", "k1"}, []string{roots[0].KID, roots[1].KID})
 
-	scoped, err := k.KeysFor("gw-a")
+	scoped, err := k.GatewayKeys("gw-a")
 	require.NoError(t, err)
-	require.Len(t, scoped, 2)
+	require.Len(t, scoped, 4)
 	for _, key := range scoped {
 		assert.False(t, key.Root)
 		assert.Equal(t, "gw-a", key.GatewayID)
 	}
 
-	single, err := mustKeyring(t, kek("k1", 1), nil).KeysFor("gw-a")
+	single, err := mustKeyring(t, kek("k1", 1), nil).GatewayKeys("gw-a")
 	require.NoError(t, err)
-	assert.Len(t, single, 1)
+	assert.Len(t, single, 2)
+
+	_, err = k.GatewayKeys("")
+	assert.ErrorIs(t, err, crypto.ErrInvalidSealingKey)
+}
+
+func TestSealingKeyring_HostedRootsCannotOpenOwnPlaneGateways(t *testing.T) {
+	k := mustKeyring(t, kek("k1", 1), nil)
+	hosted, err := k.Seal("gw-hosted", false, "sk-hosted")
+	require.NoError(t, err)
+	own, err := k.Seal("gw-hybrid", true, "sk-hybrid")
+	require.NoError(t, err)
+
+	rootSet, err := crypto.NewSealingKeySet(k.RootKeys()...)
+	require.NoError(t, err)
+	plain, err := rootSet.Open("gw-hosted", hosted)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-hosted", plain)
+	_, err = rootSet.Open("gw-hybrid", own)
+	assert.ErrorIs(t, err, crypto.ErrSealedOpen)
+
+	hybridKeys, err := k.GatewayKeys("gw-hybrid")
+	require.NoError(t, err)
+	hybridSet, err := crypto.NewSealingKeySet(hybridKeys...)
+	require.NoError(t, err)
+	plain, err = hybridSet.Open("gw-hybrid", own)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-hybrid", plain)
+	_, err = hybridSet.Open("gw-hosted", hosted)
+	assert.ErrorIs(t, err, crypto.ErrUnknownSealingKey)
+
+	plain, err = k.Open("gw-hybrid", own)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-hybrid", plain)
 }
 
 func TestSealingKeySet_OpensWithRootOrGatewayKey(t *testing.T) {
 	k := mustKeyring(t, kek("k1", 1), nil)
-	sealedA, err := k.Seal("gw-a", "sk-a")
+	sealedA, err := k.Seal("gw-a", false, "sk-a")
 	require.NoError(t, err)
-	sealedB, err := k.Seal("gw-b", "sk-b")
+	sealedB, err := k.Seal("gw-b", false, "sk-b")
 	require.NoError(t, err)
 
-	roots, err := k.KeysFor("")
-	require.NoError(t, err)
-	rootSet, err := crypto.NewSealingKeySet(roots...)
+	rootSet, err := crypto.NewSealingKeySet(k.RootKeys()...)
 	require.NoError(t, err)
 	for gw, sealed := range map[string]string{"gw-a": sealedA, "gw-b": sealedB} {
 		plain, err := rootSet.Open(gw, sealed)
@@ -203,7 +244,7 @@ func TestSealingKeySet_OpensWithRootOrGatewayKey(t *testing.T) {
 		assert.Equal(t, "sk-"+strings.TrimPrefix(gw, "gw-"), plain)
 	}
 
-	scoped, err := k.KeysFor("gw-a")
+	scoped, err := k.GatewayKeys("gw-a")
 	require.NoError(t, err)
 	gwSet, err := crypto.NewSealingKeySet(scoped...)
 	require.NoError(t, err)
@@ -217,28 +258,28 @@ func TestSealingKeySet_OpensWithRootOrGatewayKey(t *testing.T) {
 	assert.ErrorIs(t, err, crypto.ErrSealedOpen)
 }
 
-func TestSealingKeySet_AddAndKeys(t *testing.T) {
+func TestSealingKeySet_ReplaceAndKeys(t *testing.T) {
 	set, err := crypto.NewSealingKeySet()
 	require.NoError(t, err)
 	assert.False(t, set.HasKID("k1"))
 
 	k := mustKeyring(t, kek("k1", 1), nil)
-	sealed, err := k.Seal("gw-a", "sk-a")
+	sealed, err := k.Seal("gw-a", false, "sk-a")
 	require.NoError(t, err)
 	_, err = set.Open("gw-a", sealed)
 	assert.ErrorIs(t, err, crypto.ErrUnknownSealingKey)
 
-	keys, err := k.KeysFor("gw-a")
+	keys, err := k.GatewayKeys("gw-a")
 	require.NoError(t, err)
-	require.NoError(t, set.Add(keys...))
+	require.NoError(t, set.Replace(keys...))
 	assert.True(t, set.HasKID("k1"))
 	plain, err := set.Open("gw-a", sealed)
 	require.NoError(t, err)
 	assert.Equal(t, "sk-a", plain)
 
 	held := set.Keys()
-	require.Len(t, held, 1)
-	assert.Equal(t, keys[0], held[0])
+	require.Len(t, held, 2)
+	assert.Equal(t, keys, held)
 	held[0].Key[0] ^= 0xff
 	plain, err = set.Open("gw-a", sealed)
 	require.NoError(t, err)
@@ -262,12 +303,11 @@ func TestSealingKeySet_RejectsInvalidKeys(t *testing.T) {
 	}
 }
 
-func TestSealingKeySet_ConcurrentOpenAndAdd(t *testing.T) {
+func TestSealingKeySet_ConcurrentOpenAndReplace(t *testing.T) {
 	k := mustKeyring(t, kek("k1", 1), nil)
-	sealed, err := k.Seal("gw-a", "sk-a")
+	sealed, err := k.Seal("gw-a", false, "sk-a")
 	require.NoError(t, err)
-	roots, err := k.KeysFor("")
-	require.NoError(t, err)
+	roots := k.RootKeys()
 	set, err := crypto.NewSealingKeySet(roots...)
 	require.NoError(t, err)
 
@@ -283,7 +323,7 @@ func TestSealingKeySet_ConcurrentOpenAndAdd(t *testing.T) {
 			}
 		})
 		wg.Go(func() {
-			if err := set.Add(roots...); err != nil {
+			if err := set.Replace(roots...); err != nil {
 				t.Errorf("add: %v", err)
 			}
 		})
@@ -291,16 +331,16 @@ func TestSealingKeySet_ConcurrentOpenAndAdd(t *testing.T) {
 	wg.Wait()
 }
 
-func TestSealingKeySet_ReplacedKeyOpensAfterAdd(t *testing.T) {
+func TestSealingKeySet_ReplacedKeyOpensAfterReplace(t *testing.T) {
 	oldRing := mustKeyring(t, kek("k1", 1), nil)
 	newRing := mustKeyring(t, kek("k1", 9), nil)
-	oldValue, err := oldRing.Seal("gw-a", "old")
+	oldValue, err := oldRing.Seal("gw-a", false, "old")
 	require.NoError(t, err)
-	newValue, err := newRing.Seal("gw-a", "new")
+	newValue, err := newRing.Seal("gw-a", false, "new")
 	require.NoError(t, err)
-	oldKeys, err := oldRing.KeysFor("gw-a")
+	oldKeys, err := oldRing.GatewayKeys("gw-a")
 	require.NoError(t, err)
-	newKeys, err := newRing.KeysFor("gw-a")
+	newKeys, err := newRing.GatewayKeys("gw-a")
 	require.NoError(t, err)
 
 	for range 20 {
@@ -314,7 +354,7 @@ func TestSealingKeySet_ReplacedKeyOpensAfterAdd(t *testing.T) {
 				}
 			})
 		}
-		require.NoError(t, set.Add(newKeys...))
+		require.NoError(t, set.Replace(newKeys...))
 		plain, err := set.Open("gw-a", newValue)
 		require.NoError(t, err)
 		require.Equal(t, "new", plain)
@@ -328,23 +368,16 @@ func TestSealingKeySet_ReplacedKeyOpensAfterAdd(t *testing.T) {
 func TestSnapshotSealedKIDs(t *testing.T) {
 	k1 := mustKeyring(t, kek("k1", 1), nil)
 	k2 := mustKeyring(t, kek("k2", 2), nil)
-	a, err := k1.Seal("gw-a", "x")
+	a, err := k1.Seal("gw-a", false, "x")
 	require.NoError(t, err)
-	b, err := k2.Seal("gw-a", "y")
+	b, err := k2.Seal("gw-a", false, "y")
 	require.NoError(t, err)
-	c, err := k1.Seal("gw-b", "z")
+	c, err := k1.Seal("gw-b", false, "z")
 	require.NoError(t, err)
 
 	raw := []byte(`{"api_key":"` + b + `","x":"` + a + `"}` + "\x00\x12" + c + `tgsealed1:` + `tgsealed1:bad kid:zz`)
 	assert.Equal(t, []string{"k1", "k2"}, crypto.SnapshotSealedKIDs(raw))
 	assert.Empty(t, crypto.SnapshotSealedKIDs([]byte("enc:v1:abc:def secret://x")))
-}
-
-func TestValidSealingKID(t *testing.T) {
-	assert.True(t, crypto.ValidSealingKID("2026-12.a_b"))
-	assert.False(t, crypto.ValidSealingKID(""))
-	assert.False(t, crypto.ValidSealingKID(strings.Repeat("a", 65)))
-	assert.False(t, crypto.ValidSealingKID("a:b"))
 }
 
 func TestSealingErrorsAreDistinct(t *testing.T) {
@@ -356,4 +389,19 @@ func TestSealingErrorsAreDistinct(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestSealingKeySet_ReplaceDropsRetiredKeys(t *testing.T) {
+	oldRing := mustKeyring(t, kek("k1", 1), nil)
+	newRing := mustKeyring(t, kek("k2", 2), nil)
+	set, err := crypto.NewSealingKeySet(oldRing.RootKeys()...)
+	require.NoError(t, err)
+	require.True(t, set.HasKID("k1"))
+
+	require.NoError(t, set.Replace(newRing.RootKeys()...))
+	assert.False(t, set.HasKID("k1"))
+	assert.True(t, set.HasKID("k2"))
+
+	require.ErrorIs(t, set.Replace(crypto.SealingKey{KID: "k3", Key: []byte("x"), Root: true}), crypto.ErrInvalidSealingKey)
+	assert.True(t, set.HasKID("k2"))
 }

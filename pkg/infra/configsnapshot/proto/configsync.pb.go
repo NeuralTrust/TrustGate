@@ -1626,13 +1626,16 @@ func (x *SealingKeys) GetKeys() []*SealingKey {
 }
 
 // SealingKey is one key of GetSealingKeys. A root key opens the credentials of
-// every gateway sealed under kid; a gateway key opens only gateway_id's.
+// every gateway of its class sealed under kid; a gateway key opens only
+// gateway_id's. own_plane names the class of gateways served by their own data
+// plane, whose root never leaves the control plane.
 type SealingKey struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Kid           string                 `protobuf:"bytes,1,opt,name=kid,proto3" json:"kid,omitempty"`
 	Key           []byte                 `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
 	Root          bool                   `protobuf:"varint,3,opt,name=root,proto3" json:"root,omitempty"`
 	GatewayId     string                 `protobuf:"bytes,4,opt,name=gateway_id,json=gatewayId,proto3" json:"gateway_id,omitempty"`
+	OwnPlane      bool                   `protobuf:"varint,5,opt,name=own_plane,json=ownPlane,proto3" json:"own_plane,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1693,6 +1696,13 @@ func (x *SealingKey) GetGatewayId() string {
 		return x.GatewayId
 	}
 	return ""
+}
+
+func (x *SealingKey) GetOwnPlane() bool {
+	if x != nil {
+		return x.OwnPlane
+	}
+	return false
 }
 
 type SnapshotChunk struct {
@@ -1949,14 +1959,15 @@ const file_configsync_proto_rawDesc = "" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\"9\n" +
 	"\vSealingKeys\x12*\n" +
-	"\x04keys\x18\x01 \x03(\v2\x16.snapshotpb.SealingKeyR\x04keys\"c\n" +
+	"\x04keys\x18\x01 \x03(\v2\x16.snapshotpb.SealingKeyR\x04keys\"\x80\x01\n" +
 	"\n" +
 	"SealingKey\x12\x10\n" +
 	"\x03kid\x18\x01 \x01(\tR\x03kid\x12\x10\n" +
 	"\x03key\x18\x02 \x01(\fR\x03key\x12\x12\n" +
 	"\x04root\x18\x03 \x01(\bR\x04root\x12\x1d\n" +
 	"\n" +
-	"gateway_id\x18\x04 \x01(\tR\tgatewayId\"f\n" +
+	"gateway_id\x18\x04 \x01(\tR\tgatewayId\x12\x1b\n" +
+	"\town_plane\x18\x05 \x01(\bR\bownPlane\"f\n" +
 	"\rSnapshotChunk\x124\n" +
 	"\x06header\x18\x01 \x01(\v2\x1a.snapshotpb.SnapshotHeaderH\x00R\x06header\x12\x14\n" +
 	"\x04data\x18\x02 \x01(\fH\x00R\x04dataB\t\n" +

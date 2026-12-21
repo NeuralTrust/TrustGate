@@ -88,6 +88,7 @@ type element struct {
 type gatewayFragment struct {
 	id          string
 	hosted      bool
+	sealed      bool
 	tenant      string
 	slots       [slotCount][]element
 	scoped      []byte
@@ -112,12 +113,19 @@ type Fragments struct {
 
 var _ appsnapshot.FragmentEncoder = (*Fragments)(nil)
 
-// NewFragments returns an empty fragment encoder. Its sealing options must be
-// the ones the full compile's Codec is built with, so both produce the same
-// bytes; an opener is not used.
-func NewFragments(opts ...CodecOption) *Fragments {
-	seal := newSealing(opts)
+// NewFragments returns an empty fragment encoder that leaves credentials in
+// clear, like NewCodec().
+func NewFragments() *Fragments { return newFragments(sealing{}) }
+
+// Fragments returns an empty fragment encoder that seals credentials like c,
+// so a layered compile produces the same bytes as c's full compile.
+func (c Codec) Fragments() *Fragments {
+	seal := c.sealing
 	seal.opener = nil
+	return newFragments(seal)
+}
+
+func newFragments(seal sealing) *Fragments {
 	return &Fragments{gateways: make(map[string]*gatewayFragment), globalDirty: true, sealing: seal}
 }
 
@@ -245,7 +253,7 @@ func (f *Fragments) Assemble(shared appsnapshot.SharedInputs) (appsnapshot.Assem
 		if fragment.hosted {
 			hosted = append(hosted, fragment)
 		}
-		stamp, err := encodeStamp([]*gatewayFragment{fragment}, shared.TenantCaps, revocations, playground, usage, f.sealing.sealer != nil)
+		stamp, err := encodeStamp([]*gatewayFragment{fragment}, shared.TenantCaps, revocations, playground, usage)
 		if err != nil {
 			return appsnapshot.Assembled{}, err
 		}
@@ -258,7 +266,7 @@ func (f *Fragments) Assemble(shared appsnapshot.SharedInputs) (appsnapshot.Assem
 		scoped[fragment.id] = fragment.scoped
 	}
 
-	globalStamp, err := encodeStamp(hosted, shared.TenantCaps, revocations, playground, usage, f.sealing.sealer != nil)
+	globalStamp, err := encodeStamp(hosted, shared.TenantCaps, revocations, playground, usage)
 	if err != nil {
 		return appsnapshot.Assembled{}, err
 	}
@@ -399,6 +407,7 @@ func encodeGateway(gateway gatewaydomain.Gateway, data readmodel.Data, seal seal
 	fragment := &gatewayFragment{
 		id:     gateway.ID.String(),
 		hosted: !gateway.ServedByOwnDataPlane(),
+		sealed: msg.GetCredentialsSealed(),
 		tenant: gateway.TenantID(),
 	}
 	type field struct {
@@ -470,16 +479,18 @@ func compositeKey(parts ...string) string {
 	return strings.Join(parts, keySeparator)
 }
 
-func encodeStamp(fragments []*gatewayFragment, caps map[string]ratelimitdomain.TenantCaps, revocations []readmodel.SessionRevocation, playground, usage []byte, sealed bool) (stamp, error) {
+func encodeStamp(fragments []*gatewayFragment, caps map[string]ratelimitdomain.TenantCaps, revocations []readmodel.SessionRevocation, playground, usage []byte) (stamp, error) {
 	var out stamp
 	out[slotPlaygroundKeys] = playground
 	out[slotUsageEnforcement] = usage
 
+	sealed := false
 	present := make(map[string]struct{}, len(fragments))
 	tenants := make([]string, 0, len(fragments))
 	seen := make(map[string]struct{}, len(fragments))
 	for _, fragment := range fragments {
 		present[fragment.id] = struct{}{}
+		sealed = sealed || fragment.sealed
 		if fragment.tenant == "" {
 			continue
 		}
@@ -513,7 +524,7 @@ func encodeStamp(fragments []*gatewayFragment, caps map[string]ratelimitdomain.T
 	if out[slotSessionRevocations], err = marshalDeterministic(&snapshotpb.Snapshot{SessionRevocations: msg.SessionRevocations}); err != nil {
 		return stamp{}, err
 	}
-	if out[slotCredentialsSealed], err = marshalDeterministic(&snapshotpb.Snapshot{CredentialsSealed: sealed && len(fragments) > 0}); err != nil {
+	if out[slotCredentialsSealed], err = marshalDeterministic(&snapshotpb.Snapshot{CredentialsSealed: sealed}); err != nil {
 		return stamp{}, err
 	}
 	return out, nil

@@ -257,7 +257,8 @@ func (s *Service) GetSnapshot(req *snapshotpb.GetSnapshotRequest, stream snapsho
 	if !ok {
 		return status.Error(codes.Unavailable, "no snapshot available yet")
 	}
-	if !s.servesSealed(stream.Context(), req.GetAcceptsSealedCredentials()) {
+	inClear := !s.servesSealed(stream.Context(), req.GetAcceptsSealedCredentials())
+	if inClear {
 		raw, clearVersion, err := s.clear.get(scope, version, parts)
 		if err != nil {
 			s.logger.ErrorContext(stream.Context(), "configsync: unseal snapshot for a data plane without sealed credentials",
@@ -269,7 +270,6 @@ func (s *Service) GetSnapshot(req *snapshotpb.GetSnapshotRequest, stream snapsho
 			return status.Error(codes.Unavailable, "snapshot unavailable")
 		}
 		parts, version = [][]byte{raw}, clearVersion
-		s.clear.served(stream.Context(), s.logger, "get_snapshot", scope, req.GetInstanceId(), version)
 	}
 	// Decided on the parts this call serves, before the not-modified
 	// shortcut, so a publish racing the request cannot slip past the check.
@@ -280,6 +280,9 @@ func (s *Service) GetSnapshot(req *snapshotpb.GetSnapshotRequest, stream snapsho
 	if applied := req.GetAppliedVersion(); applied != "" && applied == version {
 		header := &snapshotpb.SnapshotChunk{Payload: &snapshotpb.SnapshotChunk_Header{Header: &snapshotpb.SnapshotHeader{Version: version, NotModified: true}}}
 		return stream.Send(header)
+	}
+	if inClear {
+		s.clear.served(stream.Context(), s.logger, "get_snapshot", scope, req.GetInstanceId(), version)
 	}
 	s.compressSnapshot(stream.Context())
 	var total int64

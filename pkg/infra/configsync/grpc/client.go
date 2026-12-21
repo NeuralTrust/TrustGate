@@ -30,7 +30,6 @@ import (
 	usagedomain "github.com/NeuralTrust/TrustGate/pkg/domain/usage"
 	snapshotpb "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot/proto"
 	configsync "github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/sync"
-	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
@@ -78,10 +77,7 @@ type Client struct {
 	layered   bool
 	fragments fragmentCache
 
-	sealingKeys         SealingKeyStore
-	sealingTriedVersion string
-	sealingFetchOnce    sync.Once
-	sealingFetches      metric.Int64Counter
+	sealingKeys SealingKeyStore
 }
 
 // UsageSink receives the usage snapshots and changes the control plane

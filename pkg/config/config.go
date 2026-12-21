@@ -23,7 +23,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -1996,8 +1995,6 @@ func (cs ConfigSyncConfig) validateHeartbeat() error {
 	}
 }
 
-var configSyncSealingKeyIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-
 // SealingKeys decodes the snapshot sealing keys. current is nil when no key is
 // configured, which leaves snapshot credentials in clear; previous is nil
 // unless a rotation is in progress.
@@ -2027,8 +2024,8 @@ func (cs ConfigSyncConfig) SealingKeys() (current, previous *ConfigSyncSealingKe
 }
 
 func decodeConfigSyncSealingKey(name, value, id string) (*ConfigSyncSealingKey, error) {
-	if !configSyncSealingKeyIDPattern.MatchString(id) {
-		return nil, fmt.Errorf("%w: %s_ID is required with %s and must match [A-Za-z0-9._-]{1,64}", errors.ErrInvalidConfig, name, name)
+	if id == "" {
+		return nil, fmt.Errorf("%w: %s_ID is required with %s", errors.ErrInvalidConfig, name, name)
 	}
 	material, err := base64.StdEncoding.DecodeString(value)
 	if err != nil || len(material) != configSyncKeyBytes {

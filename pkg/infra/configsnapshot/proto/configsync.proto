@@ -42,10 +42,11 @@ service ConfigSync {
   // GetManifest.
   rpc GetFragments(GetFragmentsRequest) returns (stream FragmentChunk);
 
-  // GetSealingKeys returns the keys that open the sealed credentials of the
-  // caller's snapshot: the roots for the unscoped in-cluster data plane, only
-  // the gateway's own keys for a data plane scoped to a gateway, and none for
-  // any other scope or when the control plane does not seal.
+  // GetSealingKeys returns every key that opens the sealed credentials of the
+  // caller's snapshot: the hosted roots for the unscoped in-cluster data plane
+  // on the private listener, only the gateway's own keys for a data plane
+  // scoped to a gateway, and none for any other scope or when the control
+  // plane does not seal. The response replaces what the caller held.
   rpc GetSealingKeys(GetSealingKeysRequest) returns (SealingKeys);
 }
 
@@ -276,12 +277,15 @@ message SealingKeys {
 }
 
 // SealingKey is one key of GetSealingKeys. A root key opens the credentials of
-// every gateway sealed under kid; a gateway key opens only gateway_id's.
+// every gateway of its class sealed under kid; a gateway key opens only
+// gateway_id's. own_plane names the class of gateways served by their own data
+// plane, whose root never leaves the control plane.
 message SealingKey {
   string kid = 1;
   bytes key = 2;
   bool root = 3;
   string gateway_id = 4;
+  bool own_plane = 5;
 }
 
 message SnapshotChunk {

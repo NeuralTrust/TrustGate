@@ -21,27 +21,35 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
 
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/NeuralTrust/TrustGate/pkg/common/otelcount"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
 	configsync "github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/sync"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
 )
 
 const (
 	sealedOpenFailuresMetric = "trustgate.configsync.sealed_open_failures"
 	sealingKeysSuffix        = ".keys"
 	sealingKeysTempPattern   = ".keys-*.tmp"
+	maxKeysFileBytes         = 64 << 10
 )
 
-// ErrCorrupt reports a persisted sealing key file that cannot be
-// decrypted or decoded. The plane starts without those keys and fetches them
-// again from the control plane.
-var ErrCorrupt = errors.New("configsync: corrupt sealing key file")
+var (
+	// ErrCorrupt reports a persisted sealing key file that cannot be
+	// decrypted or decoded. The plane starts without those keys and fetches
+	// them again from the control plane.
+	ErrCorrupt = errors.New("configsync: corrupt sealing key file")
+	// ErrNotPersisted reports keys that were taken but could not be written
+	// to disk: they open snapshots now, and a restart without the control
+	// plane cannot open the last-known-good snapshot.
+	ErrNotPersisted = errors.New("configsync: sealing keys not persisted")
+)
 
 // Keys holds the keys that open the credentials the control plane
 // seals in snapshots, and persists them next to the last-known-good snapshot,
@@ -52,14 +60,13 @@ type Keys struct {
 	crypto configsync.Crypto
 	path   string
 	mu     sync.Mutex
-
-	failuresOnce sync.Once
-	failures     metric.Int64Counter
 }
 
-// New returns an empty key set persisted at lkgPath + ".keys". An empty
+// LoadKeys returns the key set persisted at lkgPath + ".keys", or an empty
+// one when there is none. A file that cannot be read back is logged and
+// dropped: the keys are fetched again from the control plane. An empty
 // lkgPath keeps the keys in memory only.
-func New(c configsync.Crypto, lkgPath string) (*Keys, error) {
+func LoadKeys(c configsync.Crypto, lkgPath string, logger *slog.Logger) (*Keys, error) {
 	set, err := crypto.NewSealingKeySet()
 	if err != nil {
 		return nil, fmt.Errorf("configsync: new sealing key set: %w", err)
@@ -68,6 +75,12 @@ func New(c configsync.Crypto, lkgPath string) (*Keys, error) {
 	if lkgPath != "" {
 		k.path = filepath.Clean(lkgPath) + sealingKeysSuffix
 	}
+	if err := k.load(); err != nil {
+		logger.Warn("config-sync: discarding persisted sealing keys",
+			slog.String("component", "configsync"),
+			slog.String("path", k.path),
+			slog.String("error", err.Error()))
+	}
 	return k, nil
 }
 
@@ -75,20 +88,26 @@ type persistedSealingKey struct {
 	KID       string `json:"kid"`
 	Key       []byte `json:"key"`
 	Root      bool   `json:"root,omitempty"`
+	OwnPlane  bool   `json:"own_plane,omitempty"`
 	GatewayID string `json:"gateway_id,omitempty"`
 }
 
-// Load reads the persisted keys. A missing file is not an error; a file that
-// cannot be read back returns ErrCorrupt and leaves the set empty.
-func (k *Keys) Load() error {
+func (k *Keys) load() error {
 	if k.path == "" || k.crypto == nil {
 		return nil
 	}
-	ciphertext, err := os.ReadFile(k.path)
+	info, err := os.Stat(k.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
+		return fmt.Errorf("configsync: stat sealing keys: %w", err)
+	}
+	if info.Size() > maxKeysFileBytes {
+		return fmt.Errorf("%w: %d bytes exceeds %d", ErrCorrupt, info.Size(), maxKeysFileBytes)
+	}
+	ciphertext, err := os.ReadFile(k.path)
+	if err != nil {
 		return fmt.Errorf("configsync: read sealing keys: %w", err)
 	}
 	raw, err := k.crypto.Decrypt(ciphertext)
@@ -101,9 +120,9 @@ func (k *Keys) Load() error {
 	}
 	keys := make([]crypto.SealingKey, 0, len(stored))
 	for _, s := range stored {
-		keys = append(keys, crypto.SealingKey{KID: s.KID, Key: s.Key, Root: s.Root, GatewayID: s.GatewayID})
+		keys = append(keys, crypto.SealingKey{KID: s.KID, Key: s.Key, Root: s.Root, OwnPlane: s.OwnPlane, GatewayID: s.GatewayID})
 	}
-	if err := k.set.Add(keys...); err != nil {
+	if err := k.set.Replace(keys...); err != nil {
 		return errors.Join(ErrCorrupt, err)
 	}
 	return nil
@@ -114,24 +133,11 @@ func (k *Keys) Load() error {
 func (k *Keys) Open(gatewayID, value string) (string, error) {
 	plain, err := k.set.Open(gatewayID, value)
 	if err != nil {
-		k.countOpenFailure(err)
+		otelcount.Add(context.Background(), "trustgate/configsync", sealedOpenFailuresMetric,
+			"Sealed snapshot credentials a data plane could not open, by reason", 1,
+			attribute.String("reason", openFailureReason(err)))
 	}
 	return plain, err
-}
-
-func (k *Keys) countOpenFailure(err error) {
-	k.failuresOnce.Do(func() {
-		if k.failures != nil {
-			return
-		}
-		if counter, cerr := otel.Meter("trustgate/configsync").Int64Counter(sealedOpenFailuresMetric,
-			metric.WithDescription("Sealed snapshot credentials a data plane could not open, by reason")); cerr == nil {
-			k.failures = counter
-		}
-	})
-	if k.failures != nil {
-		k.failures.Add(context.Background(), 1, metric.WithAttributes(attribute.String("reason", openFailureReason(err))))
-	}
 }
 
 func openFailureReason(err error) string {
@@ -156,19 +162,19 @@ func (k *Keys) Missing(kids []string) []string {
 	return out
 }
 
-// Add merges keys and persists the whole set. The keys are usable even when
-// persisting fails; the error only means a restart would have to fetch them
-// again.
-func (k *Keys) Add(keys ...crypto.SealingKey) error {
-	if len(keys) == 0 {
-		return nil
-	}
+// Replace makes keys the whole set, dropping the keys the control plane no
+// longer hands out, and persists it. An invalid key leaves the set as it
+// was. A write failure returns ErrNotPersisted with the keys already in use.
+func (k *Keys) Replace(keys ...crypto.SealingKey) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if err := k.set.Add(keys...); err != nil {
+	if err := k.set.Replace(keys...); err != nil {
 		return err
 	}
-	return k.persist()
+	if err := k.persist(); err != nil {
+		return errors.Join(ErrNotPersisted, err)
+	}
+	return nil
 }
 
 func (k *Keys) persist() error {
@@ -178,7 +184,7 @@ func (k *Keys) persist() error {
 	held := k.set.Keys()
 	stored := make([]persistedSealingKey, 0, len(held))
 	for _, s := range held {
-		stored = append(stored, persistedSealingKey{KID: s.KID, Key: s.Key, Root: s.Root, GatewayID: s.GatewayID})
+		stored = append(stored, persistedSealingKey{KID: s.KID, Key: s.Key, Root: s.Root, OwnPlane: s.OwnPlane, GatewayID: s.GatewayID})
 	}
 	raw, err := json.Marshal(stored)
 	if err != nil {
@@ -188,39 +194,5 @@ func (k *Keys) persist() error {
 	if err != nil {
 		return fmt.Errorf("configsync: encrypt sealing keys: %w", err)
 	}
-	return writeFileAtomic(k.path, sealingKeysTempPattern, ciphertext)
-}
-
-func writeFileAtomic(path, tempPattern string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("configsync: create key dir: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, tempPattern)
-	if err != nil {
-		return fmt.Errorf("configsync: create temp key file: %w", err)
-	}
-	tmpName := tmp.Name()
-	renamed := false
-	defer func() {
-		if !renamed {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("configsync: write temp key file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("configsync: sync temp key file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("configsync: close temp key file: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("configsync: rename key file: %w", err)
-	}
-	renamed = true
-	return nil
+	return configsync.WriteFileAtomic(k.path, sealingKeysTempPattern, ciphertext)
 }

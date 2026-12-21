@@ -17,14 +17,19 @@ package grpc
 import (
 	"bytes"
 	"context"
-	"github.com/NeuralTrust/TrustGate/pkg/infra/configsync/sealingkeys"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	snapshotpb "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot/proto"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/configsync/sealingkeys"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
 	configsync "github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/sync"
+	"go.opentelemetry.io/otel"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -32,8 +37,7 @@ import (
 
 type sealingServer struct {
 	snapshotpb.UnimplementedConfigSyncServer
-	keyring *crypto.SealingKeyring
-	scope   string
+	scope string
 
 	mu             sync.Mutex
 	raw            []byte
@@ -41,6 +45,13 @@ type sealingServer struct {
 	acceptedSealed []bool
 	keyCalls       atomic.Int32
 	keyFailures    atomic.Int32
+	keyring        *crypto.SealingKeyring
+}
+
+func (s *sealingServer) setKeyring(k *crypto.SealingKeyring) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keyring = k
 }
 
 func (s *sealingServer) serve(raw []byte, version string) {
@@ -66,15 +77,21 @@ func (s *sealingServer) GetSealingKeys(context.Context, *snapshotpb.GetSealingKe
 		return nil, status.Error(codes.Unavailable, "control plane restarting")
 	}
 	resp := &snapshotpb.SealingKeys{}
-	if s.keyring == nil {
+	s.mu.Lock()
+	keyring := s.keyring
+	s.mu.Unlock()
+	if keyring == nil {
 		return resp, nil
 	}
-	keys, err := s.keyring.KeysFor(s.scope)
-	if err != nil {
-		return nil, err
+	keys := keyring.RootKeys()
+	if s.scope != "" {
+		var err error
+		if keys, err = keyring.GatewayKeys(s.scope); err != nil {
+			return nil, err
+		}
 	}
 	for _, k := range keys {
-		resp.Keys = append(resp.Keys, &snapshotpb.SealingKey{Kid: k.KID, Key: k.Key, Root: k.Root, GatewayId: k.GatewayID})
+		resp.Keys = append(resp.Keys, &snapshotpb.SealingKey{Kid: k.KID, Key: k.Key, Root: k.Root, GatewayId: k.GatewayID, OwnPlane: k.OwnPlane})
 	}
 	return resp, nil
 }
@@ -87,7 +104,7 @@ func (s *sealingServer) accepted() []bool {
 
 func sealingTestKeyring(t *testing.T, id string) *crypto.SealingKeyring {
 	t.Helper()
-	k, err := crypto.NewSealingKeyring(&crypto.SealingKEK{ID: id, Material: bytes.Repeat([]byte{id[0]}, 32)}, nil)
+	k, err := crypto.NewSealingKeyring(crypto.SealingKEK{ID: id, Material: bytes.Repeat([]byte{id[0]}, 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +113,7 @@ func sealingTestKeyring(t *testing.T, id string) *crypto.SealingKeyring {
 
 func sealedBlob(t *testing.T, k *crypto.SealingKeyring, gatewayID string) []byte {
 	t.Helper()
-	sealed, err := k.Seal(gatewayID, "upstream-secret")
+	sealed, err := k.Seal(gatewayID, true, "upstream-secret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,48 +148,141 @@ func TestClientFetchesSealingKeysForUnknownKIDs(t *testing.T) {
 	}
 }
 
-func TestClientFetchesSealingKeysAtMostOncePerVersion(t *testing.T) {
+func TestClientAsksAgainWhileAKeyIsStillMissing(t *testing.T) {
 	t.Parallel()
 	cp := sealingTestKeyring(t, "k1")
-	srv := &sealingServer{}
+	srv := &sealingServer{scope: "gw-a"}
 	srv.serve(sealedBlob(t, cp, "gw-a"), "v1")
 	lis, _ := newBufServer(t, srv)
 	client := dialClient(t, lis, "dp-1")
 	client.SetSealingKeys(newTestSealingKeys(t, nil, ""))
 
-	for range 3 {
+	for range 2 {
 		if _, _, _, err := client.Fetch(context.Background(), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := srv.keyCalls.Load(); got != 1 {
-		t.Fatalf("GetSealingKeys called %d times for one version, want 1", got)
+	if got := srv.keyCalls.Load(); got != 2 {
+		t.Fatalf("GetSealingKeys called %d times while the replica lacks the key, want 2", got)
 	}
-	srv.serve(sealedBlob(t, cp, "gw-a"), "v2")
+	srv.setKeyring(cp)
+	for range 2 {
+		if _, _, _, err := client.Fetch(context.Background(), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := srv.keyCalls.Load(); got != 3 {
+		t.Fatalf("GetSealingKeys called %d times, want 3: once more, then none once the key is held", got)
+	}
+}
+
+func TestClientRecoverDecodeReplacesKeysThatDoNotOpen(t *testing.T) {
+	t.Parallel()
+	stale := sealingTestKeyring(t, "k1")
+	staleKeys, err := stale.GatewayKeys("gw-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := crypto.NewSealingKeyring(crypto.SealingKEK{ID: "k1", Material: bytes.Repeat([]byte{9}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &sealingServer{scope: "gw-a", keyring: cp}
+	lis, _ := newBufServer(t, srv)
+	client := dialClient(t, lis, "dp-1")
+	keys := newTestSealingKeys(t, nil, "")
+	if err := keys.Replace(staleKeys...); err != nil {
+		t.Fatal(err)
+	}
+	client.SetSealingKeys(keys)
+
+	sealed, err := cp.Seal("gw-a", true, "upstream-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, openErr := keys.Open("gw-a", sealed)
+	if !errors.Is(openErr, crypto.ErrSealedOpen) {
+		t.Fatalf("stale keys: err = %v, want ErrSealedOpen", openErr)
+	}
+	if client.RecoverDecode(context.Background(), errors.New("unrelated")) {
+		t.Fatal("RecoverDecode acted on an error that is not about sealing keys")
+	}
+	if srv.keyCalls.Load() != 0 {
+		t.Fatal("RecoverDecode fetched keys for an unrelated error")
+	}
+	if !client.RecoverDecode(context.Background(), fmt.Errorf("decode: %w", openErr)) {
+		t.Fatal("RecoverDecode did not refresh the keys")
+	}
+	if plain, err := keys.Open("gw-a", sealed); err != nil || plain != "upstream-secret" {
+		t.Fatalf("Open after RecoverDecode = %q, %v", plain, err)
+	}
+}
+
+func TestClientCountsAPersistFailureApartFromAFetchError(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(provider)
+	t.Cleanup(func() {
+		otel.SetMeterProvider(previous)
+		_ = provider.Shutdown(context.Background())
+	})
+	dir := filepath.Join(t.TempDir(), "readonly")
+	if err := os.Mkdir(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	lkgCrypto, err := configsync.NewAESGCMCrypto(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := sealingTestKeyring(t, "k1")
+	srv := &sealingServer{keyring: cp, scope: "gw-a"}
+	srv.serve(sealedBlob(t, cp, "gw-a"), "v1")
+	lis, _ := newBufServer(t, srv)
+	client := dialClient(t, lis, "dp-1")
+	keys := newTestSealingKeys(t, lkgCrypto, filepath.Join(dir, "snapshot.lkg"))
+	client.SetSealingKeys(keys)
+
 	if _, _, _, err := client.Fetch(context.Background(), ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := srv.keyCalls.Load(); got != 2 {
-		t.Fatalf("GetSealingKeys called %d times after a new version, want 2", got)
+	if missing := keys.Missing([]string{"k1"}); len(missing) != 0 {
+		t.Fatalf("keys not in use after a persist failure: %v", missing)
+	}
+	if got := counterSums(t, reader, sealingKeysFetchedMetric, "outcome"); got["persist_error"] != 1 || got["error"] != 0 {
+		t.Fatalf("fetch outcomes = %v, want persist_error and no error", got)
+	}
+}
+
+func TestClientIgnoresANilKeyStore(t *testing.T) {
+	t.Parallel()
+	srv := &sealingServer{}
+	srv.serve([]byte(`{}`), "v1")
+	lis, _ := newBufServer(t, srv)
+	client := dialClient(t, lis, "dp-1")
+	var keys *sealingkeys.Keys
+	client.SetSealingKeys(keys)
+	if client.acceptsSealed() {
+		t.Fatal("a nil key store announced accepts_sealed_credentials")
 	}
 }
 
 func TestClientRetriesSealingKeysAfterAFailedFetch(t *testing.T) {
-	t.Parallel()
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
-	counter, err := provider.Meter("configsync").Int64Counter(sealingKeysFetchedMetric)
-	if err != nil {
-		t.Fatal(err)
-	}
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(provider)
+	t.Cleanup(func() {
+		otel.SetMeterProvider(previous)
+		_ = provider.Shutdown(context.Background())
+	})
 	cp := sealingTestKeyring(t, "k1")
 	srv := &sealingServer{keyring: cp, scope: "gw-a"}
 	srv.keyFailures.Store(1)
 	srv.serve(sealedBlob(t, cp, "gw-a"), "v1")
 	lis, _ := newBufServer(t, srv)
 	client := dialClient(t, lis, "dp-1")
-	client.sealingFetches = counter
 	keys := newTestSealingKeys(t, nil, "")
 	client.SetSealingKeys(keys)
 
@@ -233,7 +343,7 @@ func TestOldAndNewDataPlanesAgainstASealingControlPlane(t *testing.T) {
 	src.set(sealed, "v-sealed")
 	unsealer := &fakeUnsealer{}
 	lis, _ := newBufServer(t, NewService(NewHub(discardLogger(), nil), src, discardLogger(), nil,
-		WithClearVariants(unsealer), WithSealing(cp)))
+		WithSealing(cp, unsealer)))
 
 	old := dialClient(t, lis, "dp-old")
 	raw, _, _, err := old.Fetch(context.Background(), "")
@@ -261,7 +371,7 @@ func TestOldAndNewDataPlanesAgainstASealingControlPlane(t *testing.T) {
 
 func newTestSealingKeys(t *testing.T, c configsync.Crypto, lkgPath string) *sealingkeys.Keys {
 	t.Helper()
-	k, err := sealingkeys.New(c, lkgPath)
+	k, err := sealingkeys.LoadKeys(c, lkgPath, discardLogger())
 	if err != nil {
 		t.Fatal(err)
 	}

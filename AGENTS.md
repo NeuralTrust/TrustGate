@@ -328,18 +328,22 @@ plane, every credential in the snapshot (registry, auth, consumer embedding,
 gateway exporter and policy plugin credential paths, all from one slot list in
 `pkg/app/secretref`) is sealed as `tgsealed1:<kid>:<base64url>` with a key
 derived for the gateway that owns it, and the snapshot is marked
-`credentials_sealed`. Sealing is deterministic, so versions and fragment
-digests stay stable. A data plane sends `accepts_sealed_credentials` in
-`Hello`, `GetSnapshot` and `GetManifest`, fetches the keys of its scope with
-`GetSealingKeys` when a snapshot names a key id it lacks, keeps them at
-`CONFIG_SYNC_LKG_PATH` + `.keys` encrypted with `CONFIG_SYNC_LKG_KEY`, and
-opens the snapshot once on decode: requests never decrypt, and the LKG stays
-sealed. A snapshot it cannot open is refused and the current one kept. A data
-plane without the capability, or with a scope that is not a gateway, gets an
-unsealed copy through `GetSnapshot` and `Unimplemented` on `GetManifest`.
-Without the key snapshots are compiled exactly as before. Rotate by moving the
-current key to `CONFIG_SYNC_SEALING_KEY_PREVIOUS*` and setting a new one; drop
-the previous key once every data plane has converged.
+`credentials_sealed` when at least one value was sealed. Hosted gateways derive
+from the hosted root, hybrid and dedicated ones (and credentials of a gateway
+the snapshot lacks) from the own-plane root. Sealing is deterministic, so
+versions and fragment digests stay stable. A data plane sends
+`accepts_sealed_credentials` in `Hello`, `GetSnapshot` and `GetManifest`,
+fetches its keys with `GetSealingKeys` when a snapshot names a key id it lacks
+or a decode fails to open, replaces the keys it held with the answer, keeps
+them at `CONFIG_SYNC_LKG_PATH` + `.keys` encrypted with `CONFIG_SYNC_LKG_KEY`,
+and opens the snapshot once on decode: requests never decrypt, and the LKG
+stays sealed. A snapshot it cannot open is refused and the current one kept.
+The shared token gets the hosted roots on the private listener only; on the
+public listener, and for a data plane without the capability or a scope that
+is not a gateway, `GetSnapshot` serves an unsealed copy and `GetManifest`
+answers `Unimplemented`. Without the key snapshots are compiled exactly as
+before. Rotation, rollout and rollback order:
+[`docs/architecture/README.md`](docs/architecture/README.md).
 
 **Vault on Redis (DB-less MCP):** `vaultrepo.NewRedisRepository` instead of
 Postgres. Key `vault:{gatewayID}:{principalSub}:{provider}`; `Find` miss →

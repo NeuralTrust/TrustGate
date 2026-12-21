@@ -168,6 +168,15 @@ func TestSealedCredentials_E2E(t *testing.T) {
 	AttachRegistry(t, gatewayA, consumerA, registryA)
 	apiKey := createAndAttachAPIKey(t, gatewayA, consumerA)
 	path := chatCompletionsPath(t, consumerA)
+	policySecret := "sk-sealed-policy-" + uuid.NewString()
+	CreatePolicy(t, gatewayA, map[string]any{
+		"name": uniqueName("sealed-cache"), "slug": "semantic_cache", "enabled": true, "priority": 0,
+		"settings": map[string]any{
+			"similarity_threshold": 0.85,
+			"ttl":                  "10m",
+			"embedding":            map[string]any{"provider": "openai", "model": "text-embedding-3-small", "api_key": policySecret},
+		},
+	})
 
 	gatewayB := CreateGateway(t, sealedGatewayPayload("otlp-sealed-b-"+uuid.NewString()))
 	CreateRegistry(t, gatewayB, dblessBackendPayload(uniqueName("be"), upstream.server.URL, secretB))
@@ -187,6 +196,7 @@ func TestSealedCredentials_E2E(t *testing.T) {
 		}, 30*time.Second, 500*time.Millisecond, "the sealing admin never compiled gateway A")
 		require.NotContains(t, string(raw), secretA)
 		require.NotContains(t, string(raw), exporterSecret)
+		require.NotContains(t, string(raw), policySecret)
 		require.Contains(t, string(raw), "tgsealed1:k1:")
 	})
 
@@ -194,6 +204,7 @@ func TestSealedCredentials_E2E(t *testing.T) {
 		raw := pullWireSnapshot(t, client, tokenA, false)
 		require.Contains(t, string(raw), secretA)
 		require.Contains(t, string(raw), exporterSecret)
+		require.Contains(t, string(raw), policySecret)
 		require.NotContains(t, string(raw), "tgsealed1:")
 	})
 
@@ -205,7 +216,7 @@ func TestSealedCredentials_E2E(t *testing.T) {
 		for _, k := range resp.GetKeys() {
 			require.False(t, k.GetRoot(), "a gateway-scoped plane must never get a root key")
 			require.Equal(t, gatewayA, k.GetGatewayId())
-			keys = append(keys, crypto.SealingKey{KID: k.GetKid(), Key: k.GetKey(), GatewayID: k.GetGatewayId()})
+			keys = append(keys, crypto.SealingKey{KID: k.GetKid(), Key: k.GetKey(), OwnPlane: k.GetOwnPlane(), GatewayID: k.GetGatewayId()})
 		}
 		set, err := crypto.NewSealingKeySet(keys...)
 		require.NoError(t, err)
@@ -221,13 +232,19 @@ func TestSealedCredentials_E2E(t *testing.T) {
 			require.Error(t, err, "a value of gateway B opened as gateway A's")
 		}
 
-		opened := false
+		opened, openedPolicy := false, false
 		for _, v := range sealedValuePattern.FindAllString(string(pullWireSnapshot(t, client, tokenA, true)), -1) {
-			if plain, err := set.Open(gatewayA, v); err == nil && plain == secretA {
+			plain, err := set.Open(gatewayA, v)
+			require.NoError(t, err, "gateway A's keys failed to open one of its own values")
+			if plain == secretA {
 				opened = true
+			}
+			if plain == policySecret {
+				openedPolicy = true
 			}
 		}
 		require.True(t, opened, "gateway A's keys never opened its own registry key")
+		require.True(t, openedPolicy, "gateway A's keys never opened its policy credential")
 	})
 
 	port := GlobalConfig.Server.ProxyPort + 150
@@ -247,6 +264,7 @@ func TestSealedCredentials_E2E(t *testing.T) {
 		}, 15*time.Second, 200*time.Millisecond, "the data plane never persisted its LKG")
 		lkg := decryptLKGFile(t, lkgPath)
 		require.NotContains(t, string(lkg), secretA)
+		require.NotContains(t, string(lkg), policySecret)
 		require.NotContains(t, string(lkg), exporterSecret)
 		require.Contains(t, string(lkg), "tgsealed1:k1:")
 		_, err := os.Stat(lkgPath + ".keys")

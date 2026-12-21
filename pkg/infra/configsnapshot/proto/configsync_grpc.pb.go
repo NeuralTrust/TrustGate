@@ -64,10 +64,11 @@ type ConfigSyncClient interface {
 	// fails the call with NOT_FOUND; the data plane then starts again from
 	// GetManifest.
 	GetFragments(ctx context.Context, in *GetFragmentsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[FragmentChunk], error)
-	// GetSealingKeys returns the keys that open the sealed credentials of the
-	// caller's snapshot: the roots for the unscoped in-cluster data plane, only
-	// the gateway's own keys for a data plane scoped to a gateway, and none for
-	// any other scope or when the control plane does not seal.
+	// GetSealingKeys returns every key that opens the sealed credentials of the
+	// caller's snapshot: the hosted roots for the unscoped in-cluster data plane
+	// on the private listener, only the gateway's own keys for a data plane
+	// scoped to a gateway, and none for any other scope or when the control
+	// plane does not seal. The response replaces what the caller held.
 	GetSealingKeys(ctx context.Context, in *GetSealingKeysRequest, opts ...grpc.CallOption) (*SealingKeys, error)
 }
 
@@ -174,10 +175,11 @@ type ConfigSyncServer interface {
 	// fails the call with NOT_FOUND; the data plane then starts again from
 	// GetManifest.
 	GetFragments(*GetFragmentsRequest, grpc.ServerStreamingServer[FragmentChunk]) error
-	// GetSealingKeys returns the keys that open the sealed credentials of the
-	// caller's snapshot: the roots for the unscoped in-cluster data plane, only
-	// the gateway's own keys for a data plane scoped to a gateway, and none for
-	// any other scope or when the control plane does not seal.
+	// GetSealingKeys returns every key that opens the sealed credentials of the
+	// caller's snapshot: the hosted roots for the unscoped in-cluster data plane
+	// on the private listener, only the gateway's own keys for a data plane
+	// scoped to a gateway, and none for any other scope or when the control
+	// plane does not seal. The response replaces what the caller held.
 	GetSealingKeys(context.Context, *GetSealingKeysRequest) (*SealingKeys, error)
 	mustEmbedUnimplementedConfigSyncServer()
 }

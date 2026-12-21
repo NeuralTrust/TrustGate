@@ -46,11 +46,36 @@ gateway. The private listener also accepts the shared Config Sync token and
 tenant-scoped tokens.
 
 With `CONFIG_SYNC_SEALING_KEY` set, the admin plane seals every credential in
-the snapshot with a key derived for the gateway that owns it. A data plane that
-sends `accepts_sealed_credentials` fetches its keys with `GetSealingKeys`: the
-shared token gets the roots that open every gateway, a gateway-scoped token
-only its gateway's keys, any other scope none. Older data planes get an
-unsealed copy through `GetSnapshot`.
+the snapshot with a key derived for the gateway that owns it. Each key id has
+two roots: the hosted root derives the keys of gateways served by the shared
+SaaS planes, the own-plane root those of hybrid and dedicated gateways (and of
+any credential whose gateway the snapshot does not carry). A data plane that
+sends `accepts_sealed_credentials` fetches its keys with `GetSealingKeys`, and
+each answer replaces the keys it held:
+
+| Caller | Keys |
+|---|---|
+| Shared token, private listener | hosted roots: open every hosted gateway, never a hybrid or dedicated one |
+| Shared token, public listener | `PermissionDenied`; its snapshots are served unsealed |
+| Gateway-scoped instance token | that gateway's keys of both classes |
+| Any other scope | none |
+
+Older data planes get an unsealed copy through `GetSnapshot` and
+`Unimplemented` on `GetManifest`, so they lose layered pull while sealing is
+on. The sealing key lives only in the admin secret; a data plane that has it
+set logs a warning and ignores it.
+
+Rollout and rollback:
+
+- During a key rollout the admin replicas disagree on the snapshot version
+  until all of them restart with the same key; restart them together.
+- To roll back to an image without sealing, first unset
+  `CONFIG_SYNC_SEALING_KEY`, wait for one compile plus
+  `CONFIG_SYNC_ADMIN_LKG_PERSIST_INTERVAL`, then roll the image back. Persisted
+  admin snapshots that hold sealed values carry a key id an older image
+  rejects, so it compiles instead of serving them.
+- Rotate by moving the current key to `CONFIG_SYNC_SEALING_KEY_PREVIOUS*` and
+  setting a new id; drop the previous key once every data plane has converged.
 
 ## Repository layout
 
