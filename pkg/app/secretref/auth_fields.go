@@ -16,12 +16,35 @@ package secretref
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/auth"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/secretref"
 )
+
+var authFields = []credentialField[*auth.Auth]{
+	{path: []string{"config", "oauth2", "client_secret"}, at: func(a *auth.Auth) *string {
+		if a.Config.OAuth2 == nil {
+			return nil
+		}
+		return &a.Config.OAuth2.ClientSecret
+	}},
+	{path: []string{"config", "oauth2", "exchange_client_secret"}, at: func(a *auth.Auth) *string {
+		if a.Config.OAuth2 == nil {
+			return nil
+		}
+		return &a.Config.OAuth2.ExchangeClientSecret
+	}},
+}
+
+func authHosts(c *auth.OAuth2Config, key string) []string {
+	if key == "client_secret" {
+		return hostList(c.TokenURL, c.IntrospectionURL)
+	}
+	return hostList(c.TokenURL)
+}
 
 // AuthRefs lists the identity provider secrets of a that hold a reference or
 // embed one, and where a sends them: the provider's issuer and endpoints.
@@ -32,22 +55,66 @@ func AuthRefs(a *auth.Auth) EntityRefs {
 		return refs
 	}
 	refs.Destination = strings.Join([]string{c.Issuer, c.TokenURL, c.AuthorizeURL, c.IntrospectionURL, c.UserInfoURL, c.JWKSURL}, "\x00")
-	for _, f := range []struct {
-		key, value string
-		hosts      []string
-	}{
-		{"client_secret", c.ClientSecret, hostList(c.TokenURL, c.IntrospectionURL)},
-		{"exchange_client_secret", c.ExchangeClientSecret, hostList(c.TokenURL)},
-	} {
-		path := []string{"config", "oauth2", f.key}
+	for _, f := range authFields {
+		value := *f.at(a)
+		path := slices.Clone(f.path)
 		switch {
-		case domain.IsRef(f.value):
-			refs.Uses = append(refs.Uses, Use{Path: path, Raw: f.value, Hosts: f.hosts})
-		case domain.ContainsRef(f.value):
-			refs.Embedded = append(refs.Embedded, Use{Path: path, Raw: f.value})
+		case domain.IsRef(value):
+			refs.Uses = append(refs.Uses, Use{Path: path, Raw: value, Hosts: authHosts(c, path[len(path)-1])})
+		case domain.ContainsRef(value):
+			refs.Embedded = append(refs.Embedded, Use{Path: path, Raw: value})
 		}
 	}
 	return refs.owned()
+}
+
+func copyAuth(a *auth.Auth) *auth.Auth {
+	cp := *a
+	if a.Config.OAuth2 != nil {
+		cfg := *a.Config.OAuth2
+		cp.Config.OAuth2 = &cfg
+	}
+	return &cp
+}
+
+func setAuthField(a *auth.Auth, key, value string) {
+	for _, f := range authFields {
+		if f.path[len(f.path)-1] == key {
+			if v := f.at(a); v != nil {
+				*v = value
+			}
+			return
+		}
+	}
+}
+
+// MapAuthCredentials returns a with fn applied to every identity provider
+// secret it holds. Empty values and values that are or embed a reference are
+// left as they are. a is never modified: the result is a copy when anything
+// changed, and a itself otherwise.
+func MapAuthCredentials(a *auth.Auth, fn CredentialFunc) (*auth.Auth, error) {
+	if a == nil {
+		return nil, nil
+	}
+	var out *auth.Auth
+	for _, f := range authFields {
+		v := f.at(a)
+		if v == nil || !mappable(*v) {
+			continue
+		}
+		mapped, err := fn(*v)
+		if err != nil {
+			return nil, err
+		}
+		if out == nil {
+			out = copyAuth(a)
+		}
+		*f.at(out) = mapped
+	}
+	if out == nil {
+		return a, nil
+	}
+	return out, nil
 }
 
 // GatewayAuths returns auths with every one whose identity provider secrets
@@ -78,19 +145,10 @@ func GatewayAuths(ctx context.Context, r ValuesResolver, gatewayID ids.GatewayID
 	copied := map[int]bool{}
 	for i, o := range owners {
 		if !copied[o.index] {
-			cp := *auths[o.index]
-			cfg := *cp.Config.OAuth2
-			cp.Config.OAuth2 = &cfg
-			out[o.index] = &cp
+			out[o.index] = copyAuth(auths[o.index])
 			copied[o.index] = true
 		}
-		cfg := out[o.index].Config.OAuth2
-		switch o.key {
-		case "client_secret":
-			cfg.ClientSecret = resolved[i].Value
-		case "exchange_client_secret":
-			cfg.ExchangeClientSecret = resolved[i].Value
-		}
+		setAuthField(out[o.index], o.key, resolved[i].Value)
 	}
 	return out
 }
