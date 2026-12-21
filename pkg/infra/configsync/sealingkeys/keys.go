@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package configsync
+// Package sealingkeys keeps the keys a data plane uses to open the credentials
+// the control plane seals in config-sync snapshots.
+package sealingkeys
 
 import (
 	"context"
@@ -24,6 +26,7 @@ import (
 	"sync"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
+	configsync "github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/sync"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -35,18 +38,18 @@ const (
 	sealingKeysTempPattern   = ".keys-*.tmp"
 )
 
-// ErrSealingKeysCorrupt reports a persisted sealing key file that cannot be
+// ErrCorrupt reports a persisted sealing key file that cannot be
 // decrypted or decoded. The plane starts without those keys and fetches them
 // again from the control plane.
-var ErrSealingKeysCorrupt = errors.New("configsync: corrupt sealing key file")
+var ErrCorrupt = errors.New("configsync: corrupt sealing key file")
 
-// SealingKeys holds the keys that open the credentials the control plane
+// Keys holds the keys that open the credentials the control plane
 // seals in snapshots, and persists them next to the last-known-good snapshot,
 // encrypted like it, so a restart without the control plane can still open
 // the snapshot it restores. It is safe for concurrent use.
-type SealingKeys struct {
+type Keys struct {
 	set    *crypto.SealingKeySet
-	crypto Crypto
+	crypto configsync.Crypto
 	path   string
 	mu     sync.Mutex
 
@@ -54,15 +57,18 @@ type SealingKeys struct {
 	failures     metric.Int64Counter
 }
 
-// NewSealingKeys returns an empty key set persisted at lkgPath + ".keys".
-// An empty lkgPath keeps the keys in memory only.
-func NewSealingKeys(c Crypto, lkgPath string) *SealingKeys {
-	set, _ := crypto.NewSealingKeySet()
-	k := &SealingKeys{set: set, crypto: c}
+// New returns an empty key set persisted at lkgPath + ".keys". An empty
+// lkgPath keeps the keys in memory only.
+func New(c configsync.Crypto, lkgPath string) (*Keys, error) {
+	set, err := crypto.NewSealingKeySet()
+	if err != nil {
+		return nil, fmt.Errorf("configsync: new sealing key set: %w", err)
+	}
+	k := &Keys{set: set, crypto: c}
 	if lkgPath != "" {
 		k.path = filepath.Clean(lkgPath) + sealingKeysSuffix
 	}
-	return k
+	return k, nil
 }
 
 type persistedSealingKey struct {
@@ -73,8 +79,8 @@ type persistedSealingKey struct {
 }
 
 // Load reads the persisted keys. A missing file is not an error; a file that
-// cannot be read back returns ErrSealingKeysCorrupt and leaves the set empty.
-func (k *SealingKeys) Load() error {
+// cannot be read back returns ErrCorrupt and leaves the set empty.
+func (k *Keys) Load() error {
 	if k.path == "" || k.crypto == nil {
 		return nil
 	}
@@ -87,25 +93,25 @@ func (k *SealingKeys) Load() error {
 	}
 	raw, err := k.crypto.Decrypt(ciphertext)
 	if err != nil {
-		return errors.Join(ErrSealingKeysCorrupt, fmt.Errorf("configsync: decrypt sealing keys: %w", err))
+		return errors.Join(ErrCorrupt, fmt.Errorf("configsync: decrypt sealing keys: %w", err))
 	}
 	var stored []persistedSealingKey
 	if err := json.Unmarshal(raw, &stored); err != nil {
-		return errors.Join(ErrSealingKeysCorrupt, fmt.Errorf("configsync: decode sealing keys: %w", err))
+		return errors.Join(ErrCorrupt, fmt.Errorf("configsync: decode sealing keys: %w", err))
 	}
 	keys := make([]crypto.SealingKey, 0, len(stored))
 	for _, s := range stored {
 		keys = append(keys, crypto.SealingKey{KID: s.KID, Key: s.Key, Root: s.Root, GatewayID: s.GatewayID})
 	}
 	if err := k.set.Add(keys...); err != nil {
-		return errors.Join(ErrSealingKeysCorrupt, err)
+		return errors.Join(ErrCorrupt, err)
 	}
 	return nil
 }
 
 // Open returns the plaintext of a sealed value of gatewayID and any other
 // value unchanged.
-func (k *SealingKeys) Open(gatewayID, value string) (string, error) {
+func (k *Keys) Open(gatewayID, value string) (string, error) {
 	plain, err := k.set.Open(gatewayID, value)
 	if err != nil {
 		k.countOpenFailure(err)
@@ -113,7 +119,7 @@ func (k *SealingKeys) Open(gatewayID, value string) (string, error) {
 	return plain, err
 }
 
-func (k *SealingKeys) countOpenFailure(err error) {
+func (k *Keys) countOpenFailure(err error) {
 	k.failuresOnce.Do(func() {
 		if k.failures != nil {
 			return
@@ -140,7 +146,7 @@ func openFailureReason(err error) string {
 }
 
 // Missing returns the key ids in kids that no held key covers.
-func (k *SealingKeys) Missing(kids []string) []string {
+func (k *Keys) Missing(kids []string) []string {
 	var out []string
 	for _, kid := range kids {
 		if !k.set.HasKID(kid) {
@@ -153,7 +159,7 @@ func (k *SealingKeys) Missing(kids []string) []string {
 // Add merges keys and persists the whole set. The keys are usable even when
 // persisting fails; the error only means a restart would have to fetch them
 // again.
-func (k *SealingKeys) Add(keys ...crypto.SealingKey) error {
+func (k *Keys) Add(keys ...crypto.SealingKey) error {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -165,7 +171,7 @@ func (k *SealingKeys) Add(keys ...crypto.SealingKey) error {
 	return k.persist()
 }
 
-func (k *SealingKeys) persist() error {
+func (k *Keys) persist() error {
 	if k.path == "" || k.crypto == nil {
 		return nil
 	}

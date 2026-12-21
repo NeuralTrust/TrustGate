@@ -111,11 +111,14 @@ func (Codec) VersionParts(parts ...[]byte) string {
 }
 
 func toProto(data readmodel.Data, seal sealing) (*snapshotpb.Snapshot, error) {
-	data, err := seal.seal(data)
-	if err != nil {
-		return nil, err
+	var err error
+	sealed := seal.sealer != nil && len(data.Gateways) > 0
+	if sealed {
+		if data, err = seal.seal(data); err != nil {
+			return nil, err
+		}
 	}
-	msg := &snapshotpb.Snapshot{Version: data.Version, CredentialsSealed: seal.sealer != nil && len(data.Gateways) > 0}
+	msg := &snapshotpb.Snapshot{Version: data.Version, CredentialsSealed: sealed}
 	owners := registryOwners(data.Registries)
 	consumers := admitConsumers(data.Consumers, admissionEncode, func(i int) error {
 		return validateConsumerSmartRouting(&data.Consumers[i], owners)

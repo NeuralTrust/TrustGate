@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package configsync
+package sealingkeys
 
 import (
 	"bytes"
@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/crypto"
+	configsync "github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/sync"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -37,9 +38,9 @@ func testSealingKeyring(t *testing.T, id string) *crypto.SealingKeyring {
 	return k
 }
 
-func testLKGCrypto(t *testing.T) Crypto {
+func testLKGCrypto(t *testing.T) configsync.Crypto {
 	t.Helper()
-	c, err := NewAESGCMCrypto(bytes.Repeat([]byte{7}, 32))
+	c, err := configsync.NewAESGCMCrypto(bytes.Repeat([]byte{7}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func TestSealingKeysPersistAndReload(t *testing.T) {
 	lkgPath := filepath.Join(t.TempDir(), "snapshot.lkg")
 	c := testLKGCrypto(t)
 
-	held := NewSealingKeys(c, lkgPath)
+	held := mustNew(t, c, lkgPath)
 	if got := held.Missing([]string{"k1"}); len(got) != 1 {
 		t.Fatalf("Missing = %v, want [k1]", got)
 	}
@@ -88,7 +89,7 @@ func TestSealingKeysPersistAndReload(t *testing.T) {
 		}
 	}
 
-	reloaded := NewSealingKeys(c, lkgPath)
+	reloaded := mustNew(t, c, lkgPath)
 	if err := reloaded.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,7 @@ func TestSealingKeysLoad(t *testing.T) {
 		wantErr error
 	}{
 		{name: "missing file is empty"},
-		{name: "undecryptable file", file: []byte("not a ciphertext at all"), wantErr: ErrSealingKeysCorrupt},
+		{name: "undecryptable file", file: []byte("not a ciphertext at all"), wantErr: ErrCorrupt},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -127,7 +128,7 @@ func TestSealingKeysLoad(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			keys := NewSealingKeys(testLKGCrypto(t), lkgPath)
+			keys := mustNew(t, testLKGCrypto(t), lkgPath)
 			err := keys.Load()
 			if tt.wantErr == nil && err != nil {
 				t.Fatalf("Load: %v", err)
@@ -149,7 +150,7 @@ func TestSealingKeysWithoutPathStayInMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	held := NewSealingKeys(testLKGCrypto(t), "")
+	held := mustNew(t, testLKGCrypto(t), "")
 	if err := held.Add(keys...); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +187,7 @@ func TestSealingKeysCountOpenFailuresByReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := NewSealingKeys(nil, "")
+	keys := mustNew(t, nil, "")
 	keys.failures = counter
 	if err := keys.Add(roots...); err != nil {
 		t.Fatal(err)
@@ -230,4 +231,13 @@ func TestSealingKeysCountOpenFailuresByReason(t *testing.T) {
 	if len(got) != len(want) || got["unknown_kid"] != 1 || got["wrong_gateway"] != 1 || got["corrupt"] != 1 {
 		t.Fatalf("open failures = %v, want %v", got, want)
 	}
+}
+
+func mustNew(t *testing.T, c configsync.Crypto, lkgPath string) *Keys {
+	t.Helper()
+	k, err := New(c, lkgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
 }

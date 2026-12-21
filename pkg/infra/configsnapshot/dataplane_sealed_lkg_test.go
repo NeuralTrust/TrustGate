@@ -17,6 +17,7 @@ package configsnapshot
 import (
 	"bytes"
 	"errors"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/configsync/sealingkeys"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,12 +45,12 @@ func TestDataPlaneRestoresSealedLKGWithPersistedKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dataPlane := func(keys *configsync.SealingKeys) *configsync.LKGStore[*readmodel.Snapshot] {
+	dataPlane := func(keys *sealingkeys.Keys) *configsync.LKGStore[*readmodel.Snapshot] {
 		codec := NewCodec(WithCredentialOpener(keys), WithPolicyCredentialPaths(policyPaths))
 		return configsync.NewLKGStore(lkgCrypto, codec, lkgPath)
 	}
 
-	running := configsync.NewSealingKeys(lkgCrypto, lkgPath)
+	running := newDataPlaneKeys(t, lkgCrypto, lkgPath)
 	if err := running.Add(gatewayKeys...); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestDataPlaneRestoresSealedLKGWithPersistedKeys(t *testing.T) {
 		t.Fatal("the decrypted last-known-good snapshot holds a credential in clear")
 	}
 
-	restarted := configsync.NewSealingKeys(lkgCrypto, lkgPath)
+	restarted := newDataPlaneKeys(t, lkgCrypto, lkgPath)
 	if err := restarted.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -92,11 +93,20 @@ func TestDataPlaneRestoresSealedLKGWithPersistedKeys(t *testing.T) {
 	if err := os.Remove(lkgPath + ".keys"); err != nil {
 		t.Fatal(err)
 	}
-	keyless := configsync.NewSealingKeys(lkgCrypto, lkgPath)
+	keyless := newDataPlaneKeys(t, lkgCrypto, lkgPath)
 	if err := keyless.Load(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := dataPlane(keyless).Load(); !errors.Is(err, ErrSealedCredentialUnavailable) {
 		t.Fatalf("restore without keys: err = %v, want ErrSealedCredentialUnavailable", err)
 	}
+}
+
+func newDataPlaneKeys(t *testing.T, c configsync.Crypto, lkgPath string) *sealingkeys.Keys {
+	t.Helper()
+	k, err := sealingkeys.New(c, lkgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
 }

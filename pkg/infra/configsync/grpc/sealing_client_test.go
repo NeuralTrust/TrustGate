@@ -17,6 +17,7 @@ package grpc
 import (
 	"bytes"
 	"context"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/configsync/sealingkeys"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -109,7 +110,7 @@ func TestClientFetchesSealingKeysForUnknownKIDs(t *testing.T) {
 	srv.serve(sealedBlob(t, cp, "gw-a"), "v1")
 	lis, _ := newBufServer(t, srv)
 	client := dialClient(t, lis, "dp-1")
-	keys := configsync.NewSealingKeys(nil, "")
+	keys := newTestSealingKeys(t, nil, "")
 	client.SetSealingKeys(keys)
 
 	for range 2 {
@@ -137,7 +138,7 @@ func TestClientFetchesSealingKeysAtMostOncePerVersion(t *testing.T) {
 	srv.serve(sealedBlob(t, cp, "gw-a"), "v1")
 	lis, _ := newBufServer(t, srv)
 	client := dialClient(t, lis, "dp-1")
-	client.SetSealingKeys(configsync.NewSealingKeys(nil, ""))
+	client.SetSealingKeys(newTestSealingKeys(t, nil, ""))
 
 	for range 3 {
 		if _, _, _, err := client.Fetch(context.Background(), ""); err != nil {
@@ -172,7 +173,7 @@ func TestClientRetriesSealingKeysAfterAFailedFetch(t *testing.T) {
 	lis, _ := newBufServer(t, srv)
 	client := dialClient(t, lis, "dp-1")
 	client.sealingFetches = counter
-	keys := configsync.NewSealingKeys(nil, "")
+	keys := newTestSealingKeys(t, nil, "")
 	client.SetSealingKeys(keys)
 
 	for range 3 {
@@ -209,7 +210,7 @@ func TestClientDoesNotAskForKeysWithoutSealedValues(t *testing.T) {
 			lis, _ := newBufServer(t, srv)
 			client := dialClient(t, lis, "dp-1")
 			if tt.withKeys {
-				client.SetSealingKeys(configsync.NewSealingKeys(nil, ""))
+				client.SetSealingKeys(newTestSealingKeys(t, nil, ""))
 			}
 			if _, _, _, err := client.Fetch(context.Background(), ""); err != nil {
 				t.Fatal(err)
@@ -243,7 +244,7 @@ func TestOldAndNewDataPlanesAgainstASealingControlPlane(t *testing.T) {
 		t.Fatalf("a data plane without the capability got %q, want the unsealed copy", raw)
 	}
 
-	keys := configsync.NewSealingKeys(nil, "")
+	keys := newTestSealingKeys(t, nil, "")
 	current := dialClient(t, lis, "dp-new")
 	current.SetSealingKeys(keys)
 	raw, version, _, err := current.Fetch(context.Background(), "")
@@ -256,4 +257,13 @@ func TestOldAndNewDataPlanesAgainstASealingControlPlane(t *testing.T) {
 	if missing := keys.Missing(crypto.SnapshotSealedKIDs(raw)); len(missing) != 0 {
 		t.Fatalf("keys missing after the pull: %v", missing)
 	}
+}
+
+func newTestSealingKeys(t *testing.T, c configsync.Crypto, lkgPath string) *sealingkeys.Keys {
+	t.Helper()
+	k, err := sealingkeys.New(c, lkgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
 }

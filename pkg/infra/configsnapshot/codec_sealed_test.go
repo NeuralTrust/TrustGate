@@ -144,6 +144,26 @@ func TestCodecSealsEveryCredential(t *testing.T) {
 	}
 }
 
+func TestCodecSealsNothingWithoutGateways(t *testing.T) {
+	t.Parallel()
+	_, data := credentialedGateway(t, "orphan")
+	data.Gateways = nil
+	k := testKeyring(t, "k1")
+	raw, err := sealingCodec(k).Encode(readmodel.Build(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(crypto.SnapshotSealPrefix)) {
+		t.Fatal("a snapshot without gateways carries sealed values")
+	}
+	if sealedFlag(t, raw) {
+		t.Fatal("a snapshot without gateways is marked credentials_sealed")
+	}
+	if _, err := NewCodec().Decode(raw); err != nil {
+		t.Fatalf("decode without an opener: %v", err)
+	}
+}
+
 func TestCodecSealingIsDeterministic(t *testing.T) {
 	t.Parallel()
 	_, a := credentialedGateway(t, "a")

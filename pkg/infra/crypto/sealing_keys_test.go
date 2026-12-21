@@ -291,6 +291,40 @@ func TestSealingKeySet_ConcurrentOpenAndAdd(t *testing.T) {
 	wg.Wait()
 }
 
+func TestSealingKeySet_ReplacedKeyOpensAfterAdd(t *testing.T) {
+	oldRing := mustKeyring(t, kek("k1", 1), nil)
+	newRing := mustKeyring(t, kek("k1", 9), nil)
+	oldValue, err := oldRing.Seal("gw-a", "old")
+	require.NoError(t, err)
+	newValue, err := newRing.Seal("gw-a", "new")
+	require.NoError(t, err)
+	oldKeys, err := oldRing.KeysFor("gw-a")
+	require.NoError(t, err)
+	newKeys, err := newRing.KeysFor("gw-a")
+	require.NoError(t, err)
+
+	for range 20 {
+		set, err := crypto.NewSealingKeySet(oldKeys...)
+		require.NoError(t, err)
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				for range 20 {
+					_, _ = set.Open("gw-a", oldValue)
+				}
+			})
+		}
+		require.NoError(t, set.Add(newKeys...))
+		plain, err := set.Open("gw-a", newValue)
+		require.NoError(t, err)
+		require.Equal(t, "new", plain)
+		wg.Wait()
+		plain, err = set.Open("gw-a", newValue)
+		require.NoError(t, err)
+		require.Equal(t, "new", plain)
+	}
+}
+
 func TestSnapshotSealedKIDs(t *testing.T) {
 	k1 := mustKeyring(t, kek("k1", 1), nil)
 	k2 := mustKeyring(t, kek("k2", 2), nil)

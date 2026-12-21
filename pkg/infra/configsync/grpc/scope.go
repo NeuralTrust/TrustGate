@@ -49,3 +49,16 @@ func IdentityFromContext(ctx context.Context) (configsyncrevocation.Identity, bo
 	id, ok := ctx.Value(identityContextKey).(configsyncrevocation.Identity)
 	return id, ok
 }
+
+type publicListenerContextKeyType struct{}
+
+var publicListenerContextKey publicListenerContextKeyType
+
+func withPublicListener(ctx context.Context) context.Context {
+	return context.WithValue(ctx, publicListenerContextKey, true)
+}
+
+func onPublicListener(ctx context.Context) bool {
+	public, _ := ctx.Value(publicListenerContextKey).(bool)
+	return public
+}

@@ -52,8 +52,14 @@ func sealingScope(ctx context.Context) (scope string, ok bool) {
 }
 
 // GetSealingKeys returns the current and previous keys of the caller's own
-// scope. The response is never logged.
+// scope. A revoked token is refused like on GetFragments, and the roots never
+// leave through the public listener, even while it only observes. The response
+// is never logged.
 func (s *Service) GetSealingKeys(ctx context.Context, req *snapshotpb.GetSealingKeysRequest) (*snapshotpb.SealingKeys, error) {
+	identity, _ := IdentityFromContext(ctx)
+	if s.revoked(identity) {
+		return nil, errInvalidToken
+	}
 	resp := &snapshotpb.SealingKeys{}
 	if s.sealing == nil {
 		return resp, nil
@@ -61,6 +67,9 @@ func (s *Service) GetSealingKeys(ctx context.Context, req *snapshotpb.GetSealing
 	scope, ok := sealingScope(ctx)
 	if !ok {
 		return resp, nil
+	}
+	if scope == "" && onPublicListener(ctx) {
+		return nil, status.Error(codes.PermissionDenied, "sealing roots are served only on the private listener")
 	}
 	keys, err := s.sealing.KeysFor(scope)
 	if err != nil {

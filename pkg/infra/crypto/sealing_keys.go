@@ -264,23 +264,30 @@ func (s *SealingKeySet) Open(gatewayID, value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c, err := s.cipher(kid, gatewayID)
+	if err != nil {
+		return "", err
+	}
+	return c.open(kid, payload)
+}
+
+// cipher reads the key and fills the cache under one read lock, so an Add that
+// replaces the key and resets the cache cannot be followed by a cipher built
+// from the replaced material.
+func (s *SealingKeySet) cipher(kid, gatewayID string) (*gatewayCipher, error) {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
 	root, hasRoot := s.roots[kid]
 	gwKey, hasGW := s.gateways[kid][gatewayID]
-	s.mu.RUnlock()
 	if !hasRoot && !hasGW {
-		return "", fmt.Errorf("%w: %q", ErrUnknownSealingKey, kid)
+		return nil, fmt.Errorf("%w: %q", ErrUnknownSealingKey, kid)
 	}
-	c, err := s.cache.get(kid, gatewayID, func() ([]byte, error) {
+	return s.cache.get(kid, gatewayID, func() ([]byte, error) {
 		if hasGW {
 			return bytes.Clone(gwKey), nil
 		}
 		return deriveGatewayKey(root, gatewayID)
 	})
-	if err != nil {
-		return "", err
-	}
-	return c.open(kid, payload)
 }
 
 // IsSnapshotSealed reports whether value has the sealed snapshot form.
@@ -395,9 +402,10 @@ func newGatewayCipher(dek []byte) (*gatewayCipher, error) {
 	return &gatewayCipher{aead: aead, mac: mac}, nil
 }
 
-// seal derives the nonce from the plaintext (a synthetic IV), so equal
-// plaintexts of one gateway seal to equal values and recompiles stay
-// byte-identical; a nonce never repeats for two different plaintexts.
+// seal derives the nonce from the plaintext (a synthetic IV) so recompiles stay
+// byte-identical. Equal plaintexts of one gateway seal to equal values, the
+// length is visible, and two different plaintexts share a nonce only on a
+// 96-bit HMAC collision.
 func (c *gatewayCipher) seal(kid, plaintext string) string {
 	h := hmac.New(sha256.New, c.mac)
 	h.Write([]byte(plaintext))

@@ -131,6 +131,29 @@ func TestGetSealingKeys_ServesOnlyTheCallersScope(t *testing.T) {
 	}
 }
 
+func TestGetSealingKeys_ObservingPublicListenerKeepsTheRoots(t *testing.T) {
+	t.Parallel()
+	f := newListenerFixture(t)
+	f.publish(t, "first")
+	srv := f.startSealing(t, config.ConfigSyncPublicObserve, testSealingKeyring(t))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	shared := snapshotpb.NewConfigSyncClient(f.client(t, srv.public.lis.Addr().String(), f.cfg.Token).ClientConn())
+	_, err := shared.GetSealingKeys(ctx, &snapshotpb.GetSealingKeysRequest{InstanceId: t.Name()})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	scoped := snapshotpb.NewConfigSyncClient(f.client(t, srv.public.lis.Addr().String(), instanceTestToken(t, f.own.ID.String(), "active", "trustgate")).ClientConn())
+	resp, err := scoped.GetSealingKeys(ctx, &snapshotpb.GetSealingKeysRequest{InstanceId: t.Name()})
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.GetKeys())
+
+	private := snapshotpb.NewConfigSyncClient(f.client(t, srv.lis.Addr().String(), f.cfg.Token).ClientConn())
+	resp, err = private.GetSealingKeys(ctx, &snapshotpb.GetSealingKeysRequest{InstanceId: t.Name()})
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.GetKeys())
+}
+
 func keySet(t *testing.T, keys []*snapshotpb.SealingKey) *crypto.SealingKeySet {
 	t.Helper()
 	var out []crypto.SealingKey

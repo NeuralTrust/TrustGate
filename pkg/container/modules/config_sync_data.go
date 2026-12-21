@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/configsync/sealingkeys"
 	"log/slog"
 
 	appauth "github.com/NeuralTrust/TrustGate/pkg/app/auth"
@@ -52,7 +53,7 @@ func ConfigSyncData(c *container.Container) error {
 	if err := c.Provide(newDataPlaneSealingKeys); err != nil {
 		return err
 	}
-	if err := c.Provide(func(keys *configsync.SealingKeys, plugins appplugins.Registry) configsync.SnapshotCodec[*readmodel.Snapshot] {
+	if err := c.Provide(func(keys *sealingkeys.Keys, plugins appplugins.Registry) configsync.SnapshotCodec[*readmodel.Snapshot] {
 		return infrasnapshot.NewCodec(
 			infrasnapshot.WithCredentialOpener(keys),
 			infrasnapshot.WithPolicyCredentialPaths(func(slug string) []string {
@@ -77,7 +78,7 @@ func ConfigSyncData(c *container.Container) error {
 	}); err != nil {
 		return err
 	}
-	if err := c.Provide(func(cfg *config.Config, enforcement *appusage.Enforcement, stores *SecretStores, keys *configsync.SealingKeys, logger *slog.Logger) (*configsyncgrpc.Client, error) {
+	if err := c.Provide(func(cfg *config.Config, enforcement *appusage.Enforcement, stores *SecretStores, keys *sealingkeys.Keys, logger *slog.Logger) (*configsyncgrpc.Client, error) {
 		client, err := configsyncgrpc.NewClient(cfg.ConfigSync, logger)
 		if err != nil {
 			return nil, err
@@ -168,12 +169,15 @@ func ConfigSyncData(c *container.Container) error {
 // newDataPlaneSealingKeys loads the sealing keys persisted next to the
 // last-known-good snapshot, before the worker restores it. Keys that cannot be
 // read back are dropped and fetched again from the control plane.
-func newDataPlaneSealingKeys(crypto configsync.Crypto, cfg *config.Config, logger *slog.Logger) *configsync.SealingKeys {
-	keys := configsync.NewSealingKeys(crypto, cfg.ConfigSync.LKGPath)
+func newDataPlaneSealingKeys(crypto configsync.Crypto, cfg *config.Config, logger *slog.Logger) (*sealingkeys.Keys, error) {
+	keys, err := sealingkeys.New(crypto, cfg.ConfigSync.LKGPath)
+	if err != nil {
+		return nil, err
+	}
 	if err := keys.Load(); err != nil {
 		logger.Warn("config-sync: discarding persisted sealing keys",
 			slog.String("component", "configsync"),
 			slog.String("error", err.Error()))
 	}
-	return keys
+	return keys, nil
 }

@@ -71,3 +71,30 @@ func TestSealingScope(t *testing.T) {
 		})
 	}
 }
+
+type revokeAll struct{}
+
+func (revokeAll) Revoked(configsyncrevocation.Identity) bool { return true }
+
+func TestGetSealingKeys_RevokedTokenIsRefused(t *testing.T) {
+	t.Parallel()
+	keyring, err := crypto.NewSealingKeyring(&crypto.SealingKEK{ID: "k1", Material: make([]byte, 32)}, nil)
+	require.NoError(t, err)
+	svc := NewService(NewHub(discardLogger(), nil), nil, discardLogger(), revokeAll{}, WithSealing(keyring))
+	ctx := WithIdentity(WithScope(t.Context(), "gw"), configsyncrevocation.Identity{Scope: "gw", InstanceScoped: true})
+	_, err = svc.GetSealingKeys(ctx, &snapshotpb.GetSealingKeysRequest{})
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+}
+
+func TestGetSealingKeys_RootsNeverLeaveThroughThePublicListener(t *testing.T) {
+	t.Parallel()
+	keyring, err := crypto.NewSealingKeyring(&crypto.SealingKEK{ID: "k1", Material: make([]byte, 32)}, nil)
+	require.NoError(t, err)
+	svc := NewService(NewHub(discardLogger(), nil), nil, discardLogger(), nil, WithSealing(keyring))
+	_, err = svc.GetSealingKeys(withPublicListener(WithScope(t.Context(), "")), &snapshotpb.GetSealingKeysRequest{})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	resp, err := svc.GetSealingKeys(WithScope(t.Context(), ""), &snapshotpb.GetSealingKeysRequest{})
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.GetKeys())
+}

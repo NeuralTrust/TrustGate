@@ -31,7 +31,7 @@ import (
 const sealingKeysFetchedMetric = "trustgate.configsync.sealing_keys_fetched"
 
 // SealingKeyStore holds the keys that open sealed snapshot credentials.
-// *configsync.SealingKeys satisfies it.
+// *sealingkeys.Keys satisfies it.
 type SealingKeyStore interface {
 	Missing(kids []string) []string
 	Add(keys ...crypto.SealingKey) error
