@@ -139,35 +139,27 @@ func TestLoadConfig_SecretStoresFileOnSelfHostedPlane(t *testing.T) {
 	}
 }
 
-// TestSaaSOverlaysKeepSecretStoresOff checks NeuralTrust's own overlays: they
-// must declare saas, so a store file would refuse to boot, ship no store
-// file, and leave only hybrid gateways eligible.
-func TestSaaSOverlaysKeepSecretStoresOff(t *testing.T) {
-	overlays, err := filepath.Glob(filepath.Join("..", "..", "k8s", "overlays", "*", "config.env"))
-	if err != nil || len(overlays) == 0 {
-		t.Fatalf("no overlay config.env found (err=%v)", err)
-	}
-	for _, path := range overlays {
-		t.Run(filepath.Base(filepath.Dir(path)), func(t *testing.T) {
-			t.Setenv("INSTANCE_DEPLOYMENT_TYPE", "")
-			t.Setenv("SECRET_STORES_FILE", "")
-			t.Setenv("SECRET_STORES_GATEWAYS", "")
-			loadOverlayEnv(t, path)
+// TestSharedGatewayProfileKeepsSecretStoresOff checks the shared-gateway
+// profile: it must declare saas, so a store file would refuse to boot, ship no
+// store file, and leave only hybrid gateways eligible.
+func TestSharedGatewayProfileKeepsSecretStoresOff(t *testing.T) {
+	t.Setenv("INSTANCE_DEPLOYMENT_TYPE", "")
+	t.Setenv("SECRET_STORES_FILE", "")
+	t.Setenv("SECRET_STORES_GATEWAYS", "")
+	loadProfileEnv(t, sharedGatewayProfile)
 
-			if got := getConfigSyncConfig().DeploymentType; got != InstanceDeploymentSaaS {
-				t.Errorf("INSTANCE_DEPLOYMENT_TYPE = %q, want %q", got, InstanceDeploymentSaaS)
-			}
-			s, err := getSecretStoresConfig()
-			if err != nil {
-				t.Fatalf("overlay secret stores config: %v", err)
-			}
-			if s.File != "" {
-				t.Error("a NeuralTrust overlay sets SECRET_STORES_FILE")
-			}
-			if s.Gateways != secretstore.EligibilityHybrid {
-				t.Errorf("SECRET_STORES_GATEWAYS = %q, want hybrid", s.Gateways)
-			}
-		})
+	if got := getConfigSyncConfig().DeploymentType; got != InstanceDeploymentSaaS {
+		t.Errorf("INSTANCE_DEPLOYMENT_TYPE = %q, want %q", got, InstanceDeploymentSaaS)
+	}
+	s, err := getSecretStoresConfig()
+	if err != nil {
+		t.Fatalf("profile secret stores config: %v", err)
+	}
+	if s.File != "" {
+		t.Error("the shared-gateway profile sets SECRET_STORES_FILE")
+	}
+	if s.Gateways != secretstore.EligibilityHybrid {
+		t.Errorf("SECRET_STORES_GATEWAYS = %q, want hybrid", s.Gateways)
 	}
 }
 

@@ -1,0 +1,61 @@
+# Tells the deploy side that develop moved or a release was cut. It only says
+# "something changed": the receiver ignores the payload and reads develop's
+# HEAD or the latest release from the GitHub API itself, so a spurious or
+# forged dispatch can at most re-check what is already there.
+#
+# Runs in the `dispatch` environment (deployment branches: develop and main),
+# which holds DISPATCH_APP_ID and DISPATCH_APP_PRIVATE_KEY (a GitHub App that
+# can only send repository dispatches to the receiver) and DEPLOY_REPOSITORY
+# (the receiver's name). Pull requests never reach these secrets.
+
+name: Notify deploy
+
+on:
+  push:
+    branches: [develop]
+  # The release is created by the Auto Release workflow; a release made with
+  # GITHUB_TOKEN triggers no `release` event, but its run completing does.
+  # Safe here: nothing from the triggering run is checked out or read (only
+  # its conclusion and event), and the deploy repo ignores the payload, so a
+  # spurious run can at most re-check what is already released.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [Auto Release]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: notify-deploy-${{ github.event_name }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Dispatch
+    if: >-
+      github.repository_owner == 'NeuralTrust' &&
+      (github.event_name == 'push' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: dispatch
+    permissions: {}
+    steps:
+      - name: Dispatch token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.DISPATCH_APP_ID }}
+          private-key: ${{ secrets.DISPATCH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ secrets.DEPLOY_REPOSITORY }}
+          # repository_dispatch needs contents:write and nothing else.
+          permission-contents: write
+
+      - name: Send
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository_owner }}/${{ secrets.DEPLOY_REPOSITORY }}
+          EVENT: ${{ github.event_name == 'push' && 'trustgate-develop' || 'trustgate-release' }}
+        run: gh api -X POST "repos/${REPO}/dispatches" -f "event_type=${EVENT}"

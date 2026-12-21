@@ -27,7 +27,7 @@ jobs:
         run: make license-check
 
   unit-tests:
-    uses: NeuralTrust/workflows/.github/workflows/tests.yml@main
+    uses: NeuralTrust/workflows-oss/.github/workflows/tests.yml@cb921593f737f327e96246b31ae14de5cdc4d088 # v1.0.0
     # tests.yml's lint and test jobs both request contents: read + id-token: write.
     permissions:
       contents: read
@@ -344,9 +344,9 @@ jobs:
           PG_TEST_URL: postgres://postgres:postgres@localhost:5432/trustgate_repo_test?sslmode=disable
         run: go test -tags functional -v -race -count=1 -p 1 $REPOSITORY_PACKAGES
 
-      - name: Verify Config Sync sockets and regional routes
+      - name: Verify Config Sync sockets
         run: |
-          go test -tags integration -race -count=1 ./pkg/infra/configsync/grpc ./k8s/tests
+          go test -tags integration -race -count=1 ./pkg/infra/configsync/grpc
 
       - name: Run Postgres exporter integration tests
         env:
@@ -406,7 +406,7 @@ jobs:
         run: bash .github/scripts/next-metrics-version.test.sh
 
   security:
-    uses: NeuralTrust/workflows/.github/workflows/sast.yml@main
+    uses: NeuralTrust/workflows-oss/.github/workflows/sast.yml@cb921593f737f327e96246b31ae14de5cdc4d088 # v1.0.0
     # sast.yml's trivy job inherits these and posts the findings PR comment.
     permissions:
       contents: read
@@ -417,16 +417,35 @@ jobs:
       gosec_args: "-severity high -exclude-dir=examples -exclude-dir=third_party ./..."
       govulncheck_enabled: true
 
+  # Builds the image from the PR head and scans it before a release: fixable
+  # CRITICAL/HIGH vulnerabilities block the promote. Nothing is pushed, so the
+  # job needs no registry credentials.
   image-scan:
+    name: Image scan
     if: github.base_ref == 'main' && github.head_ref == 'develop'
-    uses: NeuralTrust/workflows/.github/workflows/image-scan.yml@main
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
-      id-token: write
-    with:
-      image_ref: europe-west1-docker.pkg.dev/${{ vars.DEV_GCP_PROJECT_ID }}/nt-docker/agentgateway:latest
-      exit_code: '1'
-      upload_sarif: true
-    secrets:
-      WIF_PROVIDER: ${{ secrets.DEV_WIF_PROVIDER }}
-      WIF_SERVICE_ACCOUNT: ${{ secrets.DEV_WIF_SERVICE_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image (no push)
+        env:
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          docker build --build-arg "VERSION=${SHA}" --build-arg "COMMIT=${SHA}" \
+            --tag agentgateway:scan .
+
+      - name: Install Trivy
+        uses: NeuralTrust/workflows-oss/.github/actions/install-trivy@cb921593f737f327e96246b31ae14de5cdc4d088 # v1.0.0
+
+      - name: Scan
+        run: |
+          ignore=()
+          if [ -f .trivyignore ]; then ignore=(--ignorefile .trivyignore); fi
+          trivy image --scanners vuln --vuln-type os,library \
+            --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
+            "${ignore[@]}" agentgateway:scan

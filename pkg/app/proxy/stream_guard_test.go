@@ -1261,7 +1261,7 @@ func TestStreamGuard_CutWithoutADrainStillCuts(t *testing.T) {
 
 // TestStreamGuard_WorstCaseBlockHoldFitsTheWriteDeadline states the constraint
 // the design leaves implicit: fasthttp sets the write deadline once per
-// response, so SERVER_WRITE_TIMEOUT (60s by default, unset in gitops) covers
+// response, so SERVER_WRITE_TIMEOUT (60s by default) covers
 // the whole streamed body and every per-block hold eats into it.
 func TestStreamGuard_WorstCaseBlockHoldFitsTheWriteDeadline(t *testing.T) {
 	t.Parallel()
