@@ -62,6 +62,7 @@ const (
 	slotStoreEveryone
 	slotStoreAgentAccess
 	slotOAuthClients
+	slotCredentialsSealed
 	slotCount
 )
 
@@ -106,18 +107,23 @@ type Fragments struct {
 	globalStamp   []byte
 	globalShared  sharedPart
 	globalDirty   bool
+	sealing       sealing
 }
 
 var _ appsnapshot.FragmentEncoder = (*Fragments)(nil)
 
-// NewFragments returns an empty fragment encoder.
-func NewFragments() *Fragments {
-	return &Fragments{gateways: make(map[string]*gatewayFragment), globalDirty: true}
+// NewFragments returns an empty fragment encoder. Its sealing options must be
+// the ones the full compile's Codec is built with, so both produce the same
+// bytes; an opener is not used.
+func NewFragments(opts ...CodecOption) *Fragments {
+	seal := newSealing(opts)
+	seal.opener = nil
+	return &Fragments{gateways: make(map[string]*gatewayFragment), globalDirty: true, sealing: seal}
 }
 
 // Put encodes gateway and its collected data, replacing what was held for it.
 func (f *Fragments) Put(gateway gatewaydomain.Gateway, data readmodel.Data) error {
-	fragment, err := encodeGateway(gateway, data)
+	fragment, err := encodeGateway(gateway, data, f.sealing)
 	if err != nil {
 		return err
 	}
@@ -172,7 +178,7 @@ func (f *Fragments) Rebuild(gateways []gatewaydomain.Gateway, data map[ids.Gatew
 			skipped++
 			continue
 		}
-		fragment, err := encodeGateway(gateways[i], *collected)
+		fragment, err := encodeGateway(gateways[i], *collected, f.sealing)
 		if err != nil {
 			return err
 		}
@@ -239,7 +245,7 @@ func (f *Fragments) Assemble(shared appsnapshot.SharedInputs) (appsnapshot.Assem
 		if fragment.hosted {
 			hosted = append(hosted, fragment)
 		}
-		stamp, err := encodeStamp([]*gatewayFragment{fragment}, shared.TenantCaps, revocations, playground, usage)
+		stamp, err := encodeStamp([]*gatewayFragment{fragment}, shared.TenantCaps, revocations, playground, usage, f.sealing.sealer != nil)
 		if err != nil {
 			return appsnapshot.Assembled{}, err
 		}
@@ -252,7 +258,7 @@ func (f *Fragments) Assemble(shared appsnapshot.SharedInputs) (appsnapshot.Assem
 		scoped[fragment.id] = fragment.scoped
 	}
 
-	globalStamp, err := encodeStamp(hosted, shared.TenantCaps, revocations, playground, usage)
+	globalStamp, err := encodeStamp(hosted, shared.TenantCaps, revocations, playground, usage, f.sealing.sealer != nil)
 	if err != nil {
 		return appsnapshot.Assembled{}, err
 	}
@@ -372,7 +378,7 @@ func (h *runHeap) Pop() any {
 // full compile, so admission and every JSON wrapping match. Admission only
 // consults registries of the consumer's own gateway, so encoding a gateway on
 // its own admits exactly what the full compile admits.
-func encodeGateway(gateway gatewaydomain.Gateway, data readmodel.Data) (*gatewayFragment, error) {
+func encodeGateway(gateway gatewaydomain.Gateway, data readmodel.Data, seal sealing) (*gatewayFragment, error) {
 	own := readmodel.Data{
 		Gateways:         []gatewaydomain.Gateway{gateway},
 		Consumers:        data.Consumers,
@@ -386,7 +392,7 @@ func encodeGateway(gateway gatewaydomain.Gateway, data readmodel.Data) (*gateway
 		KeyGroupBudgets:  data.KeyGroupBudgets,
 		OAuthClients:     data.OAuthClients,
 	}
-	msg, err := toProto(own)
+	msg, err := toProto(own, seal)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +470,7 @@ func compositeKey(parts ...string) string {
 	return strings.Join(parts, keySeparator)
 }
 
-func encodeStamp(fragments []*gatewayFragment, caps map[string]ratelimitdomain.TenantCaps, revocations []readmodel.SessionRevocation, playground, usage []byte) (stamp, error) {
+func encodeStamp(fragments []*gatewayFragment, caps map[string]ratelimitdomain.TenantCaps, revocations []readmodel.SessionRevocation, playground, usage []byte, sealed bool) (stamp, error) {
 	var out stamp
 	out[slotPlaygroundKeys] = playground
 	out[slotUsageEnforcement] = usage
@@ -497,7 +503,7 @@ func encodeStamp(fragments []*gatewayFragment, caps map[string]ratelimitdomain.T
 			}
 		}
 	}
-	msg, err := toProto(data)
+	msg, err := toProto(data, sealing{})
 	if err != nil {
 		return stamp{}, err
 	}
@@ -505,6 +511,9 @@ func encodeStamp(fragments []*gatewayFragment, caps map[string]ratelimitdomain.T
 		return stamp{}, err
 	}
 	if out[slotSessionRevocations], err = marshalDeterministic(&snapshotpb.Snapshot{SessionRevocations: msg.SessionRevocations}); err != nil {
+		return stamp{}, err
+	}
+	if out[slotCredentialsSealed], err = marshalDeterministic(&snapshotpb.Snapshot{CredentialsSealed: sealed && len(fragments) > 0}); err != nil {
 		return stamp{}, err
 	}
 	return out, nil
@@ -535,7 +544,7 @@ func encodePlaygroundKeys(keys []readmodel.VerificationKey) ([]byte, error) {
 		}
 		return sorted[i].PEM < sorted[j].PEM
 	})
-	msg, err := toProto(readmodel.Data{PlaygroundTokenKeys: sorted})
+	msg, err := toProto(readmodel.Data{PlaygroundTokenKeys: sorted}, sealing{})
 	if err != nil {
 		return nil, err
 	}

@@ -80,6 +80,14 @@ message Snapshot {
   // A data plane built before this field ignores it and refuses those clients
   // at the token endpoint until it reads the field.
   repeated OAuthClient oauth_clients = 20;
+  // credentials_sealed is true when every credential in the gateway entities
+  // of this snapshot is sealed with the key of the gateway that owns it. A data
+  // plane opens them with the keys GetSealingKeys returns, and refuses the
+  // snapshot when it cannot. False (the default, omitted on the wire) means the
+  // credentials are as written, and keeps the bytes and version identical to a
+  // control plane that does not seal. Only data planes that announce
+  // accepts_sealed_credentials are served a snapshot with it set.
+  bool credentials_sealed = 21;
 }
 
 // KeyGroupBudget is one directory group's budget on a gateway

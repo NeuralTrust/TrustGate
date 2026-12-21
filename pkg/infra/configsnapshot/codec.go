@@ -39,7 +39,11 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-type Codec struct{}
+// Codec encodes and decodes the snapshot proto. The zero value neither seals
+// nor opens credentials.
+type Codec struct {
+	sealing sealing
+}
 
 var snapshotDecodeOptions = jsonv2.JoinOptions(
 	json.FormatDurationAsNano(true),
@@ -49,13 +53,14 @@ var snapshotDecodeOptions = jsonv2.JoinOptions(
 
 var _ configsync.SnapshotCodec[*readmodel.Snapshot] = Codec{}
 
-func NewCodec() Codec { return Codec{} }
+// NewCodec returns a codec configured by opts.
+func NewCodec(opts ...CodecOption) Codec { return Codec{sealing: newSealing(opts)} }
 
-func (Codec) Encode(snapshot *readmodel.Snapshot) ([]byte, error) {
+func (c Codec) Encode(snapshot *readmodel.Snapshot) ([]byte, error) {
 	if snapshot == nil {
 		return nil, fmt.Errorf("configsnapshot: encode nil snapshot")
 	}
-	msg, err := toProto(snapshot.Data())
+	msg, err := toProto(snapshot.Data(), c.sealing)
 	if err != nil {
 		return nil, err
 	}
@@ -66,16 +71,28 @@ func (Codec) Encode(snapshot *readmodel.Snapshot) ([]byte, error) {
 	return raw, nil
 }
 
-func (Codec) Decode(raw []byte) (*readmodel.Snapshot, error) {
+func (c Codec) Decode(raw []byte) (*readmodel.Snapshot, error) {
 	var msg snapshotpb.Snapshot
-	if err := proto.Unmarshal(raw, &msg); err != nil {
-		return nil, fmt.Errorf("configsnapshot: unmarshal snapshot: %w", err)
+	if err := unmarshalSnapshot(raw, &msg); err != nil {
+		return nil, err
 	}
 	data, err := fromProto(&msg)
 	if err != nil {
 		return nil, err
 	}
+	if msg.GetCredentialsSealed() {
+		if data, err = c.sealing.open(data); err != nil {
+			return nil, err
+		}
+	}
 	return readmodel.Build(data), nil
+}
+
+func unmarshalSnapshot(raw []byte, msg *snapshotpb.Snapshot) error {
+	if err := proto.Unmarshal(raw, msg); err != nil {
+		return fmt.Errorf("configsnapshot: unmarshal snapshot: %w", err)
+	}
+	return nil
 }
 
 func (Codec) Version(raw []byte) string {
@@ -93,14 +110,17 @@ func (Codec) VersionParts(parts ...[]byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func toProto(data readmodel.Data) (*snapshotpb.Snapshot, error) {
-	msg := &snapshotpb.Snapshot{Version: data.Version}
+func toProto(data readmodel.Data, seal sealing) (*snapshotpb.Snapshot, error) {
+	data, err := seal.seal(data)
+	if err != nil {
+		return nil, err
+	}
+	msg := &snapshotpb.Snapshot{Version: data.Version, CredentialsSealed: seal.sealer != nil && len(data.Gateways) > 0}
 	owners := registryOwners(data.Registries)
 	consumers := admitConsumers(data.Consumers, admissionEncode, func(i int) error {
 		return validateConsumerSmartRouting(&data.Consumers[i], owners)
 	})
 
-	var err error
 	if msg.Gateways, err = encodeJSON(data.Gateways, "gateway", func(_ int, blob []byte) *snapshotpb.Gateway { return &snapshotpb.Gateway{Json: blob} }); err != nil {
 		return nil, err
 	}

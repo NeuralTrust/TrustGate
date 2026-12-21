@@ -15,6 +15,7 @@
 package modules
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/app/configsyncport"
 	appconfigsyncrevocation "github.com/NeuralTrust/TrustGate/pkg/app/configsyncrevocation"
 	"github.com/NeuralTrust/TrustGate/pkg/app/mcpoauth"
+	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
 	appusage "github.com/NeuralTrust/TrustGate/pkg/app/usage"
 	commonerrors "github.com/NeuralTrust/TrustGate/pkg/common/errors"
@@ -123,8 +125,19 @@ func ControlConfigSync(c *container.Container) error {
 	if err := c.Provide(appsnapshot.NewHolder); err != nil {
 		return err
 	}
-	if err := c.Provide(func() configsync.SnapshotCodec[*readmodel.Snapshot] {
-		return infrasnapshot.NewCodec()
+	if err := c.Provide(newSnapshotSealingKeyring); err != nil {
+		return err
+	}
+	if err := c.Provide(newSnapshotCodecOptions); err != nil {
+		return err
+	}
+	if err := c.Provide(func(opts []infrasnapshot.CodecOption) infrasnapshot.Codec {
+		return infrasnapshot.NewCodec(opts...)
+	}); err != nil {
+		return err
+	}
+	if err := c.Provide(func(codec infrasnapshot.Codec) configsync.SnapshotCodec[*readmodel.Snapshot] {
+		return codec
 	}); err != nil {
 		return err
 	}
@@ -154,16 +167,13 @@ func ControlConfigSync(c *container.Container) error {
 	}); err != nil {
 		return err
 	}
-	if err := c.Provide(newSnapshotSealingKeyring); err != nil {
-		return err
-	}
-	if err := c.Provide(func(hub *configsyncgrpc.Hub, holder *appsnapshot.Holder, cfg *config.Config, usage appusage.Reader, gateways gatewaydomain.Repository, logger *slog.Logger, revocations configsyncgrpc.RevocationChecker, auth *configsyncgrpc.AuthInterceptor, sealing *crypto.SealingKeyring) *configsyncgrpc.Service {
+	if err := c.Provide(func(hub *configsyncgrpc.Hub, holder *appsnapshot.Holder, cfg *config.Config, usage appusage.Reader, gateways gatewaydomain.Repository, logger *slog.Logger, revocations configsyncgrpc.RevocationChecker, auth *configsyncgrpc.AuthInterceptor, sealing *crypto.SealingKeyring, codec infrasnapshot.Codec) *configsyncgrpc.Service {
 		opts := []configsyncgrpc.ServiceOption{configsyncgrpc.WithLegacyTokenReports(auth)}
 		if cfg.Usage.Enabled {
 			opts = append(opts, configsyncgrpc.WithUsage(usage, gateways))
 		}
 		if sealing != nil {
-			opts = append(opts, configsyncgrpc.WithSealing(sealing))
+			opts = append(opts, configsyncgrpc.WithSealing(sealing), configsyncgrpc.WithClearVariants(codec))
 		}
 		return configsyncgrpc.NewService(hub, holder, logger, revocations, opts...)
 	}); err != nil {
@@ -248,6 +258,7 @@ func ControlConfigSync(c *container.Container) error {
 	if err := c.Provide(func(
 		compiler *appsnapshot.Compiler,
 		codec configsync.SnapshotCodec[*readmodel.Snapshot],
+		codecOpts []infrasnapshot.CodecOption,
 		holder *appsnapshot.Holder,
 		broadcaster configsyncport.VersionBroadcaster,
 		outbox configsyncport.OutboxRepository,
@@ -273,7 +284,7 @@ func ControlConfigSync(c *container.Container) error {
 			}
 		}
 		if cfg.ConfigSync.IncrementalCompile {
-			opts = append(opts, appsnapshot.WithIncrementalCompile(infrasnapshot.NewFragments(), compiler))
+			opts = append(opts, appsnapshot.WithIncrementalCompile(infrasnapshot.NewFragments(codecOpts...), compiler))
 		}
 		d := appsnapshot.NewDispatcher(compiler, codec, holder, broadcaster, outbox, logger, appsnapshot.DispatcherConfig{
 			Debounce:  cfg.ConfigSync.RecompileDebounce,
@@ -327,6 +338,33 @@ func playgroundSnapshotKeys(cfg *config.Config) ([]readmodel.VerificationKey, er
 		})
 	}
 	return keys, nil
+}
+
+type snapshotCodecParams struct {
+	dig.In
+	Sealing *crypto.SealingKeyring
+	Plugins appplugins.Registry `optional:"true"`
+}
+
+// newSnapshotCodecOptions seals snapshot credentials with the sealing keyring
+// when one is configured, and opens them again where the control plane reads
+// its own snapshots. The full compile and the fragment encoder share these
+// options, so both produce the same bytes.
+func newSnapshotCodecOptions(p snapshotCodecParams) ([]infrasnapshot.CodecOption, error) {
+	if p.Sealing == nil {
+		return nil, nil
+	}
+	if p.Plugins == nil {
+		return nil, errors.New("config sync: sealing snapshot credentials needs the plugin registry to find policy credentials")
+	}
+	return []infrasnapshot.CodecOption{
+		infrasnapshot.WithCredentialSealer(p.Sealing),
+		infrasnapshot.WithCredentialOpener(p.Sealing),
+		infrasnapshot.WithPolicyCredentialPaths(func(slug string) []string {
+			paths, _ := appplugins.PluginCredentialPaths(p.Plugins, slug)
+			return paths
+		}),
+	}, nil
 }
 
 // newSnapshotSealingKeyring builds the keyring that seals snapshot credentials,

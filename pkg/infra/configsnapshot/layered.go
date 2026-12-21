@@ -43,8 +43,8 @@ type bucket struct {
 }
 
 // sharedPart is the fragment holding a flavor's shared fields (playground keys,
-// tenant caps, session revocations, usage switch), cached by the stamp it was
-// built from.
+// tenant caps, session revocations, usage switch, sealed credentials flag),
+// cached by the stamp it was built from.
 type sharedPart struct {
 	key    []byte
 	bytes  []byte
