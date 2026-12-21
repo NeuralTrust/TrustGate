@@ -27,7 +27,7 @@ jobs:
         run: make license-check
 
   unit-tests:
-    uses: NeuralTrust/workflows-oss/.github/workflows/tests.yml@cb921593f737f327e96246b31ae14de5cdc4d088 # v1.0.0
+    uses: NeuralTrust/workflows-oss/.github/workflows/tests.yml@v1.0.0
     # tests.yml's lint and test jobs both request contents: read + id-token: write.
     permissions:
       contents: read
@@ -406,7 +406,7 @@ jobs:
         run: bash .github/scripts/next-metrics-version.test.sh
 
   security:
-    uses: NeuralTrust/workflows-oss/.github/workflows/sast.yml@cb921593f737f327e96246b31ae14de5cdc4d088 # v1.0.0
+    uses: NeuralTrust/workflows-oss/.github/workflows/sast.yml@v1.0.0
     # sast.yml's trivy job inherits these and posts the findings PR comment.
     permissions:
       contents: read
@@ -440,7 +440,7 @@ jobs:
             --tag agentgateway:scan .
 
       - name: Install Trivy
-        uses: NeuralTrust/workflows-oss/.github/actions/install-trivy@cb921593f737f327e96246b31ae14de5cdc4d088 # v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/install-trivy@v1.0.0
 
       - name: Scan
         run: |

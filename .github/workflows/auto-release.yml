@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   release:
-    uses: NeuralTrust/workflows-oss/.github/workflows/ai-release-bump.yml@cb921593f737f327e96246b31ae14de5cdc4d088 # v1.0.0
+    uses: NeuralTrust/workflows-oss/.github/workflows/ai-release-bump.yml@v1.0.0
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}
