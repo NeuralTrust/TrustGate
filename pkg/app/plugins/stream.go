@@ -204,6 +204,7 @@ type SegmentVerdict struct {
 	// Headers are copied onto that response. Nil leaves the headers the head
 	// gate sets itself.
 	Headers              map[string][]string
+	Uninspected          bool
 	HasTransform         bool
 	Transformed          string
 	TransformedToolCalls []adapter.CanonicalToolCall

@@ -21,6 +21,7 @@ import (
 	"log/slog"
 
 	appauth "github.com/NeuralTrust/TrustGate/pkg/app/auth"
+	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
 	appusage "github.com/NeuralTrust/TrustGate/pkg/app/usage"
 	"github.com/NeuralTrust/TrustGate/pkg/config"
@@ -30,6 +31,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/cache"
 	infrasnapshot "github.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot"
 	configsyncgrpc "github.com/NeuralTrust/TrustGate/pkg/infra/configsync/grpc"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/configsync/sealingkeys"
 	"github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/snapshot/readmodel"
 	configsync "github.com/NeuralTrust/TrustGate/pkg/runtimeconfig/sync"
 	"github.com/NeuralTrust/TrustGate/pkg/version"
@@ -48,9 +50,10 @@ func ConfigSyncData(c *container.Container) error {
 	}); err != nil {
 		return err
 	}
-	if err := c.Provide(func() configsync.SnapshotCodec[*readmodel.Snapshot] {
-		return infrasnapshot.NewCodec()
-	}); err != nil {
+	if err := c.Provide(newDataPlaneSealingKeys); err != nil {
+		return err
+	}
+	if err := c.Provide(newDataPlaneSnapshotCodec); err != nil {
 		return err
 	}
 	if err := c.Provide(func() *configsync.SnapshotStatus {
@@ -67,11 +70,12 @@ func ConfigSyncData(c *container.Container) error {
 	}); err != nil {
 		return err
 	}
-	if err := c.Provide(func(cfg *config.Config, enforcement *appusage.Enforcement, stores *SecretStores, logger *slog.Logger) (*configsyncgrpc.Client, error) {
+	if err := c.Provide(func(cfg *config.Config, enforcement *appusage.Enforcement, stores *SecretStores, keys *sealingkeys.Keys, logger *slog.Logger) (*configsyncgrpc.Client, error) {
 		client, err := configsyncgrpc.NewClient(cfg.ConfigSync, logger)
 		if err != nil {
 			return nil, err
 		}
+		client.SetSealingKeys(keys)
 		client.SetUsageSink(enforcement)
 		client.SetHeartbeat(dataplane.Heartbeat{
 			Version:            version.Version,
@@ -152,4 +156,27 @@ func ConfigSyncData(c *container.Container) error {
 				slog.String("component", "configsync"))
 		}))
 	})
+}
+
+// newDataPlaneSnapshotCodec decodes pulled snapshots and opens their sealed
+// credentials, policy credentials included, with the keys the plane holds.
+func newDataPlaneSnapshotCodec(keys *sealingkeys.Keys, plugins appplugins.Registry, logger *slog.Logger) configsync.SnapshotCodec[*readmodel.Snapshot] {
+	return infrasnapshot.NewCodec(
+		infrasnapshot.WithCredentialOpener(keys),
+		infrasnapshot.WithPolicyCredentialPaths(policyCredentialPaths(plugins, logger)),
+	)
+}
+
+// newDataPlaneSealingKeys loads the sealing keys persisted next to the
+// last-known-good snapshot, before the worker restores it. Keys that cannot be
+// read back are dropped and fetched again from the control plane. The
+// key-encryption key belongs to the control plane only: a data plane that has
+// it configured is warned about, since it would open every gateway's
+// credentials if the pod were compromised.
+func newDataPlaneSealingKeys(crypto configsync.Crypto, cfg *config.Config, logger *slog.Logger) (*sealingkeys.Keys, error) {
+	if cfg.ConfigSync.SealingKey != "" || cfg.ConfigSync.SealingKeyPrevious != "" {
+		logger.Warn("config-sync: CONFIG_SYNC_SEALING_KEY is set on a data plane; keep it in the control plane secret only",
+			slog.String("component", "configsync"))
+	}
+	return sealingkeys.LoadKeys(crypto, cfg.ConfigSync.LKGPath, logger)
 }

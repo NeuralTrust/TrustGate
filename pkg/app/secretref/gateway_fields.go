@@ -42,6 +42,104 @@ func GatewayRefs(gw *gateway.Gateway) EntityRefs {
 	return refs.owned()
 }
 
+func exporterBase(e telemetry.ExporterConfig) []string {
+	return []string{"telemetry", "exporters", e.Name, "settings"}
+}
+
+// eachExporterSlot calls visit for every string credential of e: its OTLP
+// headers and its dsn.
+func eachExporterSlot(e telemetry.ExporterConfig, visit func(path []string, value string)) {
+	for key, value := range e.Settings {
+		switch {
+		case strings.EqualFold(key, headersKey):
+			for name, h := range stringMap(value) {
+				if s, ok := h.(string); ok {
+					visit(append(exporterBase(e), headersKey, name), s)
+				}
+			}
+		case strings.EqualFold(key, "dsn"):
+			if s, ok := value.(string); ok {
+				visit(append(exporterBase(e), "dsn"), s)
+			}
+		}
+	}
+}
+
+// rewriteExporterSlots returns exporters with each credential fn reports as
+// changed replaced, on copies of the exporters it touches. changed is false,
+// and exporters is returned as is, when fn changes nothing.
+func rewriteExporterSlots(exporters []telemetry.ExporterConfig, fn func(path []string, value string) (string, bool, error)) (out []telemetry.ExporterConfig, changed bool, err error) {
+	for i, e := range exporters {
+		var settings map[string]any
+		for key, value := range e.Settings {
+			switch {
+			case strings.EqualFold(key, headersKey):
+				headers := stringMap(value)
+				var copied map[string]any
+				for name, h := range headers {
+					s, ok := h.(string)
+					if !ok {
+						continue
+					}
+					v, set, ferr := fn(append(exporterBase(e), headersKey, name), s)
+					if ferr != nil {
+						return nil, false, ferr
+					}
+					if !set {
+						continue
+					}
+					if copied == nil {
+						copied = make(map[string]any, len(headers))
+						for k, h := range headers {
+							copied[k] = h
+						}
+					}
+					copied[name] = v
+				}
+				if copied != nil {
+					settings = cloneSettings(settings, e.Settings)
+					settings[key] = copied
+				}
+			case strings.EqualFold(key, "dsn"):
+				s, ok := value.(string)
+				if !ok {
+					continue
+				}
+				v, set, ferr := fn(append(exporterBase(e), "dsn"), s)
+				if ferr != nil {
+					return nil, false, ferr
+				}
+				if set {
+					settings = cloneSettings(settings, e.Settings)
+					settings[key] = v
+				}
+			}
+		}
+		if settings == nil {
+			continue
+		}
+		if out == nil {
+			out = append([]telemetry.ExporterConfig(nil), exporters...)
+		}
+		out[i].Settings = settings
+	}
+	if out == nil {
+		return exporters, false, nil
+	}
+	return out, true, nil
+}
+
+func cloneSettings(current, settings map[string]any) map[string]any {
+	if current != nil {
+		return current
+	}
+	out := make(map[string]any, len(settings))
+	for k, v := range settings {
+		out[k] = v
+	}
+	return out
+}
+
 func exporterRefs(exporters []telemetry.ExporterConfig) (uses, embedded []Use, destination string) {
 	var dest []string
 	for _, e := range exporters {
@@ -51,11 +149,7 @@ func exporterRefs(exporters []telemetry.ExporterConfig) (uses, embedded []Use, d
 				endpoint, _ = value.(string)
 			}
 		}
-		visit := func(value any, path []string) {
-			s, ok := value.(string)
-			if !ok {
-				return
-			}
+		eachExporterSlot(e, func(path []string, s string) {
 			switch {
 			case domain.IsRef(s):
 				u := Use{Path: path, Raw: s}
@@ -68,18 +162,7 @@ func exporterRefs(exporters []telemetry.ExporterConfig) (uses, embedded []Use, d
 			case domain.ContainsRef(s):
 				embedded = append(embedded, Use{Path: path, Raw: s})
 			}
-		}
-		base := []string{"telemetry", "exporters", e.Name, "settings"}
-		for key, value := range e.Settings {
-			switch {
-			case strings.EqualFold(key, "headers"):
-				for name, h := range stringMap(value) {
-					visit(h, append(append([]string(nil), base...), "headers", name))
-				}
-			case strings.EqualFold(key, "dsn"):
-				visit(value, append(append([]string(nil), base...), "dsn"))
-			}
-		}
+		})
 		parts := []string{e.Name, e.EffectiveType()}
 		for _, k := range exporterDestinationKeys {
 			for key, value := range e.Settings {
@@ -107,51 +190,45 @@ func GatewayExporters(ctx context.Context, r ValuesResolver, gatewayID ids.Gatew
 	if len(uses) == 0 {
 		return exporters
 	}
-	byExporter := map[string]map[string]string{}
+	byPath := make(map[string]string, len(uses))
 	for i, u := range uses {
-		name, rest := u.Path[2], strings.Join(u.Path[4:], "\x00")
-		if byExporter[name] == nil {
-			byExporter[name] = map[string]string{}
-		}
-		byExporter[name][rest] = resolved[i].Value
+		byPath[strings.Join(u.Path, "\x00")] = resolved[i].Value
 	}
-	out := make([]telemetry.ExporterConfig, len(exporters))
-	for i, e := range exporters {
-		out[i] = e
-		set, ok := byExporter[e.Name]
-		if !ok {
-			continue
-		}
-		settings := make(map[string]any, len(e.Settings))
-		for key, value := range e.Settings {
-			switch {
-			case strings.EqualFold(key, "headers"):
-				headers := stringMap(value)
-				copied := make(map[string]any, len(headers))
-				for name, h := range headers {
-					if v, ok := set["headers\x00"+name]; ok {
-						copied[name] = v
-					} else {
-						copied[name] = h
-					}
-				}
-				settings[key] = copied
-			case strings.EqualFold(key, "dsn"):
-				if v, ok := set["dsn"]; ok {
-					settings[key] = v
-				} else {
-					settings[key] = value
-				}
-			default:
-				settings[key] = value
-			}
-		}
-		out[i].Settings = settings
-	}
+	out, _, _ := rewriteExporterSlots(exporters, func(path []string, _ string) (string, bool, error) {
+		v, ok := byPath[strings.Join(path, "\x00")]
+		return v, ok, nil
+	})
 	return out
 }
 
-// stringMap reads a headers setting decoded from JSON or built in code.
+// MapGatewayCredentials returns gw with fn applied to every telemetry
+// exporter credential it holds. Empty values and values that are or embed a
+// reference are left as they are. gw is never modified: the result is a copy
+// when anything changed, and gw itself otherwise.
+func MapGatewayCredentials(gw *gateway.Gateway, fn CredentialFunc) (*gateway.Gateway, error) {
+	if gw == nil || gw.Telemetry == nil {
+		return gw, nil
+	}
+	exporters, changed, err := rewriteExporterSlots(gw.Telemetry.Exporters, func(_ []string, value string) (string, bool, error) {
+		if !mappable(value) {
+			return "", false, nil
+		}
+		mapped, err := fn(value)
+		return mapped, err == nil, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return gw, nil
+	}
+	cp := *gw
+	tel := *gw.Telemetry
+	tel.Exporters = exporters
+	cp.Telemetry = &tel
+	return &cp, nil
+}
+
 func stringMap(value any) map[string]any {
 	switch m := value.(type) {
 	case map[string]any:

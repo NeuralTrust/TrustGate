@@ -517,6 +517,18 @@ type ConfigSyncConfig struct {
 	// DeploymentType is INSTANCE_DEPLOYMENT_TYPE, saas or self-hosted, as a data
 	// plane reports it in its heartbeat.
 	DeploymentType string
+	// SealingKey is CONFIG_SYNC_SEALING_KEY, the control plane's base64 key
+	// that seals credentials in compiled snapshots. Unset serves them in clear.
+	SealingKey           string // #nosec G117 -- config struct field, not a hardcoded credential
+	SealingKeyID         string
+	SealingKeyPrevious   string // #nosec G117 -- config struct field, not a hardcoded credential
+	SealingKeyPreviousID string
+}
+
+// ConfigSyncSealingKey is a decoded snapshot sealing key and its id.
+type ConfigSyncSealingKey struct {
+	ID       string
+	Material []byte
 }
 
 // ProxyRequestBodyLimit is the largest request body, after decoding, the LLM
@@ -1544,6 +1556,10 @@ func getConfigSyncConfig() ConfigSyncConfig {
 		Region:                         strings.TrimSpace(getEnv("INSTANCE_REGION", "")),
 		DeploymentType: strings.ToLower(strings.TrimSpace(
 			getEnv("INSTANCE_DEPLOYMENT_TYPE", defaultInstanceDeploymentType))),
+		SealingKey:           strings.TrimSpace(getEnv("CONFIG_SYNC_SEALING_KEY", "")),
+		SealingKeyID:         strings.TrimSpace(getEnv("CONFIG_SYNC_SEALING_KEY_ID", "")),
+		SealingKeyPrevious:   strings.TrimSpace(getEnv("CONFIG_SYNC_SEALING_KEY_PREVIOUS", "")),
+		SealingKeyPreviousID: strings.TrimSpace(getEnv("CONFIG_SYNC_SEALING_KEY_PREVIOUS_ID", "")),
 	}
 }
 
@@ -1871,6 +1887,9 @@ func (c *Config) Validate() error {
 	if err := c.ConfigSync.validateHeartbeat(); err != nil {
 		return err
 	}
+	if _, _, err := c.ConfigSync.SealingKeys(); err != nil {
+		return err
+	}
 	if err := c.ConfigSync.Validate(); err != nil {
 		return err
 	}
@@ -1974,6 +1993,45 @@ func (cs ConfigSyncConfig) validateHeartbeat() error {
 	default:
 		return fmt.Errorf("%w: INSTANCE_DEPLOYMENT_TYPE must be %q or %q", errors.ErrInvalidConfig, InstanceDeploymentSaaS, InstanceDeploymentSelfHosted)
 	}
+}
+
+// SealingKeys decodes the snapshot sealing keys. current is nil when no key is
+// configured, which leaves snapshot credentials in clear; previous is nil
+// unless a rotation is in progress.
+func (cs ConfigSyncConfig) SealingKeys() (current, previous *ConfigSyncSealingKey, err error) {
+	if cs.SealingKey == "" {
+		if cs.SealingKeyID != "" || cs.SealingKeyPrevious != "" || cs.SealingKeyPreviousID != "" {
+			return nil, nil, fmt.Errorf("%w: CONFIG_SYNC_SEALING_KEY_ID and CONFIG_SYNC_SEALING_KEY_PREVIOUS* require CONFIG_SYNC_SEALING_KEY", errors.ErrInvalidConfig)
+		}
+		return nil, nil, nil
+	}
+	if current, err = decodeConfigSyncSealingKey("CONFIG_SYNC_SEALING_KEY", cs.SealingKey, cs.SealingKeyID); err != nil {
+		return nil, nil, err
+	}
+	if cs.SealingKeyPrevious == "" && cs.SealingKeyPreviousID == "" {
+		return current, nil, nil
+	}
+	if cs.SealingKeyPrevious == "" || cs.SealingKeyPreviousID == "" {
+		return nil, nil, fmt.Errorf("%w: CONFIG_SYNC_SEALING_KEY_PREVIOUS and CONFIG_SYNC_SEALING_KEY_PREVIOUS_ID must be set together", errors.ErrInvalidConfig)
+	}
+	if previous, err = decodeConfigSyncSealingKey("CONFIG_SYNC_SEALING_KEY_PREVIOUS", cs.SealingKeyPrevious, cs.SealingKeyPreviousID); err != nil {
+		return nil, nil, err
+	}
+	if previous.ID == current.ID {
+		return nil, nil, fmt.Errorf("%w: CONFIG_SYNC_SEALING_KEY_ID and CONFIG_SYNC_SEALING_KEY_PREVIOUS_ID must differ", errors.ErrInvalidConfig)
+	}
+	return current, previous, nil
+}
+
+func decodeConfigSyncSealingKey(name, value, id string) (*ConfigSyncSealingKey, error) {
+	if id == "" {
+		return nil, fmt.Errorf("%w: %s_ID is required with %s", errors.ErrInvalidConfig, name, name)
+	}
+	material, err := base64.StdEncoding.DecodeString(value)
+	if err != nil || len(material) != configSyncKeyBytes {
+		return nil, fmt.Errorf("%w: %s must be base64 that decodes to exactly 32 bytes (AES-256)", errors.ErrInvalidConfig, name)
+	}
+	return &ConfigSyncSealingKey{ID: id, Material: material}, nil
 }
 
 func (cs ConfigSyncConfig) validateTokenRevocation() error {

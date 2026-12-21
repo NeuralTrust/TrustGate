@@ -263,8 +263,12 @@ type Hello struct {
 	// never forwards a reference-shaped value as a credential. Snapshots that
 	// hold references are served only to streams that set it.
 	AcceptsSecretRefs bool `protobuf:"varint,7,opt,name=accepts_secret_refs,json=acceptsSecretRefs,proto3" json:"accepts_secret_refs,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// accepts_sealed_credentials says the data plane opens credentials sealed
+	// with the keys GetSealingKeys returns. While the control plane seals,
+	// streams without it get credentials in clear through GetSnapshot only.
+	AcceptsSealedCredentials bool `protobuf:"varint,8,opt,name=accepts_sealed_credentials,json=acceptsSealedCredentials,proto3" json:"accepts_sealed_credentials,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *Hello) Reset() {
@@ -342,6 +346,13 @@ func (x *Hello) GetAcceptsManagedLimit() bool {
 func (x *Hello) GetAcceptsSecretRefs() bool {
 	if x != nil {
 		return x.AcceptsSecretRefs
+	}
+	return false
+}
+
+func (x *Hello) GetAcceptsSealedCredentials() bool {
+	if x != nil {
+		return x.AcceptsSealedCredentials
 	}
 	return false
 }
@@ -1173,8 +1184,10 @@ type GetManifestRequest struct {
 	InstanceId     string                 `protobuf:"bytes,2,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	// accepts_secret_refs: see Hello.accepts_secret_refs.
 	AcceptsSecretRefs bool `protobuf:"varint,3,opt,name=accepts_secret_refs,json=acceptsSecretRefs,proto3" json:"accepts_secret_refs,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// accepts_sealed_credentials: see Hello.accepts_sealed_credentials.
+	AcceptsSealedCredentials bool `protobuf:"varint,4,opt,name=accepts_sealed_credentials,json=acceptsSealedCredentials,proto3" json:"accepts_sealed_credentials,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *GetManifestRequest) Reset() {
@@ -1224,6 +1237,13 @@ func (x *GetManifestRequest) GetInstanceId() string {
 func (x *GetManifestRequest) GetAcceptsSecretRefs() bool {
 	if x != nil {
 		return x.AcceptsSecretRefs
+	}
+	return false
+}
+
+func (x *GetManifestRequest) GetAcceptsSealedCredentials() bool {
+	if x != nil {
+		return x.AcceptsSealedCredentials
 	}
 	return false
 }
@@ -1453,8 +1473,10 @@ type GetSnapshotRequest struct {
 	InstanceId     string                 `protobuf:"bytes,2,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	// accepts_secret_refs: see Hello.accepts_secret_refs.
 	AcceptsSecretRefs bool `protobuf:"varint,3,opt,name=accepts_secret_refs,json=acceptsSecretRefs,proto3" json:"accepts_secret_refs,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// accepts_sealed_credentials: see Hello.accepts_sealed_credentials.
+	AcceptsSealedCredentials bool `protobuf:"varint,4,opt,name=accepts_sealed_credentials,json=acceptsSealedCredentials,proto3" json:"accepts_sealed_credentials,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *GetSnapshotRequest) Reset() {
@@ -1508,6 +1530,181 @@ func (x *GetSnapshotRequest) GetAcceptsSecretRefs() bool {
 	return false
 }
 
+func (x *GetSnapshotRequest) GetAcceptsSealedCredentials() bool {
+	if x != nil {
+		return x.AcceptsSealedCredentials
+	}
+	return false
+}
+
+type GetSealingKeysRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InstanceId    string                 `protobuf:"bytes,1,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetSealingKeysRequest) Reset() {
+	*x = GetSealingKeysRequest{}
+	mi := &file_configsync_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetSealingKeysRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetSealingKeysRequest) ProtoMessage() {}
+
+func (x *GetSealingKeysRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_configsync_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetSealingKeysRequest.ProtoReflect.Descriptor instead.
+func (*GetSealingKeysRequest) Descriptor() ([]byte, []int) {
+	return file_configsync_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *GetSealingKeysRequest) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
+}
+
+type SealingKeys struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Keys          []*SealingKey          `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SealingKeys) Reset() {
+	*x = SealingKeys{}
+	mi := &file_configsync_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SealingKeys) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SealingKeys) ProtoMessage() {}
+
+func (x *SealingKeys) ProtoReflect() protoreflect.Message {
+	mi := &file_configsync_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SealingKeys.ProtoReflect.Descriptor instead.
+func (*SealingKeys) Descriptor() ([]byte, []int) {
+	return file_configsync_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *SealingKeys) GetKeys() []*SealingKey {
+	if x != nil {
+		return x.Keys
+	}
+	return nil
+}
+
+// SealingKey is one key of GetSealingKeys. A root key opens the credentials of
+// every gateway of its class sealed under kid; a gateway key opens only
+// gateway_id's. own_plane names the class of gateways served by their own data
+// plane, whose root never leaves the control plane.
+type SealingKey struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kid           string                 `protobuf:"bytes,1,opt,name=kid,proto3" json:"kid,omitempty"`
+	Key           []byte                 `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
+	Root          bool                   `protobuf:"varint,3,opt,name=root,proto3" json:"root,omitempty"`
+	GatewayId     string                 `protobuf:"bytes,4,opt,name=gateway_id,json=gatewayId,proto3" json:"gateway_id,omitempty"`
+	OwnPlane      bool                   `protobuf:"varint,5,opt,name=own_plane,json=ownPlane,proto3" json:"own_plane,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SealingKey) Reset() {
+	*x = SealingKey{}
+	mi := &file_configsync_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SealingKey) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SealingKey) ProtoMessage() {}
+
+func (x *SealingKey) ProtoReflect() protoreflect.Message {
+	mi := &file_configsync_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SealingKey.ProtoReflect.Descriptor instead.
+func (*SealingKey) Descriptor() ([]byte, []int) {
+	return file_configsync_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *SealingKey) GetKid() string {
+	if x != nil {
+		return x.Kid
+	}
+	return ""
+}
+
+func (x *SealingKey) GetKey() []byte {
+	if x != nil {
+		return x.Key
+	}
+	return nil
+}
+
+func (x *SealingKey) GetRoot() bool {
+	if x != nil {
+		return x.Root
+	}
+	return false
+}
+
+func (x *SealingKey) GetGatewayId() string {
+	if x != nil {
+		return x.GatewayId
+	}
+	return ""
+}
+
+func (x *SealingKey) GetOwnPlane() bool {
+	if x != nil {
+		return x.OwnPlane
+	}
+	return false
+}
+
 type SnapshotChunk struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Payload:
@@ -1521,7 +1718,7 @@ type SnapshotChunk struct {
 
 func (x *SnapshotChunk) Reset() {
 	*x = SnapshotChunk{}
-	mi := &file_configsync_proto_msgTypes[19]
+	mi := &file_configsync_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1533,7 +1730,7 @@ func (x *SnapshotChunk) String() string {
 func (*SnapshotChunk) ProtoMessage() {}
 
 func (x *SnapshotChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_configsync_proto_msgTypes[19]
+	mi := &file_configsync_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1546,7 +1743,7 @@ func (x *SnapshotChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnapshotChunk.ProtoReflect.Descriptor instead.
 func (*SnapshotChunk) Descriptor() ([]byte, []int) {
-	return file_configsync_proto_rawDescGZIP(), []int{19}
+	return file_configsync_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *SnapshotChunk) GetPayload() isSnapshotChunk_Payload {
@@ -1601,7 +1798,7 @@ type SnapshotHeader struct {
 
 func (x *SnapshotHeader) Reset() {
 	*x = SnapshotHeader{}
-	mi := &file_configsync_proto_msgTypes[20]
+	mi := &file_configsync_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1613,7 +1810,7 @@ func (x *SnapshotHeader) String() string {
 func (*SnapshotHeader) ProtoMessage() {}
 
 func (x *SnapshotHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_configsync_proto_msgTypes[20]
+	mi := &file_configsync_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1626,7 +1823,7 @@ func (x *SnapshotHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnapshotHeader.ProtoReflect.Descriptor instead.
 func (*SnapshotHeader) Descriptor() ([]byte, []int) {
-	return file_configsync_proto_rawDescGZIP(), []int{20}
+	return file_configsync_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *SnapshotHeader) GetVersion() string {
@@ -1660,7 +1857,7 @@ const file_configsync_proto_rawDesc = "" +
 	"\x05hello\x18\x01 \x01(\v2\x11.snapshotpb.HelloH\x00R\x05hello\x12#\n" +
 	"\x03ack\x18\x02 \x01(\v2\x0f.snapshotpb.AckH\x00R\x03ack\x125\n" +
 	"\theartbeat\x18\x03 \x01(\v2\x15.snapshotpb.HeartbeatH\x00R\theartbeatB\x05\n" +
-	"\x03msg\"\xc0\x02\n" +
+	"\x03msg\"\xfe\x02\n" +
 	"\x05Hello\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x120\n" +
@@ -1669,7 +1866,8 @@ const file_configsync_proto_rawDesc = "" +
 	"\x15accepts_usage_changes\x18\x04 \x01(\bR\x13acceptsUsageChanges\x12'\n" +
 	"\x0faccepts_layered\x18\x05 \x01(\bR\x0eacceptsLayered\x122\n" +
 	"\x15accepts_managed_limit\x18\x06 \x01(\bR\x13acceptsManagedLimit\x12.\n" +
-	"\x13accepts_secret_refs\x18\a \x01(\bR\x11acceptsSecretRefs\".\n" +
+	"\x13accepts_secret_refs\x18\a \x01(\bR\x11acceptsSecretRefs\x12<\n" +
+	"\x1aaccepts_sealed_credentials\x18\b \x01(\bR\x18acceptsSealedCredentials\".\n" +
 	"\x03Ack\x12'\n" +
 	"\x0fapplied_version\x18\x01 \x01(\tR\x0eappliedVersion\"\xfa\x02\n" +
 	"\tHeartbeat\x12\x18\n" +
@@ -1731,12 +1929,13 @@ const file_configsync_proto_rawDesc = "" +
 	"\aversion\x18\x04 \x01(\x03R\aversion\"C\n" +
 	"\rVersionNotice\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x18\n" +
-	"\alayered\x18\x02 \x01(\bR\alayered\"\x8e\x01\n" +
+	"\alayered\x18\x02 \x01(\bR\alayered\"\xcc\x01\n" +
 	"\x12GetManifestRequest\x12'\n" +
 	"\x0fapplied_version\x18\x01 \x01(\tR\x0eappliedVersion\x12\x1f\n" +
 	"\vinstance_id\x18\x02 \x01(\tR\n" +
 	"instanceId\x12.\n" +
-	"\x13accepts_secret_refs\x18\x03 \x01(\bR\x11acceptsSecretRefs\"~\n" +
+	"\x13accepts_secret_refs\x18\x03 \x01(\bR\x11acceptsSecretRefs\x12<\n" +
+	"\x1aaccepts_sealed_credentials\x18\x04 \x01(\bR\x18acceptsSealedCredentials\"~\n" +
 	"\bManifest\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12!\n" +
 	"\fnot_modified\x18\x02 \x01(\bR\vnotModified\x125\n" +
@@ -1749,12 +1948,26 @@ const file_configsync_proto_rawDesc = "" +
 	"\rFragmentChunk\x12\x16\n" +
 	"\x06digest\x18\x01 \x01(\fR\x06digest\x12\x12\n" +
 	"\x04data\x18\x02 \x01(\fR\x04data\x12\x12\n" +
-	"\x04last\x18\x03 \x01(\bR\x04last\"\x8e\x01\n" +
+	"\x04last\x18\x03 \x01(\bR\x04last\"\xcc\x01\n" +
 	"\x12GetSnapshotRequest\x12'\n" +
 	"\x0fapplied_version\x18\x01 \x01(\tR\x0eappliedVersion\x12\x1f\n" +
 	"\vinstance_id\x18\x02 \x01(\tR\n" +
 	"instanceId\x12.\n" +
-	"\x13accepts_secret_refs\x18\x03 \x01(\bR\x11acceptsSecretRefs\"f\n" +
+	"\x13accepts_secret_refs\x18\x03 \x01(\bR\x11acceptsSecretRefs\x12<\n" +
+	"\x1aaccepts_sealed_credentials\x18\x04 \x01(\bR\x18acceptsSealedCredentials\"8\n" +
+	"\x15GetSealingKeysRequest\x12\x1f\n" +
+	"\vinstance_id\x18\x01 \x01(\tR\n" +
+	"instanceId\"9\n" +
+	"\vSealingKeys\x12*\n" +
+	"\x04keys\x18\x01 \x03(\v2\x16.snapshotpb.SealingKeyR\x04keys\"\x80\x01\n" +
+	"\n" +
+	"SealingKey\x12\x10\n" +
+	"\x03kid\x18\x01 \x01(\tR\x03kid\x12\x10\n" +
+	"\x03key\x18\x02 \x01(\fR\x03key\x12\x12\n" +
+	"\x04root\x18\x03 \x01(\bR\x04root\x12\x1d\n" +
+	"\n" +
+	"gateway_id\x18\x04 \x01(\tR\tgatewayId\x12\x1b\n" +
+	"\town_plane\x18\x05 \x01(\bR\bownPlane\"f\n" +
 	"\rSnapshotChunk\x124\n" +
 	"\x06header\x18\x01 \x01(\v2\x1a.snapshotpb.SnapshotHeaderH\x00R\x06header\x12\x14\n" +
 	"\x04data\x18\x02 \x01(\fH\x00R\x04dataB\t\n" +
@@ -1772,13 +1985,14 @@ const file_configsync_proto_rawDesc = "" +
 	"\x18USAGE_REASON_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fUSAGE_REASON_FREE_LIMIT_REACHED\x10\x01\x12\x1d\n" +
 	"\x19USAGE_REASON_WALLET_EMPTY\x10\x02\x12&\n" +
-	"\"USAGE_REASON_MANAGED_LIMIT_REACHED\x10\x032\xad\x02\n" +
+	"\"USAGE_REASON_MANAGED_LIMIT_REACHED\x10\x032\xfb\x02\n" +
 	"\n" +
 	"ConfigSync\x12@\n" +
 	"\x04Sync\x12\x19.snapshotpb.ClientMessage\x1a\x19.snapshotpb.ServerMessage(\x010\x01\x12J\n" +
 	"\vGetSnapshot\x12\x1e.snapshotpb.GetSnapshotRequest\x1a\x19.snapshotpb.SnapshotChunk0\x01\x12C\n" +
 	"\vGetManifest\x12\x1e.snapshotpb.GetManifestRequest\x1a\x14.snapshotpb.Manifest\x12L\n" +
-	"\fGetFragments\x12\x1f.snapshotpb.GetFragmentsRequest\x1a\x19.snapshotpb.FragmentChunk0\x01BLZJgithub.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot/proto;snapshotpbb\x06proto3"
+	"\fGetFragments\x12\x1f.snapshotpb.GetFragmentsRequest\x1a\x19.snapshotpb.FragmentChunk0\x01\x12L\n" +
+	"\x0eGetSealingKeys\x12!.snapshotpb.GetSealingKeysRequest\x1a\x17.snapshotpb.SealingKeysBLZJgithub.com/NeuralTrust/TrustGate/pkg/infra/configsnapshot/proto;snapshotpbb\x06proto3"
 
 var (
 	file_configsync_proto_rawDescOnce sync.Once
@@ -1793,31 +2007,34 @@ func file_configsync_proto_rawDescGZIP() []byte {
 }
 
 var file_configsync_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_configsync_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_configsync_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_configsync_proto_goTypes = []any{
-	(UsageStatus)(0),            // 0: snapshotpb.UsageStatus
-	(UsageReason)(0),            // 1: snapshotpb.UsageReason
-	(*ClientMessage)(nil),       // 2: snapshotpb.ClientMessage
-	(*Hello)(nil),               // 3: snapshotpb.Hello
-	(*Ack)(nil),                 // 4: snapshotpb.Ack
-	(*Heartbeat)(nil),           // 5: snapshotpb.Heartbeat
-	(*SecretRefHealth)(nil),     // 6: snapshotpb.SecretRefHealth
-	(*SecretRefOutcome)(nil),    // 7: snapshotpb.SecretRefOutcome
-	(*SecretStoreStatus)(nil),   // 8: snapshotpb.SecretStoreStatus
-	(*ServerMessage)(nil),       // 9: snapshotpb.ServerMessage
-	(*UsageSnapshot)(nil),       // 10: snapshotpb.UsageSnapshot
-	(*TenantUsage)(nil),         // 11: snapshotpb.TenantUsage
-	(*UsageChanges)(nil),        // 12: snapshotpb.UsageChanges
-	(*TenantUsageState)(nil),    // 13: snapshotpb.TenantUsageState
-	(*VersionNotice)(nil),       // 14: snapshotpb.VersionNotice
-	(*GetManifestRequest)(nil),  // 15: snapshotpb.GetManifestRequest
-	(*Manifest)(nil),            // 16: snapshotpb.Manifest
-	(*FragmentRef)(nil),         // 17: snapshotpb.FragmentRef
-	(*GetFragmentsRequest)(nil), // 18: snapshotpb.GetFragmentsRequest
-	(*FragmentChunk)(nil),       // 19: snapshotpb.FragmentChunk
-	(*GetSnapshotRequest)(nil),  // 20: snapshotpb.GetSnapshotRequest
-	(*SnapshotChunk)(nil),       // 21: snapshotpb.SnapshotChunk
-	(*SnapshotHeader)(nil),      // 22: snapshotpb.SnapshotHeader
+	(UsageStatus)(0),              // 0: snapshotpb.UsageStatus
+	(UsageReason)(0),              // 1: snapshotpb.UsageReason
+	(*ClientMessage)(nil),         // 2: snapshotpb.ClientMessage
+	(*Hello)(nil),                 // 3: snapshotpb.Hello
+	(*Ack)(nil),                   // 4: snapshotpb.Ack
+	(*Heartbeat)(nil),             // 5: snapshotpb.Heartbeat
+	(*SecretRefHealth)(nil),       // 6: snapshotpb.SecretRefHealth
+	(*SecretRefOutcome)(nil),      // 7: snapshotpb.SecretRefOutcome
+	(*SecretStoreStatus)(nil),     // 8: snapshotpb.SecretStoreStatus
+	(*ServerMessage)(nil),         // 9: snapshotpb.ServerMessage
+	(*UsageSnapshot)(nil),         // 10: snapshotpb.UsageSnapshot
+	(*TenantUsage)(nil),           // 11: snapshotpb.TenantUsage
+	(*UsageChanges)(nil),          // 12: snapshotpb.UsageChanges
+	(*TenantUsageState)(nil),      // 13: snapshotpb.TenantUsageState
+	(*VersionNotice)(nil),         // 14: snapshotpb.VersionNotice
+	(*GetManifestRequest)(nil),    // 15: snapshotpb.GetManifestRequest
+	(*Manifest)(nil),              // 16: snapshotpb.Manifest
+	(*FragmentRef)(nil),           // 17: snapshotpb.FragmentRef
+	(*GetFragmentsRequest)(nil),   // 18: snapshotpb.GetFragmentsRequest
+	(*FragmentChunk)(nil),         // 19: snapshotpb.FragmentChunk
+	(*GetSnapshotRequest)(nil),    // 20: snapshotpb.GetSnapshotRequest
+	(*GetSealingKeysRequest)(nil), // 21: snapshotpb.GetSealingKeysRequest
+	(*SealingKeys)(nil),           // 22: snapshotpb.SealingKeys
+	(*SealingKey)(nil),            // 23: snapshotpb.SealingKey
+	(*SnapshotChunk)(nil),         // 24: snapshotpb.SnapshotChunk
+	(*SnapshotHeader)(nil),        // 25: snapshotpb.SnapshotHeader
 }
 var file_configsync_proto_depIdxs = []int32{
 	3,  // 0: snapshotpb.ClientMessage.hello:type_name -> snapshotpb.Hello
@@ -1835,20 +2052,23 @@ var file_configsync_proto_depIdxs = []int32{
 	0,  // 12: snapshotpb.TenantUsageState.status:type_name -> snapshotpb.UsageStatus
 	1,  // 13: snapshotpb.TenantUsageState.reason:type_name -> snapshotpb.UsageReason
 	17, // 14: snapshotpb.Manifest.fragments:type_name -> snapshotpb.FragmentRef
-	22, // 15: snapshotpb.SnapshotChunk.header:type_name -> snapshotpb.SnapshotHeader
-	2,  // 16: snapshotpb.ConfigSync.Sync:input_type -> snapshotpb.ClientMessage
-	20, // 17: snapshotpb.ConfigSync.GetSnapshot:input_type -> snapshotpb.GetSnapshotRequest
-	15, // 18: snapshotpb.ConfigSync.GetManifest:input_type -> snapshotpb.GetManifestRequest
-	18, // 19: snapshotpb.ConfigSync.GetFragments:input_type -> snapshotpb.GetFragmentsRequest
-	9,  // 20: snapshotpb.ConfigSync.Sync:output_type -> snapshotpb.ServerMessage
-	21, // 21: snapshotpb.ConfigSync.GetSnapshot:output_type -> snapshotpb.SnapshotChunk
-	16, // 22: snapshotpb.ConfigSync.GetManifest:output_type -> snapshotpb.Manifest
-	19, // 23: snapshotpb.ConfigSync.GetFragments:output_type -> snapshotpb.FragmentChunk
-	20, // [20:24] is the sub-list for method output_type
-	16, // [16:20] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	23, // 15: snapshotpb.SealingKeys.keys:type_name -> snapshotpb.SealingKey
+	25, // 16: snapshotpb.SnapshotChunk.header:type_name -> snapshotpb.SnapshotHeader
+	2,  // 17: snapshotpb.ConfigSync.Sync:input_type -> snapshotpb.ClientMessage
+	20, // 18: snapshotpb.ConfigSync.GetSnapshot:input_type -> snapshotpb.GetSnapshotRequest
+	15, // 19: snapshotpb.ConfigSync.GetManifest:input_type -> snapshotpb.GetManifestRequest
+	18, // 20: snapshotpb.ConfigSync.GetFragments:input_type -> snapshotpb.GetFragmentsRequest
+	21, // 21: snapshotpb.ConfigSync.GetSealingKeys:input_type -> snapshotpb.GetSealingKeysRequest
+	9,  // 22: snapshotpb.ConfigSync.Sync:output_type -> snapshotpb.ServerMessage
+	24, // 23: snapshotpb.ConfigSync.GetSnapshot:output_type -> snapshotpb.SnapshotChunk
+	16, // 24: snapshotpb.ConfigSync.GetManifest:output_type -> snapshotpb.Manifest
+	19, // 25: snapshotpb.ConfigSync.GetFragments:output_type -> snapshotpb.FragmentChunk
+	22, // 26: snapshotpb.ConfigSync.GetSealingKeys:output_type -> snapshotpb.SealingKeys
+	22, // [22:27] is the sub-list for method output_type
+	17, // [17:22] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_configsync_proto_init() }
@@ -1866,7 +2086,7 @@ func file_configsync_proto_init() {
 		(*ServerMessage_Usage)(nil),
 		(*ServerMessage_UsageChanges)(nil),
 	}
-	file_configsync_proto_msgTypes[19].OneofWrappers = []any{
+	file_configsync_proto_msgTypes[22].OneofWrappers = []any{
 		(*SnapshotChunk_Header)(nil),
 		(*SnapshotChunk_Data)(nil),
 	}
@@ -1876,7 +2096,7 @@ func file_configsync_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_configsync_proto_rawDesc), len(file_configsync_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   21,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

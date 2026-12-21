@@ -67,7 +67,7 @@ func (p *Plugin) inspectSegment(
 		return segmentAllow(), nil
 	}
 	if p.streamRetired(ctx, in, seg) {
-		return segmentAllow(), nil
+		return segmentUninspected(), nil
 	}
 	if in.Request != nil && in.Request.Provider == "" {
 		return p.segmentGuardFailure(ctx, in, seg, failureReasonProviderMissing, nil)
@@ -456,7 +456,7 @@ func (p *Plugin) segmentFailureOf(
 	if verdict != nil {
 		return verdict, nil
 	}
-	return segmentAllow(), nil
+	return segmentUninspected(), nil
 }
 
 // streamFailure is one stream's record, for one policy, of a guard that could
@@ -797,6 +797,10 @@ func segmentPolicyBlock(resp *GuardResponse) *appplugins.SegmentVerdict {
 
 func segmentAllow() *appplugins.SegmentVerdict {
 	return &appplugins.SegmentVerdict{}
+}
+
+func segmentUninspected() *appplugins.SegmentVerdict {
+	return &appplugins.SegmentVerdict{Uninspected: true}
 }
 
 func segmentBlock(kind, message string) *appplugins.SegmentVerdict {

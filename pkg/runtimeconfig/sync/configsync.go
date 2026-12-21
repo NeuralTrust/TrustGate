@@ -36,6 +36,13 @@ type VerifyingFetcher interface {
 	Verifies(version string) bool
 }
 
+// DecodeRecoverer is a ConfigFetcher that can refresh what decoding a body it
+// fetched needs. When a fetched body does not decode, the worker calls
+// RecoverDecode once and decodes the body again when it reports true.
+type DecodeRecoverer interface {
+	RecoverDecode(ctx context.Context, err error) bool
+}
+
 type ConfigStore[T any] interface {
 	Load() (*Versioned[T], bool)
 	Swap(v *Versioned[T])

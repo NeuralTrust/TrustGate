@@ -15,7 +15,7 @@
 package secretref
 
 import (
-	"strings"
+	"slices"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/secretref"
@@ -30,6 +30,216 @@ type slot struct {
 
 const headersKey = "headers"
 
+var (
+	llmHeadersPrefix = []string{"llm_target", "provider_options", headersKey}
+	mcpHeadersPrefix = []string{"mcp_target", headersKey}
+	a2aHeadersPrefix = []string{"a2a_target", headersKey}
+)
+
+func llmAuth(r *registry.Registry) *registry.TargetAuth {
+	if r.LLMTarget == nil {
+		return nil
+	}
+	return r.LLMTarget.Auth
+}
+
+func llmAPIKey(r *registry.Registry) *registry.APIKeyAuth {
+	if a := llmAuth(r); a != nil {
+		return a.APIKey
+	}
+	return nil
+}
+
+func llmAWS(r *registry.Registry) *registry.AWSAuth {
+	if a := llmAuth(r); a != nil {
+		return a.AWS
+	}
+	return nil
+}
+
+func llmAzure(r *registry.Registry) *registry.AzureAuth {
+	if a := llmAuth(r); a != nil {
+		return a.Azure
+	}
+	return nil
+}
+
+func llmOAuth(r *registry.Registry) *registry.TargetOAuthConfig {
+	if a := llmAuth(r); a != nil {
+		return a.OAuth
+	}
+	return nil
+}
+
+func mcpAuth(r *registry.Registry) *registry.MCPAuth {
+	if r.MCPTarget == nil {
+		return nil
+	}
+	return r.MCPTarget.Auth
+}
+
+func a2aAuth(r *registry.Registry) *registry.MCPAuth {
+	if r.A2ATarget == nil {
+		return nil
+	}
+	return r.A2ATarget.Auth
+}
+
+func a2aCloud(r *registry.Registry) *registry.A2ACloudAuth {
+	if r.A2ATarget == nil {
+		return nil
+	}
+	return r.A2ATarget.CloudAuth
+}
+
+func fieldOf[P any](p *P, at func(*P) *string) *string {
+	if p == nil {
+		return nil
+	}
+	return at(p)
+}
+
+var (
+	llmFields = []credentialField[*registry.Registry]{
+		{path: []string{"llm_target", "auth", "api_key", "api_key"}, at: func(r *registry.Registry) *string {
+			return fieldOf(llmAPIKey(r), func(k *registry.APIKeyAuth) *string { return &k.APIKey })
+		}},
+		{path: []string{"llm_target", "auth", "api_key", "header_value"}, at: func(r *registry.Registry) *string {
+			return fieldOf(llmAPIKey(r), func(k *registry.APIKeyAuth) *string { return &k.HeaderValue })
+		}},
+		{path: []string{"llm_target", "auth", "api_key", "param_value"}, at: func(r *registry.Registry) *string {
+			return fieldOf(llmAPIKey(r), func(k *registry.APIKeyAuth) *string { return &k.ParamValue })
+		}},
+		{path: []string{"llm_target", "auth", "aws", "access_key_id"}, at: func(r *registry.Registry) *string {
+			return fieldOf(llmAWS(r), func(w *registry.AWSAuth) *string { return &w.AccessKeyID })
+		}},
+		{path: []string{"llm_target", "auth", "aws", "secret_access_key"}, at: func(r *registry.Registry) *string {
+			return fieldOf(llmAWS(r), func(w *registry.AWSAuth) *string { return &w.SecretAccessKey })
+		}},
+		{path: []string{"llm_target", "auth", "aws", "session_token"}, at: func(r *registry.Registry) *string {
+			return fieldOf(llmAWS(r), func(w *registry.AWSAuth) *string { return &w.SessionToken })
+		}},
+		{path: []string{"llm_target", "auth", "azure", "api_key"}, at: func(r *registry.Registry) *string {
+			return fieldOf(llmAzure(r), func(z *registry.AzureAuth) *string { return &z.APIKey })
+		}},
+		{path: []string{"llm_target", "auth", "azure", "client_secret"}, at: func(r *registry.Registry) *string {
+			return fieldOf(llmAzure(r), func(z *registry.AzureAuth) *string { return &z.ClientSecret })
+		}},
+		{path: []string{"llm_target", "auth", "oauth", "client_secret"}, at: func(r *registry.Registry) *string {
+			return fieldOf(llmOAuth(r), func(o *registry.TargetOAuthConfig) *string { return &o.ClientSecret })
+		}},
+		{path: []string{"llm_target", "auth", "oauth", "refresh_token"}, at: func(r *registry.Registry) *string {
+			return fieldOf(llmOAuth(r), func(o *registry.TargetOAuthConfig) *string { return &o.RefreshToken })
+		}},
+		{path: []string{"llm_target", "auth", "oauth", "password"}, at: func(r *registry.Registry) *string {
+			return fieldOf(llmOAuth(r), func(o *registry.TargetOAuthConfig) *string { return &o.Password })
+		}},
+		{path: []string{"llm_target", "auth", "gcp_service_account"}, at: func(r *registry.Registry) *string {
+			if a := llmAuth(r); a != nil {
+				return a.GCPServiceAccount
+			}
+			return nil
+		}},
+	}
+	mcpFields = []credentialField[*registry.Registry]{
+		{path: []string{"mcp_target", "auth", "value"}, at: func(r *registry.Registry) *string {
+			return fieldOf(mcpAuth(r), func(a *registry.MCPAuth) *string { return &a.Value })
+		}},
+		{path: []string{"mcp_target", "auth", "client_secret"}, at: func(r *registry.Registry) *string {
+			return fieldOf(mcpAuth(r), func(a *registry.MCPAuth) *string { return &a.ClientSecret })
+		}},
+	}
+	a2aFields = []credentialField[*registry.Registry]{
+		{path: []string{"a2a_target", "auth", "value"}, at: func(r *registry.Registry) *string {
+			return fieldOf(a2aAuth(r), func(a *registry.MCPAuth) *string { return &a.Value })
+		}},
+		{path: []string{"a2a_target", "auth", "client_secret"}, at: func(r *registry.Registry) *string {
+			return fieldOf(a2aAuth(r), func(a *registry.MCPAuth) *string { return &a.ClientSecret })
+		}},
+	}
+	a2aCloudFields = []credentialField[*registry.Registry]{
+		{path: []string{"a2a_target", "cloud_auth", "aws", "access_key_id"}, at: func(r *registry.Registry) *string {
+			if c := a2aCloud(r); c != nil && c.AWS != nil {
+				return &c.AWS.AccessKeyID
+			}
+			return nil
+		}},
+		{path: []string{"a2a_target", "cloud_auth", "aws", "secret_access_key"}, at: func(r *registry.Registry) *string {
+			if c := a2aCloud(r); c != nil && c.AWS != nil {
+				return &c.AWS.SecretAccessKey
+			}
+			return nil
+		}},
+		{path: []string{"a2a_target", "cloud_auth", "aws", "session_token"}, at: func(r *registry.Registry) *string {
+			if c := a2aCloud(r); c != nil && c.AWS != nil {
+				return &c.AWS.SessionToken
+			}
+			return nil
+		}},
+		{path: []string{"a2a_target", "cloud_auth", "azure", "client_secret"}, at: func(r *registry.Registry) *string {
+			if c := a2aCloud(r); c != nil && c.Azure != nil {
+				return &c.Azure.ClientSecret
+			}
+			return nil
+		}},
+		{path: []string{"a2a_target", "cloud_auth", "gcp", "service_account_json"}, at: func(r *registry.Registry) *string {
+			if c := a2aCloud(r); c != nil && c.GCP != nil {
+				return &c.GCP.ServiceAccountJSON
+			}
+			return nil
+		}},
+	}
+)
+
+// eachRegistrySlot calls visit for every credential location of r that is
+// set. A fixed field has its full path in prefix and an empty key; a header
+// has its map's path in prefix and its name in key. The prefixes are shared:
+// visit must not modify or keep them.
+func eachRegistrySlot(r *registry.Registry, visit func(prefix []string, key, value string)) {
+	fields := func(list []credentialField[*registry.Registry]) {
+		for i := range list {
+			if v := list[i].at(r); v != nil {
+				visit(list[i].path, "", *v)
+			}
+		}
+	}
+	fields(llmFields)
+	if t := r.LLMTarget; t != nil {
+		switch headers := t.ProviderOptions[headersKey].(type) {
+		case map[string]any:
+			for k, v := range headers {
+				if s, ok := v.(string); ok {
+					visit(llmHeadersPrefix, k, s)
+				}
+			}
+		case map[string]string:
+			for k, v := range headers {
+				visit(llmHeadersPrefix, k, v)
+			}
+		}
+	}
+	fields(mcpFields)
+	if t := r.MCPTarget; t != nil {
+		for k, v := range t.Headers {
+			visit(mcpHeadersPrefix, k, v)
+		}
+	}
+	fields(a2aFields)
+	if t := r.A2ATarget; t != nil {
+		for k, v := range t.Headers {
+			visit(a2aHeadersPrefix, k, v)
+		}
+	}
+	fields(a2aCloudFields)
+}
+
+func slotPath(prefix []string, key string) []string {
+	if key == "" {
+		return slices.Clone(prefix)
+	}
+	return append(slices.Clone(prefix), key)
+}
+
 // registryHasRef reports whether any declared location of r holds a
 // reference-shaped value. It allocates nothing, so a registry without
 // references costs a few comparisons.
@@ -37,165 +247,23 @@ func registryHasRef(r *registry.Registry) bool {
 	if r == nil {
 		return false
 	}
-	if t := r.LLMTarget; t != nil {
-		if a := t.Auth; a != nil {
-			if k := a.APIKey; k != nil && (domain.IsRef(k.APIKey) || domain.IsRef(k.HeaderValue) || domain.IsRef(k.ParamValue)) {
-				return true
-			}
-			if w := a.AWS; w != nil && (domain.IsRef(w.AccessKeyID) || domain.IsRef(w.SecretAccessKey) || domain.IsRef(w.SessionToken)) {
-				return true
-			}
-			if z := a.Azure; z != nil && (domain.IsRef(z.APIKey) || domain.IsRef(z.ClientSecret)) {
-				return true
-			}
-			if o := a.OAuth; o != nil && (domain.IsRef(o.ClientSecret) || domain.IsRef(o.RefreshToken) || domain.IsRef(o.Password)) {
-				return true
-			}
-			if a.GCPServiceAccount != nil && domain.IsRef(*a.GCPServiceAccount) {
-				return true
-			}
-		}
-		switch headers := t.ProviderOptions[headersKey].(type) {
-		case map[string]any:
-			for _, v := range headers {
-				if s, ok := v.(string); ok && domain.IsRef(s) {
-					return true
-				}
-			}
-		case map[string]string:
-			for _, v := range headers {
-				if domain.IsRef(v) {
-					return true
-				}
-			}
-		}
-	}
-	if t := r.MCPTarget; t != nil {
-		if a := t.Auth; a != nil && (domain.IsRef(a.Value) || domain.IsRef(a.ClientSecret)) {
-			return true
-		}
-		for _, v := range t.Headers {
-			if domain.IsRef(v) {
-				return true
-			}
-		}
-	}
-	if t := r.A2ATarget; t != nil {
-		if a := t.Auth; a != nil && (domain.IsRef(a.Value) || domain.IsRef(a.ClientSecret)) {
-			return true
-		}
-		for _, v := range t.Headers {
-			if domain.IsRef(v) {
-				return true
-			}
-		}
-		if c := t.CloudAuth; c != nil {
-			if w := c.AWS; w != nil && (domain.IsRef(w.AccessKeyID) || domain.IsRef(w.SecretAccessKey) || domain.IsRef(w.SessionToken)) {
-				return true
-			}
-			if c.Azure != nil && domain.IsRef(c.Azure.ClientSecret) {
-				return true
-			}
-			if c.GCP != nil && domain.IsRef(c.GCP.ServiceAccountJSON) {
-				return true
-			}
-		}
-	}
-	return false
+	found := false
+	eachRegistrySlot(r, func(_ []string, _, value string) {
+		found = found || domain.IsRef(value)
+	})
+	return found
 }
 
 // registrySlots lists the declared locations of r that hold a
 // reference-shaped value.
 func registrySlots(r *registry.Registry) []slot {
 	var out []slot
-	add := func(value string, path ...string) {
+	eachRegistrySlot(r, func(prefix []string, key, value string) {
 		if domain.IsRef(value) {
+			path := slotPath(prefix, key)
 			out = append(out, slot{path: path, value: value, hosts: registryHosts(r, path)})
 		}
-	}
-	if t := r.LLMTarget; t != nil {
-		if a := t.Auth; a != nil {
-			if k := a.APIKey; k != nil {
-				add(k.APIKey, "llm_target", "auth", "api_key", "api_key")
-				add(k.HeaderValue, "llm_target", "auth", "api_key", "header_value")
-				add(k.ParamValue, "llm_target", "auth", "api_key", "param_value")
-			}
-			if w := a.AWS; w != nil {
-				add(w.AccessKeyID, "llm_target", "auth", "aws", "access_key_id")
-				add(w.SecretAccessKey, "llm_target", "auth", "aws", "secret_access_key")
-				add(w.SessionToken, "llm_target", "auth", "aws", "session_token")
-			}
-			if z := a.Azure; z != nil {
-				add(z.APIKey, "llm_target", "auth", "azure", "api_key")
-				add(z.ClientSecret, "llm_target", "auth", "azure", "client_secret")
-			}
-			if o := a.OAuth; o != nil {
-				add(o.ClientSecret, "llm_target", "auth", "oauth", "client_secret")
-				add(o.RefreshToken, "llm_target", "auth", "oauth", "refresh_token")
-				add(o.Password, "llm_target", "auth", "oauth", "password")
-			}
-			if a.GCPServiceAccount != nil {
-				add(*a.GCPServiceAccount, "llm_target", "auth", "gcp_service_account")
-			}
-		}
-		switch headers := t.ProviderOptions[headersKey].(type) {
-		case map[string]any:
-			for k, v := range headers {
-				if s, ok := v.(string); ok {
-					add(s, "llm_target", "provider_options", headersKey, k)
-				}
-			}
-		case map[string]string:
-			for k, v := range headers {
-				add(v, "llm_target", "provider_options", headersKey, k)
-			}
-		}
-	}
-	if t := r.MCPTarget; t != nil {
-		if a := t.Auth; a != nil {
-			add(a.Value, "mcp_target", "auth", "value")
-			add(a.ClientSecret, "mcp_target", "auth", "client_secret")
-		}
-		for k, v := range t.Headers {
-			add(v, "mcp_target", "headers", k)
-		}
-	}
-	if t := r.A2ATarget; t != nil {
-		if a := t.Auth; a != nil {
-			add(a.Value, "a2a_target", "auth", "value")
-			add(a.ClientSecret, "a2a_target", "auth", "client_secret")
-		}
-		for k, v := range t.Headers {
-			add(v, "a2a_target", "headers", k)
-		}
-		for _, s := range cloudAuthSlots(t.CloudAuth) {
-			add(s.value, s.path...)
-		}
-	}
-	return out
-}
-
-// cloudAuthSlots lists the credential fields of an A2A cloud_auth with their
-// values, reference-shaped or not.
-func cloudAuthSlots(c *registry.A2ACloudAuth) []slot {
-	if c == nil {
-		return nil
-	}
-	var out []slot
-	add := func(value string, path ...string) {
-		out = append(out, slot{path: append([]string{"a2a_target", "cloud_auth"}, path...), value: value})
-	}
-	if w := c.AWS; w != nil {
-		add(w.AccessKeyID, "aws", "access_key_id")
-		add(w.SecretAccessKey, "aws", "secret_access_key")
-		add(w.SessionToken, "aws", "session_token")
-	}
-	if z := c.Azure; z != nil {
-		add(z.ClientSecret, "azure", "client_secret")
-	}
-	if g := c.GCP; g != nil {
-		add(g.ServiceAccountJSON, "gcp", "service_account_json")
-	}
+	})
 	return out
 }
 
@@ -305,85 +373,34 @@ func copyRegistry(r *registry.Registry) *registry.Registry {
 // setSlot writes value at path of c, a copy from copyRegistry. path is one
 // that registrySlots returned for the same registry.
 func setSlot(c *registry.Registry, path []string, value string) {
-	if len(path) == 3 && path[0] == "mcp_target" && path[1] == headersKey {
-		c.MCPTarget.Headers[path[2]] = value
+	if len(path) == 0 {
 		return
 	}
-	if len(path) == 3 && path[0] == "a2a_target" && path[1] == headersKey {
-		c.A2ATarget.Headers[path[2]] = value
-		return
-	}
-	if len(path) == 4 && path[0] == "a2a_target" && path[1] == "cloud_auth" {
-		setCloudAuthSlot(c.A2ATarget.CloudAuth, path[2], path[3], value)
-		return
-	}
-	switch strings.Join(path[:min(len(path), 3)], ".") {
-	case "llm_target.auth.api_key":
-		switch path[3] {
-		case "api_key":
-			c.LLMTarget.Auth.APIKey.APIKey = value
-		case "header_value":
-			c.LLMTarget.Auth.APIKey.HeaderValue = value
-		case "param_value":
-			c.LLMTarget.Auth.APIKey.ParamValue = value
-		}
-	case "llm_target.auth.aws":
-		switch path[3] {
-		case "access_key_id":
-			c.LLMTarget.Auth.AWS.AccessKeyID = value
-		case "secret_access_key":
-			c.LLMTarget.Auth.AWS.SecretAccessKey = value
-		case "session_token":
-			c.LLMTarget.Auth.AWS.SessionToken = value
-		}
-	case "llm_target.auth.azure":
-		switch path[3] {
-		case "api_key":
-			c.LLMTarget.Auth.Azure.APIKey = value
-		case "client_secret":
-			c.LLMTarget.Auth.Azure.ClientSecret = value
-		}
-	case "llm_target.auth.oauth":
-		switch path[3] {
-		case "client_secret":
-			c.LLMTarget.Auth.OAuth.ClientSecret = value
-		case "refresh_token":
-			c.LLMTarget.Auth.OAuth.RefreshToken = value
-		case "password":
-			c.LLMTarget.Auth.OAuth.Password = value
-		}
-	case "llm_target.auth.gcp_service_account":
-		*c.LLMTarget.Auth.GCPServiceAccount = value
-	case "llm_target.provider_options.headers":
+	switch {
+	case len(path) == len(llmHeadersPrefix)+1 && slices.Equal(path[:len(llmHeadersPrefix)], llmHeadersPrefix):
 		switch headers := c.LLMTarget.ProviderOptions[headersKey].(type) {
 		case map[string]any:
-			headers[path[3]] = value
+			headers[path[len(path)-1]] = value
 		case map[string]string:
-			headers[path[3]] = value
+			headers[path[len(path)-1]] = value
 		}
-	case "mcp_target.auth.value":
-		c.MCPTarget.Auth.Value = value
-	case "mcp_target.auth.client_secret":
-		c.MCPTarget.Auth.ClientSecret = value
-	case "a2a_target.auth.value":
-		c.A2ATarget.Auth.Value = value
-	case "a2a_target.auth.client_secret":
-		c.A2ATarget.Auth.ClientSecret = value
+		return
+	case len(path) == len(mcpHeadersPrefix)+1 && slices.Equal(path[:len(mcpHeadersPrefix)], mcpHeadersPrefix):
+		c.MCPTarget.Headers[path[len(path)-1]] = value
+		return
+	case len(path) == len(a2aHeadersPrefix)+1 && slices.Equal(path[:len(a2aHeadersPrefix)], a2aHeadersPrefix):
+		c.A2ATarget.Headers[path[len(path)-1]] = value
+		return
 	}
-}
-
-func setCloudAuthSlot(c *registry.A2ACloudAuth, cloud, field, value string) {
-	switch cloud + "." + field {
-	case "aws.access_key_id":
-		c.AWS.AccessKeyID = value
-	case "aws.secret_access_key":
-		c.AWS.SecretAccessKey = value
-	case "aws.session_token":
-		c.AWS.SessionToken = value
-	case "azure.client_secret":
-		c.Azure.ClientSecret = value
-	case "gcp.service_account_json":
-		c.GCP.ServiceAccountJSON = value
+	for _, list := range [][]credentialField[*registry.Registry]{llmFields, mcpFields, a2aFields, a2aCloudFields} {
+		for i := range list {
+			if slices.Equal(list[i].path, path) {
+				if v := list[i].at(c); v != nil {
+					*v = value
+				}
+				return
+			}
+		}
 	}
 }
 
@@ -425,69 +442,43 @@ func RegistryReferences(r *registry.Registry) (uses []Use, embedded []Use) {
 // without being a reference.
 func registryEmbedded(r *registry.Registry) []slot {
 	var out []slot
-	visit := func(value string, path ...string) {
+	eachRegistrySlot(r, func(prefix []string, key, value string) {
 		if !domain.IsRef(value) && domain.ContainsRef(value) {
-			out = append(out, slot{path: path, value: value})
+			out = append(out, slot{path: slotPath(prefix, key), value: value})
 		}
-	}
-	if t := r.LLMTarget; t != nil {
-		if a := t.Auth; a != nil {
-			if k := a.APIKey; k != nil {
-				visit(k.APIKey, "llm_target", "auth", "api_key", "api_key")
-				visit(k.HeaderValue, "llm_target", "auth", "api_key", "header_value")
-				visit(k.ParamValue, "llm_target", "auth", "api_key", "param_value")
-			}
-			if w := a.AWS; w != nil {
-				visit(w.AccessKeyID, "llm_target", "auth", "aws", "access_key_id")
-				visit(w.SecretAccessKey, "llm_target", "auth", "aws", "secret_access_key")
-				visit(w.SessionToken, "llm_target", "auth", "aws", "session_token")
-			}
-			if z := a.Azure; z != nil {
-				visit(z.APIKey, "llm_target", "auth", "azure", "api_key")
-				visit(z.ClientSecret, "llm_target", "auth", "azure", "client_secret")
-			}
-			if o := a.OAuth; o != nil {
-				visit(o.ClientSecret, "llm_target", "auth", "oauth", "client_secret")
-				visit(o.RefreshToken, "llm_target", "auth", "oauth", "refresh_token")
-				visit(o.Password, "llm_target", "auth", "oauth", "password")
-			}
-			if a.GCPServiceAccount != nil {
-				visit(*a.GCPServiceAccount, "llm_target", "auth", "gcp_service_account")
-			}
-		}
-		switch headers := t.ProviderOptions[headersKey].(type) {
-		case map[string]any:
-			for k, v := range headers {
-				if s, ok := v.(string); ok {
-					visit(s, "llm_target", "provider_options", headersKey, k)
-				}
-			}
-		case map[string]string:
-			for k, v := range headers {
-				visit(v, "llm_target", "provider_options", headersKey, k)
-			}
-		}
-	}
-	if t := r.MCPTarget; t != nil {
-		if a := t.Auth; a != nil {
-			visit(a.Value, "mcp_target", "auth", "value")
-			visit(a.ClientSecret, "mcp_target", "auth", "client_secret")
-		}
-		for k, v := range t.Headers {
-			visit(v, "mcp_target", headersKey, k)
-		}
-	}
-	if t := r.A2ATarget; t != nil {
-		if a := t.Auth; a != nil {
-			visit(a.Value, "a2a_target", "auth", "value")
-			visit(a.ClientSecret, "a2a_target", "auth", "client_secret")
-		}
-		for k, v := range t.Headers {
-			visit(v, "a2a_target", headersKey, k)
-		}
-		for _, s := range cloudAuthSlots(t.CloudAuth) {
-			visit(s.value, s.path...)
-		}
-	}
+	})
 	return out
+}
+
+// MapRegistryCredentials returns r with fn applied to every credential it
+// holds. Empty values and values that are or embed a reference are left as
+// they are. r is never modified: the result is a copy when anything changed,
+// and r itself otherwise.
+func MapRegistryCredentials(r *registry.Registry, fn CredentialFunc) (*registry.Registry, error) {
+	if r == nil {
+		return nil, nil
+	}
+	var out *registry.Registry
+	var err error
+	eachRegistrySlot(r, func(prefix []string, key, value string) {
+		if err != nil || !mappable(value) {
+			return
+		}
+		mapped, ferr := fn(value)
+		if ferr != nil {
+			err = ferr
+			return
+		}
+		if out == nil {
+			out = copyRegistry(r)
+		}
+		setSlot(out, slotPath(prefix, key), mapped)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return r, nil
+	}
+	return out, nil
 }

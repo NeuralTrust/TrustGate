@@ -113,7 +113,11 @@ func (a *AuthInterceptor) authorize(ctx context.Context, warnLegacy bool) (conte
 		return ctx, err
 	}
 	a.legacyTokens.accepted(ctx, id, warnLegacy)
-	return WithIdentity(WithScope(ctx, id.Scope), id), nil
+	scoped := WithIdentity(WithScope(ctx, id.Scope), id)
+	if a.listener.mode != "" {
+		scoped = withPublicListener(scoped)
+	}
+	return scoped, nil
 }
 
 type scopedServerStream struct {
