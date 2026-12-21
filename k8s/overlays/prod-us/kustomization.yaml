@@ -15,6 +15,7 @@ resources:
 - psc-backendpolicies.yaml
 components:
 - ../../components/config-sync-public-listener
+- ../../components/config-sync-public-route
 patchesStrategicMerge:
 - patches/hpa-patch.yaml
 - patches/resources-patch.yaml
