@@ -50,7 +50,31 @@ func (m *AdminAuthzMiddleware) RequireGatewayAccess(resource AdminResource) fibe
 // llm-store here, and each route then asks for its own family through
 // RequireStoreScope, which also checks the tenant.
 func (m *AdminAuthzMiddleware) RequireStoreGatewayAccess() fiber.Handler {
-	return m.guard(ResourceRegistries, "", false, ScopeFamilyMCP, ScopeFamilyLLMStore)
+	guard := m.guard(ResourceRegistries, "", false, ScopeFamilyMCP, ScopeFamilyLLMStore)
+	return func(c *fiber.Ctx) error {
+		// store:self reaches the group only; each route still asks for its scope.
+		if AdminIdentityFromContext(c).HoldsStoreSelf() {
+			return c.Next()
+		}
+		return guard(c)
+	}
+}
+
+// RequireStoreSelfScope is RequireStoreScope for the caller's own Store routes
+// (/store/principal/*): a user token holding store:self passes too.
+func (m *AdminAuthzMiddleware) RequireStoreSelfScope(family string) fiber.Handler {
+	scoped := m.RequireStoreScope(family)
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if !identity.HoldsStoreSelf() {
+			return scoped(c)
+		}
+		gatewayID, err := httpio.ParseGatewayID(c)
+		if err != nil {
+			return httpio.WriteError(c, err)
+		}
+		return m.requireOwnership(c, identity, gatewayID)
+	}
 }
 
 // RequireStoreScope ends the Store guard on every Store route: the family's
@@ -90,6 +114,31 @@ func (m *AdminAuthzMiddleware) DenyUserScoped() fiber.Handler {
 		identity := AdminIdentityFromContext(c)
 		if identity.UserScoped {
 			return m.forbidden(c, identity, "route is not covered by user token scopes")
+		}
+		return c.Next()
+	}
+}
+
+// DenyUserToken refuses a person's scoped user token on routes the scope catalog
+// does not cover. A tenant service token passes and is held to its family scope
+// by the route's gateway guard.
+func (m *AdminAuthzMiddleware) DenyUserToken() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.IsUserToken() {
+			return m.forbidden(c, identity, "route is not covered by user token scopes")
+		}
+		return c.Next()
+	}
+}
+
+// DenyScopedServiceToken refuses a tenant ES256 service token, which carries
+// user scopes but is no person.
+func (m *AdminAuthzMiddleware) DenyScopedServiceToken() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.IsTenantServiceToken() {
+			return m.forbidden(c, identity, "route is not covered by service token scopes")
 		}
 		return c.Next()
 	}
@@ -192,14 +241,25 @@ func (m *AdminAuthzMiddleware) RequireGatewayCollectionAccess() fiber.Handler {
 // RequireInteractiveIdentity rejects non-platform services on routes that are not
 // gateway-scoped (catalogs, playground traces, config-sync) and on
 // gateway-scoped routes that act only on the calling user (the caller's
-// personal LLM key) or that a person runs for another user (an admin creating
-// a user's personal key). A machine credential is deliberately narrow: anything
-// it cannot be bound to a gateway for is out of its reach, and it is no user,
-// so it holds nothing of its own and issues nothing in anyone's name.
+// personal LLM key). A machine credential is deliberately narrow: anything it
+// cannot be bound to a gateway for is out of its reach, and it is no user, so
+// it holds nothing of its own.
 func (m *AdminAuthzMiddleware) RequireInteractiveIdentity() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := AdminIdentityFromContext(c)
 		if identity.Kind != AdminIdentityPlatform && identity.IsMachine() {
+			return m.forbidden(c, identity, "credential is not a person")
+		}
+		return c.Next()
+	}
+}
+
+// RequireInteractiveOrTenantService is RequireInteractiveIdentity that also lets
+// a tenant service token through; its family scope is checked by the route.
+func (m *AdminAuthzMiddleware) RequireInteractiveOrTenantService() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		identity := AdminIdentityFromContext(c)
+		if identity.Kind != AdminIdentityPlatform && identity.IsRestrictedMachine() {
 			return m.forbidden(c, identity, "credential is not a person")
 		}
 		return c.Next()
@@ -219,7 +279,7 @@ func (m *AdminAuthzMiddleware) RequireCatalogRegistryAccess() fiber.Handler {
 		if identity.Kind == AdminIdentityPlatform {
 			return c.Next()
 		}
-		if identity.IsMachine() {
+		if identity.IsRestrictedMachine() {
 			return m.forbidden(c, identity, "credential is not a person")
 		}
 		gatewayID, _, ok := httpio.CatalogRegistryScope(c)

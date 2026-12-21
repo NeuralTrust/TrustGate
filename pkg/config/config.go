@@ -213,6 +213,7 @@ type Config struct {
 	SemanticCache       SemanticCacheConfig
 	SessionStore        SessionStoreConfig
 	Telemetry           TelemetryConfig
+	Kubernetes          KubernetesResource
 	Metrics             MetricsConfig
 	UsageRecords        UsageRecordsConfig
 	TrafficLabels       TrafficLabelsConfig
@@ -998,6 +999,7 @@ func LoadConfig() (*Config, error) {
 		SemanticCache:       getSemanticCacheConfig(redisConfig.Cluster),
 		SessionStore:        getSessionStoreConfig(),
 		Telemetry:           getTelemetryConfig(),
+		Kubernetes:          getKubernetesResource(),
 		Metrics:             getMetricsConfig(),
 		UsageRecords:        getUsageRecordsConfig(),
 		TrafficLabels:       getTrafficLabelsConfig(),

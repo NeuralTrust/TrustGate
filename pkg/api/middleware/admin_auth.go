@@ -199,6 +199,7 @@ func (m *AdminAuthMiddleware) resolveUserIdentity(ctx context.Context, tokenStri
 		Subject:    claims.Subject,
 		Email:      claims.Email,
 		Scopes:     claims.Scopes,
+		Groups:     claims.Groups,
 		Issuer:     claims.Issuer,
 		UserScoped: true,
 	}, nil

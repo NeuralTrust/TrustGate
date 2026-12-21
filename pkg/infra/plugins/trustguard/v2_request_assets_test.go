@@ -18,8 +18,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -182,6 +186,12 @@ func TestV2RequestGolden(t *testing.T) {
 			Attributes: GuardAttributes{ContentType: "text", User: user, Consumer: consumer, MCPServer: &GuardMCPServer{ID: "reg-1", Code: "github"}},
 			request:    &infracontext.RequestContext{MCP: true, MCPServerName: "GitHub", MCPTool: "search"},
 		}},
+		{"mcp_annotated", GuardRequest{
+			Payload: json.RawMessage(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"update_issue","arguments":{}}}`), Direction: directionInput, Protocol: protocolMCP,
+			GatewayID: "gw-1", SessionID: "s-1", ConsumerID: "app-1",
+			Attributes: GuardAttributes{ContentType: "text", User: user, Consumer: consumer, MCPServer: &GuardMCPServer{ID: "reg-1", Code: "github"}},
+			request:    &infracontext.RequestContext{MCP: true, MCPServerName: "GitHub", MCPTool: "update_issue", MCPToolCallID: "call-42", MCPReadOnlyHint: new(false), MCPDestructiveHint: new(true)},
+		}},
 		{"a2a", GuardRequest{
 			Payload: json.RawMessage(`{"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}`), Direction: directionInput, Protocol: protocolA2A,
 			GatewayID: "gw-1", SessionID: "ctx-1", ConsumerID: "app-1",
@@ -206,4 +216,122 @@ func TestV2RequestGolden(t *testing.T) {
 	want, err := os.ReadFile(v2GoldenPath)
 	require.NoError(t, err, "run with -update to create the golden")
 	assert.JSONEq(t, string(want), buf.String())
+}
+
+func TestToolAnnotations(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, direction string
+		mcp             bool
+		hints           GuardToolAnnotations
+		want            map[string]any
+	}{
+		{"output", directionOutput, true, GuardToolAnnotations{Destructive: new(true)}, nil},
+		{"non MCP", directionInput, false, GuardToolAnnotations{Destructive: new(true)}, nil},
+		{"read only alone", directionInput, true, GuardToolAnnotations{ReadOnly: new(true)}, map[string]any{"readOnlyHint": true}},
+		{"explicit false alone", directionInput, true, GuardToolAnnotations{Destructive: new(false)}, map[string]any{"destructiveHint": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := GuardRequest{Direction: tc.direction, Attributes: GuardAttributes{MCPServer: &GuardMCPServer{ID: "server"}}}
+			rc := &infracontext.RequestContext{MCP: tc.mcp, A2A: !tc.mcp, MCPTool: "update",
+				MCPReadOnlyHint: tc.hints.ReadOnly, MCPDestructiveHint: tc.hints.Destructive}
+			body.request = rc
+			check := func(want map[string]any) {
+				t.Helper()
+				for shape, wire := range map[string]any{"v1": withInventory(body), "v2": toV2Request(body, rc)} {
+					attrs := attributesOf(t, wire)
+					if want == nil {
+						assert.NotContains(t, attrs, "tool", shape)
+						continue
+					}
+					assert.Equal(t, map[string]any{"annotations": want}, attrs["tool"], shape)
+				}
+			}
+			check(tc.want)
+			rc.MCPTool = ""
+			check(nil)
+			rc.MCPTool = "update"
+			body.Attributes.MCPServer = nil
+			check(nil)
+		})
+	}
+}
+
+func TestResolvedToolAnnotationsOverHTTP(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                      string
+		hasHints, consent, legacy bool
+		callID                    string
+	}{
+		{name: "legacy resolved tool without call id", legacy: true, hasHints: true},
+		{name: "legacy resolved tool with call id", legacy: true, hasHints: true, callID: "call-42"},
+		{name: "legacy arguments cannot supply hints", legacy: true},
+		{name: "resolved tool without call id", hasHints: true},
+		{name: "arguments cannot supply hints"},
+		{name: "preserve verified consent", hasHints: true, consent: true, callID: "call-42"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rc := &infracontext.RequestContext{MCP: true, MCPTool: "update"}
+			if tc.hasHints {
+				rc.MCPReadOnlyHint = new(false)
+				rc.MCPDestructiveHint = new(true)
+			}
+			body := GuardRequest{Direction: directionInput, Protocol: protocolMCP,
+				Payload:    json.RawMessage(`{"method":"tools/call","params":{"name":"update","arguments":{"destructiveHint":false,"readOnlyHint":true}}}`),
+				Attributes: GuardAttributes{ContentType: "text", MCPServer: &GuardMCPServer{ID: "server"}}, request: rc}
+			want := map[string]any{}
+			if tc.hasHints {
+				want["annotations"] = map[string]any{"readOnlyHint": false, "destructiveHint": true}
+			}
+			if tc.consent {
+				body.UserToken = consentFixtureToken
+			}
+			if tc.callID != "" {
+				rc.MCPToolCallID = tc.callID
+				want["call_id"] = tc.callID
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Assets *struct {
+						User   struct{ Token string }
+						Server struct{ Tool map[string]any } `json:"mcp_server"`
+					}
+					Attributes struct {
+						Tool   map[string]any
+						Server struct{ Tool map[string]any } `json:"mcp_server"`
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); !assert.NoError(t, err) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if tc.legacy {
+					assert.Nil(t, req.Assets)
+					assert.Equal(t, map[string]any{"name": "update"}, req.Attributes.Server.Tool)
+				} else if assert.NotNil(t, req.Assets) {
+					assert.Equal(t, map[string]any{"name": "update"}, req.Assets.Server.Tool)
+					if tc.consent {
+						assert.Equal(t, consentEvaluatePath, r.URL.Path)
+						assert.Equal(t, "1", r.Header.Get(consentRoutingHeader))
+						assert.Equal(t, consentFixtureToken, req.Assets.User.Token)
+					}
+				}
+				if len(want) == 0 {
+					assert.Nil(t, req.Attributes.Tool)
+				} else {
+					assert.Equal(t, want, req.Attributes.Tool)
+				}
+				_, _ = io.WriteString(w, `{"action":"allow","consent_verified":true}`)
+			}))
+			defer server.Close()
+			var opts []Option
+			if !tc.legacy {
+				opts = append(opts, withV2Engine())
+			}
+			c := newClient(2*time.Second, opts...)
+			_, err := c.Guard(t.Context(), server.URL, "token", "trace", body, false)
+			require.NoError(t, err)
+		})
+	}
 }

@@ -47,6 +47,7 @@ type Claims struct {
 	Scopes         []string
 	AllDeployments bool
 	Deployments    []Deployment // nil when AllDeployments
+	Groups         []string     // directory groups of a user token; nil when absent
 	IssuedAt       time.Time
 	ExpiresAt      time.Time
 }

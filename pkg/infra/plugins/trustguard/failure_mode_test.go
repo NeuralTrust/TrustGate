@@ -192,11 +192,29 @@ func availabilityLegs() []failureLeg {
 		{"5xx", failureReasonTransport, func(t *testing.T) *Plugin {
 			return newTestPlugin(t, adapter.NewRegistry(), newServer(t, &fakeGuard{status: http.StatusInternalServerError}).URL)
 		}},
+		{"entitlements 503", failureReasonEntitlementsUnavailable, guardAnswering(http.StatusServiceUnavailable, entitlementsUnavailableBody)},
+		{"empty 503", failureReasonTransport, guardAnswering(http.StatusServiceUnavailable, "")},
+		{"html 503", failureReasonTransport, guardAnswering(http.StatusServiceUnavailable, htmlUnavailableBody)},
+		{"other json 503", failureReasonTransport, guardAnswering(http.StatusServiceUnavailable, `{"error":"too many evaluations are in flight; retry later"}`)},
 		{"timeout", failureReasonTimeout, func(t *testing.T) *Plugin {
 			f := &fakeGuard{response: GuardResponse{Status: statusAllow}, delay: 2 * time.Second}
 			return New(adapter.NewRegistry(), newServer(t, f).URL, 150*time.Millisecond, "test-client", "test-secret", nil,
 				withBaseTransport(testTransport(t)))
 		}},
+	}
+}
+
+const (
+	entitlementsUnavailableBody = `{"error":"rate limit entitlements unavailable","trace_id":"t-1","request_id":"r-1"}`
+	htmlUnavailableBody         = "<html><body><h1>503 Service Unavailable</h1></body></html>"
+)
+
+// guardAnswering is a TrustGuard whose evaluate answers status with raw as the
+// body, standing in for TrustGuard itself or a proxy in front of it.
+func guardAnswering(status int, raw string) func(t *testing.T) *Plugin {
+	return func(t *testing.T) *Plugin {
+		f := &fakeGuard{preflight: func(GuardRequest) (int, string) { return status, raw }}
+		return newTestPlugin(t, adapter.NewRegistry(), newServer(t, f).URL)
 	}
 }
 
@@ -278,7 +296,18 @@ func TestExecutePayloadTooLargeIsTheSameInBothModes(t *testing.T) {
 
 func TestInspectSegmentFailureModeOnAvailabilityFailures(t *testing.T) {
 	t.Parallel()
-	for _, status := range []int{http.StatusInternalServerError, http.StatusBadGateway} {
+	for _, answer := range []struct {
+		name   string
+		status int
+		raw    []byte
+		reason string
+	}{
+		{"500", http.StatusInternalServerError, nil, failureReasonTransport},
+		{"502", http.StatusBadGateway, nil, failureReasonTransport},
+		{"entitlements 503", http.StatusServiceUnavailable, []byte(entitlementsUnavailableBody), failureReasonEntitlementsUnavailable},
+		{"empty 503", http.StatusServiceUnavailable, []byte{}, failureReasonTransport},
+		{"html 503", http.StatusServiceUnavailable, []byte(htmlUnavailableBody), failureReasonTransport},
+	} {
 		for _, tc := range []struct {
 			mode string
 			pm   policy.Mode
@@ -289,13 +318,15 @@ func TestInspectSegmentFailureModeOnAvailabilityFailures(t *testing.T) {
 			{"closed", policy.ModeEnforce, true},
 			{"closed", policy.ModeObserve, false},
 		} {
-			t.Run(http.StatusText(status)+"/"+tc.mode+"/"+string(tc.pm), func(t *testing.T) {
+			t.Run(answer.name+"/"+tc.mode+"/"+string(tc.pm), func(t *testing.T) {
 				t.Parallel()
-				g := &segmentGuard{status: status}
+				g := &segmentGuard{status: answer.status, rawBody: answer.raw}
 				p := newTestPlugin(t, adapter.NewRegistry(), newSegmentServer(t, g).URL)
 				set := withFailureMode(streamingSettings(nil), tc.mode)
-				verdict, err := p.InspectSegment(segmentTraceContext(), execInput(policy.StagePreResponse, tc.pm, set, segmentRequest(), nil),
-					appplugins.StreamSegment{Seq: 1, Accumulated: "Hello world"})
+				event, span := newEvent()
+				in := execInputWithEvent(policy.StagePreResponse, tc.pm, set, segmentRequest(), nil, event)
+				ctx := segmentTraceContext()
+				verdict, err := p.InspectSegment(ctx, in, appplugins.StreamSegment{Seq: 1, Accumulated: "Hello world"})
 				require.NoError(t, err)
 				require.NotNil(t, verdict)
 				assert.Equal(t, tc.cut, verdict.Block)
@@ -303,7 +334,15 @@ func TestInspectSegmentFailureModeOnAvailabilityFailures(t *testing.T) {
 					assert.Equal(t, appplugins.TypeGuardrailInputUninspectable, verdict.Type)
 					require.NotNil(t, verdict.Failure)
 					assert.Equal(t, appplugins.FailureClassAvailability, verdict.Failure.Class, "the class stays the real one")
+					assert.Equal(t, appplugins.FailureTransport, verdict.Failure.Reason)
+					return
 				}
+
+				_, err = p.InspectSegment(ctx, in, appplugins.StreamSegment{Seq: 2, Closing: true, Report: appplugins.StreamReport{Evals: 1}})
+				require.NoError(t, err)
+				extras, ok := span.PluginAttrsCopy().Extras.(guardData)
+				require.True(t, ok)
+				assert.Equal(t, answer.reason, extras.FailureReason)
 			})
 		}
 	}

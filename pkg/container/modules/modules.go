@@ -18,10 +18,14 @@ import "github.com/NeuralTrust/TrustGate/pkg/container"
 
 func All(plane string, dbless bool) []container.Option {
 	if dbless && isDataPlane(plane) {
-		return dataPlaneModules()
+		return append(dataPlaneModules(), container.WithModule(servingPlaneModule(plane)))
 	}
 	opts := fullModules()
-	return append(opts, container.WithModule(adminReadiness(plane)), container.WithModule(usageForPlane(plane)))
+	return append(opts,
+		container.WithModule(servingPlaneModule(plane)),
+		container.WithModule(adminReadiness(plane)),
+		container.WithModule(usageForPlane(plane)),
+	)
 }
 
 // Plane names, as the binary's first argument gives them.

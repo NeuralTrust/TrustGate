@@ -107,7 +107,7 @@ func (h *LLMKeyHandler) Create(c *fiber.Ctx) error {
 
 // CreateForUser godoc
 // @Summary      Create a user's personal LLM key
-// @Description  Issues a key of the user named in the path, on the gateway, linked to no consumer, and returns its secret once, for the admin to hand over. Without group_id it is the user's personal key, the one they would create themselves; with group_id (and group_name, required with it) it is their key for that directory group, whose spend is attributed to the group. A user holds at most one personal key and one key per group on a gateway. expires_at is optional (absent never expires; set, within the next 366 days), and the user rotates or revokes the key afterwards as their own. owner_email is the email every call the key makes is shown under; absent, it is recorded when the console next reconciles the key. Which users an admin may issue keys for is the console's call; TrustGate checks only that the gateway is the caller's tenant's. Needs a signed-in tenant user: a service credential or a platform token answers 403.
+// @Description  Issues a key of the user named in the path, on the gateway, linked to no consumer, and returns its secret once, for the admin to hand over. Without group_id it is the user's personal key, the one they would create themselves; with group_id (and group_name, required with it) it is their key for that directory group, whose spend is attributed to the group. A user holds at most one personal key and one key per group on a gateway. expires_at is optional (absent never expires; set, within the next 366 days), and the user rotates or revokes the key afterwards as their own. owner_email is the email every call the key makes is shown under; absent, it is recorded when the console next reconciles the key. Which users an admin may issue keys for is the console's call; TrustGate checks only that the gateway is the caller's tenant's. Needs a tenant console user or a tenant service token: a person user token, a gateway service credential or a platform token answers 403.
 // @Tags         store
 // @Accept       json
 // @Produce      json
@@ -118,13 +118,13 @@ func (h *LLMKeyHandler) Create(c *fiber.Ctx) error {
 // @Success      201         {object}  storeresponse.IssuedPersonalKeyResponse
 // @Failure      400         {object}  httpio.ErrorBody
 // @Failure      401         {object}  httpio.ErrorBody
-// @Failure      403         {object}  httpio.ErrorBody  "Not a signed-in tenant user: service credential, platform token or no user id"
+// @Failure      403         {object}  httpio.ErrorBody  "Not a tenant console user or tenant service token: person user token, gateway service credential, platform token or no tenant"
 // @Failure      404         {object}  httpio.ErrorBody  "No such gateway"
 // @Failure      409         {object}  httpio.ErrorBody  "The user already holds a key for this group on this gateway, or a personal key when no group is named"
 // @Failure      422         {object}  httpio.ErrorBody  "An out-of-range expires_at, an owner_email that is not an address, or a group_id without group_name (or the reverse)"
 // @Router       /v1/gateways/{gateway_id}/store/users/{user_id}/llm-key [post]
 func (h *LLMKeyHandler) CreateForUser(c *fiber.Ctx) error {
-	gatewayID, _, err := selfScope(c)
+	gatewayID, err := adminScope(c)
 	if err != nil {
 		return httpio.WriteError(c, err)
 	}
@@ -325,4 +325,18 @@ func selfScope(c *fiber.Ctx) (ids.GatewayID, string, error) {
 		return gatewayID, "", fmt.Errorf("only a signed-in user can act on their own keys and values: %w", commonerrors.ErrForbidden)
 	}
 	return gatewayID, owner, nil
+}
+
+// adminScope admits a tenant caller that acts for another user: a console user
+// or a tenant service token. A person user token is refused.
+func adminScope(c *fiber.Ctx) (ids.GatewayID, error) {
+	gatewayID, err := httpio.ParseGatewayID(c)
+	if err != nil {
+		return gatewayID, err
+	}
+	identity := middleware.AdminIdentityFromContext(c)
+	if identity.Kind != middleware.AdminIdentityHuman || identity.TenantID == "" || identity.IsUserToken() {
+		return gatewayID, fmt.Errorf("only a tenant console user or service token can issue another user's key: %w", commonerrors.ErrForbidden)
+	}
+	return gatewayID, nil
 }

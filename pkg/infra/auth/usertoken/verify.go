@@ -114,6 +114,7 @@ type tokenClaims struct {
 	Email       string            `json:"email"`
 	TokenUse    string            `json:"token_use"`
 	Deployments *deploymentsClaim `json:"deployments"`
+	Groups      []string          `json:"groups"`
 }
 
 func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
@@ -151,6 +152,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
 		Scopes:         splitScopes(tc.Scope),
 		AllDeployments: tc.Deployments.all,
 		Deployments:    tc.Deployments.list,
+		Groups:         tc.Groups,
 	}
 	if tc.IssuedAt != nil {
 		c.IssuedAt = tc.IssuedAt.Time

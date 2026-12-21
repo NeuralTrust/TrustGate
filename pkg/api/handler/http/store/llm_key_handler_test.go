@@ -119,8 +119,33 @@ func TestLLMKeyHandler_RefusesCallersWithoutATenantUser(t *testing.T) {
 			status, raw := callLLMKeys(t, app, route[0], gw, route[1], validLLMKeyBody)
 			require.Equal(t, http.StatusForbidden, status, "%s on %s llm-keys%s: %s", name, route[0], route[1], raw)
 		}
-		status, raw := callUserLLMKey(t, app, gw, "bob", validLLMKeyBody)
-		require.Equal(t, http.StatusForbidden, status, "%s creating another user's key: %s", name, raw)
+	}
+}
+
+// Issuing another user's key needs a tenant caller that is not a person user token.
+func TestLLMKeyHandler_CreateForUserCallers(t *testing.T) {
+	t.Parallel()
+	gw := ids.New[ids.GatewayKind]()
+	for name, tc := range map[string]struct {
+		identity middleware.AdminIdentity
+		want     int
+	}{
+		"tenant service token": {middleware.AdminIdentity{Kind: middleware.AdminIdentityHuman, TenantID: "t1", Subject: "svc:app", UserScoped: true, ServiceToken: true}, http.StatusCreated},
+		"console user":         {middleware.AdminIdentity{Kind: middleware.AdminIdentityHuman, TenantID: "t1", Subject: "alice"}, http.StatusCreated},
+		"person user token":    {middleware.AdminIdentity{Kind: middleware.AdminIdentityHuman, TenantID: "t1", Subject: "alice", UserScoped: true}, http.StatusForbidden},
+		"gateway credential":   {middleware.AdminIdentity{Kind: middleware.AdminIdentityService, TenantID: "t1", GatewayID: gw.String()}, http.StatusForbidden},
+		"platform token":       {middleware.AdminIdentity{Kind: middleware.AdminIdentityPlatform, Subject: "alice"}, http.StatusForbidden},
+		"no tenant":            {middleware.AdminIdentity{Kind: middleware.AdminIdentityHuman, Subject: "svc:app", UserScoped: true, ServiceToken: true}, http.StatusForbidden},
+	} {
+		keys := appauthmocks.NewPersonalKeys(t)
+		if tc.want == http.StatusCreated {
+			a, err := domain.NewOwnedAPIKeyAuth(gw, "bob", domain.KeyGroup{}, nil, time.Now())
+			require.NoError(t, err)
+			keys.EXPECT().Create(mock.Anything, gw, appauth.PersonalKeyOwner{ID: "bob"}, domain.KeyGroup{}, mock.Anything).
+				Return(&appauth.PersonalKey{Auth: a, ConsumerIDs: []ids.ConsumerID{}}, nil).Once()
+		}
+		status, raw := callUserLLMKey(t, newLLMKeyApp(keys, tc.identity), gw, "bob", `{}`)
+		require.Equal(t, tc.want, status, "%s: %s", name, raw)
 	}
 }
 

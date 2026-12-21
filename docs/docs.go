@@ -2276,7 +2276,7 @@ const docTemplate = `{
         },
         "/v1/gateways/{gateway_id}/key-groups/{group_id}/budget": {
             "put": {
-                "description": "Creates or replaces the monthly budget of the directory group group_id (the console's DirectoryGroup id, the group_id its members' group keys carry). Limits are US dollars of priced cost over the UTC calendar month, reset on the 1st: monthly_limit_usd is the group's total, shared by every member; member_monthly_limit_usd is what each member may spend through their key for the group; member_overrides ({\"\u003cuser id\u003e\": \u003cdollars\u003e}) replaces that per-member limit for the members it names. Null or absent is no limit, and at least one limit or override is required; a limit is a finite number of dollars, zero or more (zero allows no spend). A request is held to the first limit it has reached. action block answers such a request 429 budget_exceeded until the month turns; action alert lets it through and records the decision. Either way the console is told once per limit and month (event key_group_budget_reached on CONSOLE_EVENTS_URL). A replaced budget keeps the spend counted so far this month.",
+                "description": "Creates or replaces the monthly budget of the directory group group_id (the console's DirectoryGroup id, the group_id its members' group keys carry). Limits are US dollars of priced cost over the UTC calendar month, reset on the 1st: monthly_limit_usd is the group's total, shared by every member; member_monthly_limit_usd is what each member may spend through their key for the group; member_overrides ({\"\u003cuser id\u003e\": \u003cdollars\u003e}) replaces that per-member limit for the members it names. Null or absent is no limit, and at least one limit or override is required; a limit is a finite number of dollars, zero or more (zero allows no spend). A request is held to the first limit it has reached. action block answers such a request 429 budget_exceeded until the month turns; action alert lets it through and records the decision. Either way the console is told once per limit and month (event key_group_budget_reached on CONSOLE_EVENTS_URL). A replaced budget keeps the spend counted so far this month. A tenant service token with the gateways:write scope is accepted.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2333,7 +2333,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "A service credential, or no access to the gateway",
+                        "description": "A person user token, a gateway service credential, or no access to the gateway",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
@@ -2358,7 +2358,7 @@ const docTemplate = `{
                 ]
             },
             "delete": {
-                "description": "Removes the budget of the directory group group_id: its keys are no longer held to a group or member limit. The spend counted this month is kept, so a budget set again later in the month starts from it.",
+                "description": "Removes the budget of the directory group group_id: its keys are no longer held to a group or member limit. The spend counted this month is kept, so a budget set again later in the month starts from it. A tenant service token with the gateways:write scope is accepted.",
                 "tags": [
                     "key-groups"
                 ],
@@ -2397,7 +2397,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "A service credential, or no access to the gateway",
+                        "description": "A person user token, a gateway service credential, or no access to the gateway",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
@@ -2475,7 +2475,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "Registers a confidential OAuth client for the gateway and returns its client_secret once: it is stored only as a digest and can never be read again. kind m365_copilot is Microsoft 365 Copilot signing people in to the MCP Store through a Teams Developer Portal OAuth client registration; it fixes the redirect URIs to Teams' OAuth redirects. The client authenticates to /oauth/token with client_secret_basic or client_secret_post, and PKCE stays required. A gateway holds at most 20 clients.",
+                "description": "Registers a confidential OAuth client for the gateway and returns its client_secret once: it is stored only as a digest and can never be read again. kind m365_copilot is Microsoft 365 Copilot signing people in to the MCP Store through a Teams Developer Portal OAuth client registration; it fixes the redirect URIs to Teams' OAuth redirects. The client authenticates to /oauth/token with client_secret_basic or client_secret_post, and PKCE stays required. A gateway holds at most 20 clients. A tenant service token with the gateways:write scope is accepted.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2525,7 +2525,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "A service credential, or no access to the gateway",
+                        "description": "A person user token, a gateway service credential, or no access to the gateway",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
@@ -2552,7 +2552,7 @@ const docTemplate = `{
         },
         "/v1/gateways/{gateway_id}/oauth-clients/{client_id}": {
             "delete": {
-                "description": "Deletes the client. Once the change reaches the data planes, its sign-ins, code exchanges and refreshes are refused, so every session it holds ends when its access token expires (at most an hour).",
+                "description": "Deletes the client. Once the change reaches the data planes, its sign-ins, code exchanges and refreshes are refused, so every session it holds ends when its access token expires (at most an hour). A tenant service token with the gateways:write scope is accepted.",
                 "tags": [
                     "oauth-clients"
                 ],
@@ -2591,7 +2591,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "A service credential, or no access to the gateway",
+                        "description": "A person user token, a gateway service credential, or no access to the gateway",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
@@ -2612,7 +2612,7 @@ const docTemplate = `{
         },
         "/v1/gateways/{gateway_id}/oauth-clients/{client_id}/rotate-secret": {
             "post": {
-                "description": "Issues a new client_secret and returns it once. The previous secret stops working as soon as the change reaches the data planes, so the product holding it (the Teams Developer Portal registration) must be updated with the new one. Sessions already signed in keep their access token until it expires, and refresh with the new secret.",
+                "description": "Issues a new client_secret and returns it once. The previous secret stops working as soon as the change reaches the data planes, so the product holding it (the Teams Developer Portal registration) must be updated with the new one. Sessions already signed in keep their access token until it expires, and refresh with the new secret. A tenant service token with the gateways:write scope is accepted.",
                 "produces": [
                     "application/json"
                 ],
@@ -2657,7 +2657,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "A service credential, or no access to the gateway",
+                        "description": "A person user token, a gateway service credential, or no access to the gateway",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
@@ -5530,6 +5530,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
                     },
+                    "403": {
+                        "description": "A user token without mcp:read asking for a sub other than its own",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -5811,7 +5817,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "user_header_values sent for someone other than the signed-in caller",
+                        "description": "user_header_values sent for someone other than the signed-in caller, or principal_sub is not the caller of a user token",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
@@ -6729,7 +6735,7 @@ const docTemplate = `{
         },
         "/v1/gateways/{gateway_id}/store/users/{user_id}/llm-key": {
             "post": {
-                "description": "Issues a key of the user named in the path, on the gateway, linked to no consumer, and returns its secret once, for the admin to hand over. Without group_id it is the user's personal key, the one they would create themselves; with group_id (and group_name, required with it) it is their key for that directory group, whose spend is attributed to the group. A user holds at most one personal key and one key per group on a gateway. expires_at is optional (absent never expires; set, within the next 366 days), and the user rotates or revokes the key afterwards as their own. owner_email is the email every call the key makes is shown under; absent, it is recorded when the console next reconciles the key. Which users an admin may issue keys for is the console's call; TrustGate checks only that the gateway is the caller's tenant's. Needs a signed-in tenant user: a service credential or a platform token answers 403.",
+                "description": "Issues a key of the user named in the path, on the gateway, linked to no consumer, and returns its secret once, for the admin to hand over. Without group_id it is the user's personal key, the one they would create themselves; with group_id (and group_name, required with it) it is their key for that directory group, whose spend is attributed to the group. A user holds at most one personal key and one key per group on a gateway. expires_at is optional (absent never expires; set, within the next 366 days), and the user rotates or revokes the key afterwards as their own. owner_email is the email every call the key makes is shown under; absent, it is recorded when the console next reconciles the key. Which users an admin may issue keys for is the console's call; TrustGate checks only that the gateway is the caller's tenant's. Needs a tenant console user or a tenant service token: a person user token, a gateway service credential or a platform token answers 403.",
                 "consumes": [
                     "application/json"
                 ],
@@ -6785,7 +6791,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Not a signed-in tenant user: service credential, platform token or no user id",
+                        "description": "Not a tenant console user or tenant service token: person user token, gateway service credential, platform token or no tenant",
                         "schema": {
                             "$ref": "#/definitions/github_com_NeuralTrust_TrustGate_pkg_api_handler_http_httpio.ErrorBody"
                         }
@@ -6818,7 +6824,7 @@ const docTemplate = `{
         },
         "/v1/gateways/{gateway_id}/subjects/{user_id}/groups": {
             "put": {
-                "description": "Adds the given directory groups to the login claim on the default identity provider's refresh records for this gateway, the caller's tenant and the subject in the path. The body is {\"groups\": [\"\u003cgroup\u003e\", ...]}. The result is the union of that claim and this list, deduplicated. An empty list leaves the claim groups in place. Names are trimmed, deduplicated and sorted, with the same bounds as a personal key's owner groups. A subject with no refresh records answers 200 {\"updated\": 0} and does not write a session. The call does not change session expiry and does not revoke a session. Authentication is a console JWT, the same interactive identity required for PUT /auths/{id}/groups. A service credential is refused. The org matched on each record is the console token's tenant_id.",
+                "description": "Adds the given directory groups to the login claim on the default identity provider's refresh records for this gateway, the caller's tenant and the subject in the path. The body is {\"groups\": [\"\u003cgroup\u003e\", ...]}. The result is the union of that claim and this list, deduplicated. An empty list leaves the claim groups in place. Names are trimmed, deduplicated and sorted, with the same bounds as a personal key's owner groups. A subject with no refresh records answers 200 {\"updated\": 0} and does not write a session. The call does not change session expiry and does not revoke a session. Authentication is a console JWT, the same interactive identity required for PUT /auths/{id}/groups. A service credential is refused. The org matched on each record is the console token's tenant_id. A tenant service token with the gateways:write scope is accepted.",
                 "consumes": [
                     "application/json"
                 ],
@@ -6902,7 +6908,7 @@ const docTemplate = `{
         },
         "/v1/gateways/{gateway_id}/subjects/{user_id}/sessions": {
             "delete": {
-                "description": "Deletes the default identity provider's refresh records for this gateway, the caller's tenant and the subject in the path, and removes their owner-index entries. It records the revocation durably, so a refresh record that was not in the index cannot be rotated into a new session, including on a data plane that keeps its own session store. The durable record is what the config snapshot carries; a data plane built before that snapshot field ignores the field and keeps serving until it is upgraded. A successful call answers 200 with recorded true, including when this process deleted nothing: {\"revoked\": 0, \"recorded\": true}. revoked counts records deleted here. A failure to write the durable record answers 500 and does not delete records. Records for another org, gateway, subject or identity provider are left in place, as are personal keys, grants, installs and config. An access token already issued from one of these sessions keeps working until it expires. Authentication is the admin credential. The org matched on each record is the console token's tenant_id. A service credential is refused.",
+                "description": "Deletes the default identity provider's refresh records for this gateway, the caller's tenant and the subject in the path, and removes their owner-index entries. It records the revocation durably, so a refresh record that was not in the index cannot be rotated into a new session, including on a data plane that keeps its own session store. The durable record is what the config snapshot carries; a data plane built before that snapshot field ignores the field and keeps serving until it is upgraded. A successful call answers 200 with recorded true, including when this process deleted nothing: {\"revoked\": 0, \"recorded\": true}. revoked counts records deleted here. A failure to write the durable record answers 500 and does not delete records. Records for another org, gateway, subject or identity provider are left in place, as are personal keys, grants, installs and config. An access token already issued from one of these sessions keeps working until it expires. Authentication is the admin credential. The org matched on each record is the console token's tenant_id. A service credential is refused. A tenant service token with the gateways:write scope is accepted.",
                 "produces": [
                     "application/json"
                 ],

@@ -20,6 +20,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/api/handler/http/httpio"
 	storerequest "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store/request"
 	storeresponse "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store/response"
+	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
 	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
 	appregistry "github.com/NeuralTrust/TrustGate/pkg/app/registry"
 	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
@@ -101,6 +102,7 @@ func validateInstall(r storerequest.Install) error {
 // @Param        sub         query     string  true  "Principal subject (the user id the gateway sees)"
 // @Success      200         {object}  storeresponse.Principal
 // @Failure      401         {object}  httpio.ErrorBody
+// @Failure      403         {object}  httpio.ErrorBody  "A user token without mcp:read asking for a sub other than its own"
 // @Failure      404         {object}  httpio.ErrorBody
 // @Failure      422         {object}  httpio.ErrorBody
 // @Router       /v1/gateways/{gateway_id}/store/principal [get]
@@ -112,6 +114,9 @@ func (h *PrincipalHandler) Get(c *fiber.Ctx) error {
 	sub := strings.TrimSpace(c.Query("sub"))
 	if sub == "" {
 		return httpio.WriteError(c, fmt.Errorf("sub is required: %w", commonerrors.ErrValidation))
+	}
+	if err := requireSelfFor(c, sub); err != nil {
+		return httpio.WriteError(c, err)
 	}
 	state, err := h.preview.Preview(c.UserContext(), gatewayID, sub)
 	if err != nil {
@@ -210,15 +215,12 @@ func (h *PrincipalHandler) Disconnect(c *fiber.Ctx) error {
 // @Param        body        body      storerequest.Install  true  "Who and what"
 // @Success      200         {object}  storeresponse.Install
 // @Failure      401         {object}  httpio.ErrorBody
-// @Failure      403         {object}  httpio.ErrorBody  "user_header_values sent for someone other than the signed-in caller"
+// @Failure      403         {object}  httpio.ErrorBody  "user_header_values sent for someone other than the signed-in caller, or principal_sub is not the caller of a user token"
 // @Failure      404         {object}  httpio.ErrorBody
 // @Failure      409         {object}  httpio.ErrorBody  "The principal's access level is None"
 // @Failure      422         {object}  httpio.ErrorBody  "Invalid request, or a user_header_values entry the instance refuses; nothing is installed"
 // @Router       /v1/gateways/{gateway_id}/store/principal/installs [post]
 func (h *PrincipalHandler) Install(c *fiber.Ctx) error {
-	if h.installer == nil {
-		return httpio.WriteError(c, fmt.Errorf("store installer: %w", commonerrors.ErrNotFound))
-	}
 	gatewayID, err := httpio.ParseGatewayID(c)
 	if err != nil {
 		return httpio.WriteError(c, err)
@@ -230,6 +232,13 @@ func (h *PrincipalHandler) Install(c *fiber.Ctx) error {
 	if err := validateInstall(req); err != nil {
 		return httpio.WriteError(c, err)
 	}
+	if err := requireUserTokenSelf(c, req.PrincipalSub); err != nil {
+		return httpio.WriteError(c, err)
+	}
+	if h.installer == nil {
+		return httpio.WriteError(c, fmt.Errorf("store installer: %w", commonerrors.ErrNotFound))
+	}
+	groups := groupsFor(c, req.Groups)
 	var registryID ids.RegistryID
 	if raw := strings.TrimSpace(req.InstanceID); raw != "" {
 		parsed, err := ids.Parse[ids.RegistryKind](raw)
@@ -243,7 +252,7 @@ func (h *PrincipalHandler) Install(c *fiber.Ctx) error {
 		GatewayID:    gatewayID,
 		PrincipalSub: req.PrincipalSub,
 		Code:         code,
-		Groups:       req.Groups,
+		Groups:       groups,
 		RegistryID:   registryID,
 		Reason:       strings.TrimSpace(req.Reason),
 		Actor:        callerActor(c),
@@ -345,13 +354,9 @@ func (h *PrincipalHandler) ConnectLink(c *fiber.Ctx) error {
 	if strings.TrimSpace(req.Code) == "" {
 		return httpio.WriteError(c, fmt.Errorf("code is required: %w", commonerrors.ErrValidation))
 	}
-	// A connect ticket is a bearer capability to complete OAuth as its
-	// principal and store the resulting credential under their name. Nobody can
-	// consent to an upstream on someone else's behalf, so this is the caller's
-	// own link or nothing — an admin previewing a user's Portal included.
-	caller := callerSubject(c)
-	if caller == "" || caller != principalSub {
-		return httpio.WriteError(c, fmt.Errorf("a connect link can only be minted for yourself: %w", commonerrors.ErrForbidden))
+	// A connect ticket completes OAuth as its principal: the caller's own link or nothing.
+	if err := requireCallerIs(c, principalSub, "a connect link can only be minted for yourself"); err != nil {
+		return httpio.WriteError(c, err)
 	}
 	var registryID ids.RegistryID
 	if raw := strings.TrimSpace(req.InstanceID); raw != "" {
@@ -361,13 +366,14 @@ func (h *PrincipalHandler) ConnectLink(c *fiber.Ctx) error {
 		}
 		registryID = parsed
 	}
+	groups := groupsFor(c, requestGroups(c, req.Groups))
 	// The link is the caller's own, so its page names them by their email.
 	ctx := appoauth.WithTicketOwnerEmail(c.UserContext(), callerEmail(c))
 	link, err := h.linker.LinkFor(ctx, appstore.PrincipalConnectRequest{
 		GatewayID:    gatewayID,
 		PrincipalSub: principalSub,
 		Code:         strings.TrimSpace(req.Code),
-		Groups:       requestGroups(c, req.Groups),
+		Groups:       groups,
 		RegistryID:   registryID,
 		ResumeURL:    strings.TrimSpace(req.ResumeURL),
 	})
@@ -426,19 +432,17 @@ func (h *PrincipalHandler) ConfigureLink(c *fiber.Ctx) error {
 	if strings.TrimSpace(req.Code) == "" {
 		return httpio.WriteError(c, fmt.Errorf("code is required: %w", commonerrors.ErrValidation))
 	}
-	// The ticket authorizes writing this principal's own configuration, and the
-	// browser that redeems it is unauthenticated — so, like the connect link, it
-	// is minted for the caller and nobody else.
-	if caller := callerSubject(c); caller == "" || caller != principalSub {
-		return httpio.WriteError(c,
-			fmt.Errorf("a configure link can only be minted for yourself: %w", commonerrors.ErrForbidden))
+	// Like the connect link, minted for the caller and nobody else.
+	if err := requireCallerIs(c, principalSub, "a configure link can only be minted for yourself"); err != nil {
+		return httpio.WriteError(c, err)
 	}
+	groups := groupsFor(c, req.Groups)
 	link, err := h.configurer.LinkFor(c.UserContext(), appstore.PrincipalConfigureRequest{
 		GatewayID:    gatewayID,
 		PrincipalSub: principalSub,
 		Code:         strings.TrimSpace(req.Code),
 		InstanceID:   strings.TrimSpace(req.InstanceID),
-		Groups:       req.Groups,
+		Groups:       groups,
 	})
 	if err != nil {
 		return httpio.WriteError(c, err)
@@ -449,4 +453,39 @@ func (h *PrincipalHandler) ConfigureLink(c *fiber.Ctx) error {
 		ConfigurePath: link.ConsumerPath + "/configure",
 		ExpiresAt:     time.Now().UTC().Add(appoauth.ConnectTicketTTL),
 	})
+}
+
+// requireUserTokenSelf refuses a user token acting on a principal other than its own sub.
+func requireUserTokenSelf(c *fiber.Ctx, principalSub string) error {
+	if !middleware.AdminIdentityFromContext(c).IsUserToken() {
+		return nil
+	}
+	return requireCallerIs(c, principalSub, "a user token can only act on its own principal")
+}
+
+// requireCallerIs refuses any principal_sub that is not the authenticated caller.
+func requireCallerIs(c *fiber.Ctx, principalSub, msg string) error {
+	if caller := callerSubject(c); caller == "" || caller != strings.TrimSpace(principalSub) {
+		return fmt.Errorf("%s: %w", msg, commonerrors.ErrForbidden)
+	}
+	return nil
+}
+
+// requireSelfFor is requireUserTokenSelf for a user token without mcp:read,
+// which may only read its own Store state.
+func requireSelfFor(c *fiber.Ctx, sub string) error {
+	if middleware.AdminIdentityFromContext(c).AllowsScope(middleware.ScopeMCPRead) {
+		return nil
+	}
+	return requireUserTokenSelf(c, sub)
+}
+
+// groupsFor returns the body groups, or for a user token the groups in its
+// groups claim. No claim is no groups.
+func groupsFor(c *fiber.Ctx, body []string) []string {
+	identity := middleware.AdminIdentityFromContext(c)
+	if !identity.IsUserToken() {
+		return body
+	}
+	return identity.Groups
 }

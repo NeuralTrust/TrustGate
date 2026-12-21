@@ -258,6 +258,18 @@ func TestVerifyClaims(t *testing.T) {
 		{name: "missing tenant_id", mutate: func(m jwt.MapClaims) { delete(m, "tenant_id") }, wantErr: ErrMissingClaim},
 		{name: "empty tenant_id", mutate: func(m jwt.MapClaims) { m["tenant_id"] = "" }, wantErr: ErrMissingClaim},
 		{name: "missing sub", mutate: func(m jwt.MapClaims) { delete(m, "sub") }, wantErr: ErrMissingClaim},
+		{name: "groups present", mutate: func(m jwt.MapClaims) { m["groups"] = []string{"admins", "dev"} }, check: func(t *testing.T, c *Claims) {
+			if len(c.Groups) != 2 || c.Groups[0] != "admins" || c.Groups[1] != "dev" {
+				t.Fatalf("groups: %v", c.Groups)
+			}
+		}},
+		{name: "groups absent", check: func(t *testing.T, c *Claims) {
+			if c.Groups != nil {
+				t.Fatalf("groups: %v", c.Groups)
+			}
+		}},
+		{name: "groups not an array", mutate: func(m jwt.MapClaims) { m["groups"] = "admins" }, wantErr: ErrInvalidToken},
+		{name: "groups non-string entry", mutate: func(m jwt.MapClaims) { m["groups"] = []any{"a", 7} }, wantErr: ErrInvalidToken},
 		{name: "missing scope", mutate: func(m jwt.MapClaims) { delete(m, "scope") }, check: func(t *testing.T, c *Claims) {
 			if len(c.Scopes) != 0 {
 				t.Fatalf("scopes: %v", c.Scopes)

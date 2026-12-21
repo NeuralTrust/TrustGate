@@ -24,15 +24,18 @@ import (
 	"testing"
 
 	consumerhttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/consumer"
+	storehttp "github.com/NeuralTrust/TrustGate/pkg/api/handler/http/store"
 	"github.com/NeuralTrust/TrustGate/pkg/api/middleware"
 	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	appconsumermocks "github.com/NeuralTrust/TrustGate/pkg/app/consumer/mocks"
 	gatewaymocks "github.com/NeuralTrust/TrustGate/pkg/app/gateway/mocks"
+	appstore "github.com/NeuralTrust/TrustGate/pkg/app/store"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/auth/usertoken"
 	"github.com/NeuralTrust/TrustGate/pkg/server/router"
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -74,6 +77,8 @@ func userScopeApp(t *testing.T, scopes []string, owned bool, opts ...func(*route
 	}
 	deps.AdminAuthz = middleware.NewAdminAuthzMiddleware(nil, gateways)
 	app := fiber.New()
+	// Handlers here have no dependencies; a route past authz may panic into a 500.
+	app.Use(recover.New())
 	require.NoError(t, router.NewAdminRouter(deps).BuildRoutes(app))
 	return app
 }
@@ -122,7 +127,7 @@ func TestAdminRouterUserTokenWithoutScopesIsDeniedEverywhere(t *testing.T) {
 // Every route on a gateway checks the gateway's tenant: a user token with every
 // scope from another tenant must not get past it on any of them.
 func TestAdminRouterUserTokenFromAnotherTenantIsDeniedOnEveryGatewayRoute(t *testing.T) {
-	all := []string{"gateways:write", "llm-store:write", "mcp:write", "activity:read", "analytics:read"}
+	all := []string{"gateways:write", "llm-store:write", "mcp:write", "activity:read", "analytics:read", "store:self"}
 	app := userScopeApp(t, all, false)
 	checked := 0
 	for _, r := range app.GetRoutes(true) {
@@ -181,13 +186,12 @@ func TestAdminRouterStoreDeniesBeforeGatewayLookup(t *testing.T) {
 
 	base := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + "/store"
 	service := stubES256Token(`{"token_use":"service"}`)
+	require.Equal(t, http.StatusForbidden, status(t, app, http.MethodPost, base+"/users/bob/llm-key", es256Token))
 	for _, path := range []string{
-		"/principal/installs", "/principal/connect-link", "/principal/configure-link", "/users/bob/llm-key",
+		"/principal/installs", "/principal/connect-link", "/principal/configure-link",
 	} {
 		t.Run(path, func(t *testing.T) {
-			for _, token := range []string{es256Token, service} {
-				require.Equal(t, http.StatusForbidden, status(t, app, http.MethodPost, base+path, token))
-			}
+			require.Equal(t, http.StatusForbidden, status(t, app, http.MethodPost, base+path, service))
 		})
 	}
 	for _, route := range [][2]string{
@@ -208,6 +212,10 @@ func TestAdminRouterStoreDeniesBeforeGatewayLookup(t *testing.T) {
 		})
 	}
 	gateways.AssertNumberOfCalls(t, "FindByID", 0)
+
+	// A tenant service token with the scope is not refused for issuing a user key:
+	// it reaches the tenant lookup, which the stub fails.
+	require.Equal(t, http.StatusInternalServerError, status(t, app, http.MethodPost, base+"/users/bob/llm-key", service))
 }
 
 func statusWithBody(t *testing.T, app *fiber.App, method, path, body string) int {
@@ -221,21 +229,78 @@ func statusWithBody(t *testing.T, app *fiber.App, method, path, body string) int
 	return res.StatusCode
 }
 
-// Store operations that take the recipient or the groups from the body are the
-// console's: a user token, even for itself, cannot name groups it is not in.
+// A user token installs only for its own sub, whatever its scopes.
 func TestAdminRouterUserTokenCannotDelegateStoreOperations(t *testing.T) {
-	app := userScopeApp(t, []string{"gateways:admin", "llm-store:admin", "mcp:admin"}, true)
-	for name, tc := range map[string]struct{ path, body string }{
-		"install for another user":           {"/store/principal/installs", `{"principal_sub":"bob","code":"github"}`},
-		"install with groups it is not in":   {"/store/principal/installs", `{"principal_sub":"u1","code":"github","groups":["admins"]}`},
-		"connect link with foreign groups":   {"/store/principal/connect-link", `{"principal_sub":"u1","code":"github","groups":["admins"]}`},
-		"configure link with foreign groups": {"/store/principal/configure-link", `{"principal_sub":"u1","code":"github","groups":["admins"]}`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + tc.path
-			require.Equal(t, http.StatusForbidden, statusWithBody(t, app, http.MethodPost, path, tc.body))
+	for _, scopes := range [][]string{{"gateways:admin", "llm-store:admin", "mcp:admin"}, {"store:self"}} {
+		app := userScopeApp(t, scopes, true)
+		path := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + "/store/principal/installs"
+		require.Equal(t, http.StatusForbidden, statusWithBody(t, app, http.MethodPost, path, `{"principal_sub":"bob","code":"github"}`))
+	}
+}
+
+type stubPrincipalActions struct{}
+
+func (stubPrincipalActions) InstallFor(context.Context, appstore.OnBehalfInstallRequest) (*appstore.InstallResult, error) {
+	return &appstore.InstallResult{}, nil
+}
+
+func (stubPrincipalActions) LinkFor(context.Context, appstore.PrincipalConnectRequest) (*appstore.PrincipalConnectLink, error) {
+	return &appstore.PrincipalConnectLink{}, nil
+}
+
+type stubConfigureLinker struct{}
+
+func (stubConfigureLinker) LinkFor(context.Context, appstore.PrincipalConfigureRequest) (*appstore.PrincipalConfigureLink, error) {
+	return &appstore.PrincipalConfigureLink{}, nil
+}
+
+// A user token with mcp:write acts for its own sub on installs and links, and only its own.
+func TestAdminRouterMCPWriteTokenActsOnlyForItself(t *testing.T) {
+	actions := stubPrincipalActions{}
+	app := userScopeApp(t, []string{"mcp:write"}, true, func(d *router.AdminRouterDeps) {
+		d.StorePrincipal = storehttp.NewPrincipalHandler(nil, actions, actions, stubConfigureLinker{})
+	})
+	base := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + "/store/principal/"
+	for _, route := range []string{"installs", "connect-link", "configure-link"} {
+		t.Run(route, func(t *testing.T) {
+			body := func(sub string) string { return `{"principal_sub":"` + sub + `","code":"github"}` }
+			require.Equal(t, http.StatusOK, statusWithBody(t, app, http.MethodPost, base+route, body("u1")))
+			require.Equal(t, http.StatusForbidden, statusWithBody(t, app, http.MethodPost, base+route, body("bob")))
 		})
 	}
+}
+
+// store:self opens the caller's own Store routes and nothing else.
+func TestAdminRouterStoreSelfOpensOnlyThePortalRoutes(t *testing.T) {
+	app := userScopeApp(t, []string{"store:self"}, true)
+	portal, others := 0, 0
+	for _, r := range app.GetRoutes(true) {
+		switch r.Method {
+		case fiber.MethodGet, fiber.MethodPost, fiber.MethodPut, fiber.MethodDelete, fiber.MethodPatch:
+		default:
+			continue
+		}
+		path := concretePath(r.Path)
+		if status(t, app, r.Method, path, "") != http.StatusUnauthorized {
+			continue // not behind the admin auth
+		}
+		mine := strings.HasPrefix(r.Path, "/v1/gateways/:gateway_id/store/principal")
+		if mine {
+			portal++
+		} else {
+			others++
+		}
+		t.Run(r.Method+" "+r.Path, func(t *testing.T) {
+			got := status(t, app, r.Method, path, es256Token)
+			if mine {
+				require.NotContains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, got)
+				return
+			}
+			require.Equal(t, http.StatusForbidden, got)
+		})
+	}
+	require.GreaterOrEqual(t, portal, 15, "the walk must reach every portal route")
+	require.Greater(t, others, 40, "the walk must reach the other admin routes")
 }
 
 // Writes on other people's personal MCP values and LLM key budgets, the bulk
@@ -292,6 +357,80 @@ func TestAdminRouterUserTokenLinksKeysWithConsumersWriteScope(t *testing.T) {
 			path := "/v1/gateways/" + ids.New[ids.GatewayKind]().String() + "/consumers/" +
 				ids.New[ids.ConsumerKind]().String() + "/auths/" + ids.New[ids.AuthKind]().String()
 			require.Equal(t, tc.wantStatus, status(t, app, tc.method, path, es256Token))
+		})
+	}
+}
+
+type stubAppServiceVerifier struct{ scopes []string }
+
+func (s stubAppServiceVerifier) Verify(context.Context, string) (*usertoken.ServiceClaims, error) {
+	return &usertoken.ServiceClaims{Subject: "svc:app", TenantID: "t1", Scopes: s.scopes}, nil
+}
+
+func serviceTokenApp(t *testing.T, scopes []string, owned bool) *fiber.App {
+	t.Helper()
+	deps := fullAdminDeps(t)
+	deps.AdminAuth = middleware.NewAdminAuthMiddleware(nil, nil, nil, false).
+		WithUserTokens(stubUserVerifier{scopes: scopes}).
+		WithServiceTokens(stubAppServiceVerifier{scopes: scopes})
+	gateways := gatewaymocks.NewFinder(t)
+	if owned {
+		gateways.EXPECT().FindByID(mock.Anything, mock.Anything).Maybe().Return(
+			&gatewaydomain.Gateway{ID: ids.New[ids.GatewayKind](), Metadata: gatewaydomain.WithTenantID(nil, "t1")}, nil)
+	} else {
+		gateways.EXPECT().FindByID(mock.Anything, mock.Anything).Maybe().Return(nil, gatewaydomain.ErrNotFound)
+	}
+	deps.AdminAuthz = middleware.NewAdminAuthzMiddleware(nil, gateways)
+	app := fiber.New()
+	app.Use(recover.New())
+	require.NoError(t, router.NewAdminRouter(deps).BuildRoutes(app))
+	return app
+}
+
+// The tenant service token reaches every console-write route its family scope
+// covers, and nothing else; a person user token stays out of the routes the
+// scope catalog does not cover.
+func TestAdminRouterTenantServiceToken(t *testing.T) {
+	gw := "/v1/gateways/" + ids.New[ids.GatewayKind]().String()
+	authID := ids.New[ids.AuthKind]().String()
+	consumerID := ids.New[ids.ConsumerKind]().String()
+	service := stubES256Token(`{"token_use":"service"}`)
+
+	type route struct {
+		method, path, scope string
+		gateway             bool // behind a gateway ownership check
+		personDenied        bool // a person user token with every scope gets 403
+	}
+	routes := []route{
+		{http.MethodPut, gw + "/auths/" + authID + "/budget", "gateways:write", true, true},
+		{http.MethodPut, gw + "/auths/" + authID + "/groups", "gateways:write", true, true},
+		{http.MethodDelete, gw + "/auths/" + authID, "gateways:write", true, false},
+		{http.MethodPut, gw + "/subjects/bob/groups", "gateways:write", true, true},
+		{http.MethodDelete, gw + "/subjects/bob/sessions", "gateways:write", true, true},
+		{http.MethodPut, gw + "/key-groups/g1/budget", "gateways:write", true, true},
+		{http.MethodDelete, gw + "/key-groups/g1/budget", "gateways:write", true, true},
+		{http.MethodPost, gw + "/oauth-clients", "gateways:write", true, true},
+		{http.MethodPost, gw + "/oauth-clients/c1/rotate-secret", "gateways:write", true, true},
+		{http.MethodDelete, gw + "/oauth-clients/c1", "gateways:write", true, true},
+		{http.MethodPost, gw + "/store/users/bob/llm-key", "llm-store:write", true, true},
+		{http.MethodPost, gw + "/consumers/" + consumerID + "/auths/" + authID, "gateways:write", true, false},
+		{http.MethodDelete, gw + "/consumers/" + consumerID + "/auths/" + authID, "gateways:write", true, false},
+		{http.MethodGet, "/v1/providers-catalog", "llm-store:read", false, false},
+		{http.MethodGet, "/v1/models-catalog", "llm-store:read", false, false},
+		{http.MethodGet, "/v1/mcp-servers-catalog", "mcp:read", false, false},
+	}
+	all := []string{"gateways:admin", "llm-store:admin", "mcp:admin"}
+	for _, rt := range routes {
+		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
+			require.Contains(t, []int{http.StatusForbidden}, status(t, serviceTokenApp(t, []string{"analytics:read"}, true), rt.method, rt.path, service), "missing scope")
+			got := status(t, serviceTokenApp(t, []string{rt.scope}, true), rt.method, rt.path, service)
+			require.NotContains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, got, "family scope")
+			if rt.gateway {
+				require.Equal(t, http.StatusNotFound, status(t, serviceTokenApp(t, []string{rt.scope}, false), rt.method, rt.path, service), "another tenant")
+			}
+			if rt.personDenied {
+				require.Equal(t, http.StatusForbidden, status(t, serviceTokenApp(t, all, true), rt.method, rt.path, es256Token), "person user token")
+			}
 		})
 	}
 }

@@ -274,7 +274,7 @@ The entry carries **no `decision`** (never allowed, blocked or `flagged`). Opt-i
 | `transport` | The call failed, or returned a non-2xx status other than the ones below. `availability` |
 | `timeout` | No answer within `TRUSTGUARD_TIMEOUT` |
 | `unauthorized` | `/v1/evaluate` answered 401 (after one token refresh) or 403, or `/v1/token` answered 400, 401 or 403 |
-| `entitlements_unavailable` | `/v1/evaluate` answered 503 |
+| `entitlements_unavailable` | `/v1/evaluate` answered 503 with `{"error":"rate limit entitlements unavailable"}`; any other 503 (a load balancer or proxy in front of TrustGuard, or another TrustGuard refusal) is `transport` |
 | `credentials_missing` | No `TRUSTGUARD_CLIENT_ID` / `TRUSTGUARD_CLIENT_SECRET` on the gateway |
 | `base_url_missing` | No `TRUSTGUARD_BASE_URL` on the gateway |
 | `transform_failed` | TrustGuard asked for a mask the gateway could not write back; `degraded_reason` says which step (`transform_no_payload`, `transform_unsupported_path`, `transform_encode_failed`). `input`: a mode that blocks refuses the call and cuts a stream (`decision: blocked`). Observe never reaches it |
@@ -283,11 +283,16 @@ The entry carries **no `decision`** (never allowed, blocked or `flagged`). Opt-i
 | `response_too_large` | 2xx body above twice the payload sent plus 64 KiB (at least 1 MiB); a faithful echo, attachments included, fits. `input` |
 | `attachment_rejected` | 400 `invalid attachment` even after URL attachments were left out: an attachment sent as data could not be decoded. A URL it could not fetch is `verdict_incomplete`. `input` |
 | `verdict_incomplete` | With `failure_detail: attachment_not_fetched`: a URL attachment could not be fetched, so the text was evaluated without it, or, with too little budget for the second call, not evaluated. A returned verdict applies; recorded so it alerts. `availability` |
-| `config_invalid` | Stored settings could not be parsed. Always `failed_open` |
-| `gateway_id_missing` | The request carried no gateway id. Always `failed_open` |
+| `config_invalid` | Stored settings could not be parsed. `failed_open`, except `failed_closed` under `verified_consent` |
+| `gateway_id_missing` | The request carried no gateway id. `failed_open`, except `failed_closed` under `verified_consent` |
 | `payload_unreadable` | The gateway could not read the body. `input` |
+| `tool_call_id_missing` | `verified_consent`: a `tools/call` with no tool call id, sent or derived. No evaluate call. Always `failed_closed` |
+| `personal_credential_missing` | `verified_consent`: the caller did not authenticate with an external OAuth JWT. No evaluate call. Always `failed_closed` |
+| `consent_not_enforced` | `verified_consent` on a policy in `observe` mode: the call is refused instead of forwarded unverified. No evaluate call. Always `failed_closed` |
+| `consent_endpoint_insecure` | `verified_consent`: `TRUSTGUARD_BASE_URL` is not HTTPS (plain HTTP only to a loopback host) or carries credentials, a query or a fragment. No evaluate call. Always `failed_closed` |
+| `consent_not_verified` | `verified_consent`: `/v2/evaluate` answered 2xx without `consent_verified: true`, or in shadow. Always `failed_closed` |
 
-The plugin calls TrustGuard's `/v1/token` (with its `collector_id`) and `/v1/evaluate`. Answer counting by `X-TrustGuard-Engine` is in [Operational metrics](operational-metrics.md#trustguard-policy).
+The plugin calls TrustGuard's `/v1/token` (with its `collector_id`) and `/v1/evaluate`; a `tools/call` on a policy with `verified_consent` goes to `/v2/evaluate` instead, without following redirects. Answer counting by `X-TrustGuard-Engine` is in [Operational metrics](operational-metrics.md#trustguard-policy).
 
 **Streamed decision.** The stream records one decision, its strongest action: a cut (`blocked`), a mask (`transformed`), a finding that changed nothing for the client (`reported`), else `allowed`. When the client leaves mid-stream TrustGuard still inspects what was left, so a block it answers then, or a mask that cannot be applied, is `reported`: nothing was left to cut. It is the decision, score and score label a buffered response records for the same answer, except for a TrustGuard plan limit (429): it refuses a buffered response as `rate_limited` and cuts a stream already under way as `blocked`. `findings_count` counts the distinct findings that left the text as it was, so one that cut or was masked is not in it.
 

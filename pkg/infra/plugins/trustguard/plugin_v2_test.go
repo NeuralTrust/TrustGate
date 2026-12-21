@@ -85,7 +85,7 @@ func (f *fakeV2Engine) handler() http.HandlerFunc {
 			f.mu.Unlock()
 			w.Header().Set("Content-Type", contentTypeJSON)
 			_ = json.NewEncoder(w).Encode(tokenResponse{AccessToken: "v2-token-" + string(rune('0'+n)), TokenType: "Bearer", ExpiresIn: 3600})
-		case evaluatePath:
+		case evaluatePath, consentEvaluatePath:
 			calls := atomic.AddInt32(&f.evaluateCalls, 1)
 			if f.unauthorizedFirst && calls == 1 {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -378,10 +378,19 @@ func TestV2PluginEvaluatesA2A(t *testing.T) {
 
 func TestV2PluginFailureModes(t *testing.T) {
 	t.Parallel()
-	for _, status := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		raw    string
+		reason string
+	}{
+		{"500", http.StatusInternalServerError, "", failureReasonTransport},
+		{"entitlements 503", http.StatusServiceUnavailable, entitlementsUnavailableBody, failureReasonEntitlementsUnavailable},
+		{"proxy 503", http.StatusServiceUnavailable, htmlUnavailableBody, failureReasonTransport},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := &fakeV2Engine{status: status}
+			f := &fakeV2Engine{status: tc.status, raw: tc.raw}
 			p := newV2TestPlugin(t, newV2Engine(t, f).URL)
 
 			event, span := newEvent()
@@ -390,6 +399,9 @@ func TestV2PluginFailureModes(t *testing.T) {
 			assert.Equal(t, http.StatusOK, res.StatusCode)
 			attrs := span.PluginAttrsCopy()
 			assert.Equal(t, decisionFailedOpen, attrs.Decision)
+			extras, ok := attrs.Extras.(guardData)
+			require.True(t, ok)
+			assert.Equal(t, tc.reason, extras.FailureReason)
 
 			closed := v2Settings("")
 			closed["failure_mode"] = pluginutil.FailureModeClosed

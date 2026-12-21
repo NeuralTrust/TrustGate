@@ -165,3 +165,38 @@ func TestAdminIdentity_MayReferenceNeedsGatewaysRead(t *testing.T) {
 		})
 	}
 }
+
+// store:self opens the caller's own Store routes for a person, never for a
+// tenant service token, and never the other Store routes.
+func TestStoreSelfScope(t *testing.T) {
+	service := userIdentity("store:self")
+	service.ServiceToken = true
+	for name, tc := range map[string]struct {
+		identity middleware.AdminIdentity
+		path     string
+		want     int
+	}{
+		"user token on its own route":    {userIdentity("store:self"), "/self", 200},
+		"user token on another route":    {userIdentity("store:self"), "/store", 403},
+		"service token on its own route": {service, "/self", 403},
+		"mcp scope still opens it":       {userIdentity("mcp:write"), "/self", 200},
+		"no scope":                       {userIdentity(), "/self", 403},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gatewayID := ids.New[ids.GatewayKind]()
+			gateways := gatewaymocks.NewFinder(t)
+			gateways.EXPECT().FindByID(mock.Anything, gatewayID).Maybe().
+				Return(&gatewaydomain.Gateway{ID: gatewayID, Metadata: gatewaydomain.WithTenantID(nil, "t1")}, nil)
+			authz := middleware.NewAdminAuthzMiddleware(nil, gateways)
+			app := fiber.New()
+			login := func(c *fiber.Ctx) error {
+				middleware.StoreAdminIdentity(c, tc.identity)
+				return c.Next()
+			}
+			ok := func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
+			app.Post("/gw/:gateway_id/self", login, authz.RequireStoreGatewayAccess(), authz.DenyScopedServiceToken(), authz.RequireStoreSelfScope(middleware.ScopeFamilyMCP), ok)
+			app.Post("/gw/:gateway_id/store", login, authz.RequireStoreGatewayAccess(), authz.RequireStoreScope(middleware.ScopeFamilyMCP), ok)
+			require.Equal(t, tc.want, call(t, app, http.MethodPost, "/gw/"+gatewayID.String()+tc.path))
+		})
+	}
+}

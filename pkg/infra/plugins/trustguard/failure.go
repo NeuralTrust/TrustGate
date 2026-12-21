@@ -116,6 +116,10 @@ func reasonOfError(ctx context.Context, err error) string {
 	var rejected *attachmentRejectedError
 	var tooBig *pluginutil.AnswerTooLargeError
 	switch {
+	case errors.Is(err, errConsentNotVerified):
+		return failureReasonConsentNotVerified
+	case errors.Is(err, errConsentEndpointInsecure):
+		return failureReasonConsentEndpointInsecure
 	case errors.As(err, &tooBig):
 		return failureReasonResponseTooLarge
 	case errors.As(err, &tooLarge):
