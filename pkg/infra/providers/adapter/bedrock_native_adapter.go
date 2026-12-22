@@ -601,7 +601,7 @@ func (a *BedrockNativeAdapter) DecodeRequest(body []byte) (*CanonicalRequest, er
 		cr.Messages[i].Thinking = nil
 	}
 	if extra := leftoverText(body, requestParts(cr)); extra != "" {
-		cr.Messages = insertLeftover(cr.Messages, CanonicalMessage{Role: roleUser, Content: extra})
+		cr.Messages = insertLeftover(body, cr.Messages, CanonicalMessage{Role: roleUser, Content: extra})
 	}
 	return cr, nil
 }
@@ -611,16 +611,65 @@ func (a *BedrockNativeAdapter) DecodeRequest(body []byte) (*CanonicalRequest, er
 // calls, and a policy that asks whether the user has must not read the
 // leftover strings as an answer. It is the newest user message either way.
 // Results without their call keep it last, since the Converse encoder would
-// otherwise merge both into one turn and read them back in another order.
-func insertLeftover(messages []CanonicalMessage, extra CanonicalMessage) []CanonicalMessage {
+// otherwise merge both into one turn and read them back in another order. So
+// does a turn with a block no decoder models, which may be that answer.
+func insertLeftover(body []byte, messages []CanonicalMessage, extra CanonicalMessage) []CanonicalMessage {
 	at := len(messages)
 	for at > 0 && messages[at-1].Role == roleTool {
 		at--
 	}
-	if at == len(messages) || at == 0 || messages[at-1].Role != roleAssistant {
+	if at == len(messages) || at == 0 || messages[at-1].Role != roleAssistant || !endsInToolResults(body) {
 		return append(messages, extra)
 	}
 	return slices.Insert(messages, at-1, extra)
+}
+
+// endsInToolResults reports whether the client's turns after the last assistant
+// one hold no block other than tool results and cache points.
+func endsInToolResults(body []byte) bool {
+	var req struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content onlyToolResults `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	for _, m := range slices.Backward(req.Messages) {
+		if m.Role == roleAssistant {
+			return true
+		}
+		if m.Role != roleTool && !bool(m.Content) {
+			return false
+		}
+	}
+	return false
+}
+
+// onlyToolResults is whether a message's content has no block other than tool
+// results, in Converse's or Anthropic's shape, and cache points. An empty
+// content has none. It keeps none of the content.
+type onlyToolResults bool
+
+// UnmarshalJSON never fails: content that is not a list of blocks is false.
+func (o *onlyToolResults) UnmarshalJSON(content []byte) error {
+	var blocks []struct {
+		Type       string    `json:"type"`
+		ToolResult *struct{} `json:"toolResult"`
+		CachePoint *struct{} `json:"cachePoint"`
+	}
+	*o = false
+	if json.Unmarshal(content, &blocks) != nil {
+		return nil
+	}
+	for _, b := range blocks {
+		if b.Type != "tool_result" && b.ToolResult == nil && b.CachePoint == nil {
+			return nil
+		}
+	}
+	*o = true
+	return nil
 }
 
 // modelledRequest is the request as the family decoders read it, without the
@@ -718,10 +767,11 @@ func mergeRequests(parts []*CanonicalRequest) *CanonicalRequest {
 func requestParts(cr *CanonicalRequest) []string {
 	parts := []string{cr.System}
 	for _, m := range cr.Messages {
-		parts = append(parts, m.Content)
+		content := m.Content
 		if m.ToolError {
-			parts = append(parts, strings.TrimPrefix(m.Content, toolErrorPrefix))
+			content = strings.TrimPrefix(content, toolErrorPrefix)
 		}
+		parts = append(parts, content)
 		for _, tc := range m.ToolCalls {
 			parts = append(parts, tc.Arguments)
 			parts = append(parts, argumentStrings(tc.Arguments)...)
@@ -768,10 +818,17 @@ func argumentStrings(arguments string) []string {
 	return out
 }
 
+// requestText is the text a plugin reads in cr. It skips a message with neither
+// text nor calls, such as an image alone: re-encoding drops it or merges it into
+// the next user turn, and the two views a mask is derived from have to line up.
+// An empty tool result stays a message of its own, so it keeps its line.
 func requestText(cr *CanonicalRequest) string {
 	var sb strings.Builder
 	sb.WriteString(cr.System)
 	for _, m := range cr.Messages {
+		if m.Content == "" && m.Role != roleTool && len(m.ToolCalls) == 0 {
+			continue
+		}
 		sb.WriteByte('\n')
 		sb.WriteString(m.Content)
 		for _, tc := range m.ToolCalls {

@@ -25,14 +25,14 @@ import (
 const (
 	nativeToolLoop = `{"additionalModelRequestFields":{"note":"keep calm"},"toolConfig":{"tools":[{"toolSpec":{"name":"run","description":"runs a command","inputSchema":{"json":{"type":"object"}}}}]},"messages":[` +
 		`{"role":"user","content":[{"text":"go"}]},` +
-		`{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},` +
+		`{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{"cmd":"open vault"}}}]},` +
 		`{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"token is hunter22"}],"status":"error"}}]}]}`
 	nativeToolLoopAnthropic = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":9,"metadata":{"note":"keep calm"},"tools":[{"name":"run","description":"runs a command","input_schema":{"type":"object"}}],"messages":[` +
 		`{"role":"user","content":"go"},` +
-		`{"role":"assistant","content":[{"type":"thinking","thinking":"try it","signature":"s"},{"type":"tool_use","id":"c1","name":"run","input":{}}]},` +
+		`{"role":"assistant","content":[{"type":"thinking","thinking":"try it","signature":"s"},{"type":"tool_use","id":"c1","name":"run","input":{"cmd":"open vault"}}]},` +
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"token is hunter22","is_error":true}]}]}`
 	nativeOrphanResult = `{"additionalModelRequestFields":{"note":"keep calm and go"},"toolConfig":{"tools":[{"toolSpec":{"name":"run","description":"runs a command","inputSchema":{"json":{"type":"object"}}}}]},"messages":[` +
-		`{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"token is hunter22"}],"status":"error"}}]}]}`
+		`{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"token is hunter22 from vault"}],"status":"error"}}]}]}`
 )
 
 // TestNativeRequestEndsInItsToolResults: a leftover string after the results
@@ -58,6 +58,27 @@ func TestNativeRequestEndsInItsToolResults(t *testing.T) {
 		{name: "results without their call",
 			body: `{"additionalModelRequestFields":{"k":"extra"},"messages":[{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}]}}]}]}`,
 			want: []string{"tool: a", "user: extra"}},
+		{name: "results without their call after a user turn",
+			body: `{"additionalModelRequestFields":{"k":"extra"},"messages":[{"role":"user","content":[{"text":"go"}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}]}}]}]}`,
+			want: []string{"user: go", "tool: a", "user: extra"}},
+		{name: "results after an assistant turn no decoder models",
+			body: `{"messages":[{"role":"user","content":[{"text":"go"}]},{"role":"assistant","content":[{"reasoningContent":{"reasoningText":{"text":"think"}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}]}}]}]}`,
+			want: []string{"user: go", "tool: a", "user: think"}},
+		{name: "the user answers in a block no decoder models",
+			body: `{"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}],"status":"error"}},{"guardContent":{"text":{"text":"again"}}}]}]}`,
+			want: []string{"assistant: ", "tool: error: a", "user: again"}},
+		{name: "the user answers so in a turn of its own",
+			body: `{"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}],"status":"error"}}]},{"role":"user","content":[{"guardContent":{"text":{"text":"again"}}}]}]}`,
+			want: []string{"assistant: ", "tool: error: a", "user: again"}},
+		{name: "the user answers so between results",
+			body: `{"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},{"role":"user","content":[{"guardContent":{"text":{"text":"again"}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}],"status":"error"}}]}]}`,
+			want: []string{"assistant: ", "tool: error: a", "user: again"}},
+		{name: "anthropic answer in a block no decoder models",
+			body: `{"anthropic_version":"x","max_tokens":9,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"run","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"a","is_error":true},{"type":"search_result","title":"again"}]}]}`,
+			want: []string{"assistant: ", "tool: error: a", "user: again"}},
+		{name: "a cache point after the results",
+			body: `{"additionalModelRequestFields":{"k":"extra"},"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}],"status":"error"}},{"cachePoint":{"type":"default"}}]}]}`,
+			want: []string{"user: extra", "assistant: ", "tool: error: a"}},
 		{name: "the user answers the results",
 			body: `{"additionalModelRequestFields":{"k":"extra"},"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}]}},{"text":"again"}]}]}`,
 			want: []string{"assistant: ", "tool: a", "user: again", "user: extra"}},
@@ -80,13 +101,13 @@ func TestNativeRequestEndsInItsToolResults(t *testing.T) {
 }
 
 // TestNativeMaskAroundAFailedToolResult: a mask of the user's text, a
-// failed result or an extra field lands on the client's bytes, wherever the
-// view put the leftover strings.
+// call's arguments, a failed result or an extra field lands on the client's
+// bytes, wherever the view put the leftover strings.
 func TestNativeMaskAroundAFailedToolResult(t *testing.T) {
 	t.Parallel()
 
 	for name, body := range map[string]string{"converse": nativeToolLoop, "anthropic": nativeToolLoopAnthropic, "result without its call": nativeOrphanResult} {
-		for _, secret := range []string{"hunter22", "go", "calm"} {
+		for _, secret := range []string{"hunter22", "go", "calm", "vault"} {
 			t.Run(name+"/"+secret, func(t *testing.T) {
 				t.Parallel()
 				a := &BedrockNativeAdapter{}
@@ -94,6 +115,10 @@ func TestNativeMaskAroundAFailedToolResult(t *testing.T) {
 				require.NoError(t, err)
 				for i := range cr.Messages {
 					cr.Messages[i].Content = strings.ReplaceAll(cr.Messages[i].Content, secret, "[X]")
+					for j := range cr.Messages[i].ToolCalls {
+						call := &cr.Messages[i].ToolCalls[j]
+						call.Arguments = strings.ReplaceAll(call.Arguments, secret, "[X]")
+					}
 				}
 				modified, err := a.EncodeRequest(cr)
 				require.NoError(t, err)
@@ -101,6 +126,44 @@ func TestNativeMaskAroundAFailedToolResult(t *testing.T) {
 				masked, cause := NativeMasker{}.MaskRequestWhy([]byte(body), modified)
 				require.Empty(t, cause)
 				assert.Equal(t, strings.ReplaceAll(body, secret, "[X]"), string(masked))
+			})
+		}
+	}
+}
+
+func TestNativeMaskOfAWholeOrLastTextOfAToolResult(t *testing.T) {
+	t.Parallel()
+
+	const (
+		image    = `,{"image":{"format":"png","source":{"bytes":"aGk="}}}`
+		document = `,{"document":{"format":"pdf","name":"d","source":{"bytes":"aGk="}}}`
+	)
+	tests := []struct{ name, status, text, mask string }{
+		{name: "last word of a success", status: "success", text: "boom hunter22", mask: "[X]"},
+		{name: "last word of a success removed", status: "success", text: "boom hunter22"},
+		{name: "whole success removed", status: "success", text: "hunter22"},
+		{name: "last word of a failure", status: "error", text: "boom hunter22", mask: "[X]"},
+		{name: "last word of a failure removed", status: "error", text: "boom hunter22"},
+	}
+	for _, tt := range tests {
+		for beside, block := range map[string]string{"nothing": "", "image": image, "document": document} {
+			t.Run(tt.name+" beside "+beside, func(t *testing.T) {
+				t.Parallel()
+				body := `{"toolConfig":{"tools":[{"toolSpec":{"name":"run","description":"runs a command","inputSchema":{"json":{"type":"object"}}}}]},"messages":[` +
+					`{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},` +
+					`{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"` + tt.text + `"}],"status":"` + tt.status + `"}}` + block + `]}]}`
+				a := &BedrockNativeAdapter{}
+				cr, err := a.DecodeRequest([]byte(body))
+				require.NoError(t, err)
+				for i := range cr.Messages {
+					cr.Messages[i].Content = strings.ReplaceAll(cr.Messages[i].Content, "hunter22", tt.mask)
+				}
+				modified, err := a.EncodeRequest(cr)
+				require.NoError(t, err)
+
+				masked, cause := NativeMasker{}.MaskRequestWhy([]byte(body), modified)
+				require.Empty(t, cause)
+				assert.Equal(t, strings.ReplaceAll(body, "hunter22", tt.mask), string(masked))
 			})
 		}
 	}
