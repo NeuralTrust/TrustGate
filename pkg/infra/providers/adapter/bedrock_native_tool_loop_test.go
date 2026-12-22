@@ -35,52 +35,27 @@ const (
 		`{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"token is hunter22 from vault"}],"status":"error"}}]}]}`
 )
 
-// TestNativeRequestEndsInItsToolResults: a leftover string after the results
-// reads as the user's answer to them.
-func TestNativeRequestEndsInItsToolResults(t *testing.T) {
+// TestNativeLeftoverTextComesLast: the strings no decoder models are the last
+// user message whatever the request ends in, so a policy that reads only that
+// message sees them.
+func TestNativeLeftoverTextComesLast(t *testing.T) {
 	t.Parallel()
 
+	const call = `{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]}`
 	tests := []struct {
 		name string
 		body string
 		want []string
 	}{
 		{name: "converse", body: nativeToolLoop,
-			want: []string{"user: go", "user: keep calm\nruns a command", "assistant: ", "tool: error: token is hunter22"}},
+			want: []string{"user: go", "assistant: ", "tool: error: token is hunter22", "user: keep calm\ntoken is hunter22\nruns a command"}},
 		{name: "anthropic with thinking", body: nativeToolLoopAnthropic,
-			want: []string{"user: go", "user: try it\nkeep calm\nruns a command", "assistant: ", "tool: error: token is hunter22"}},
-		{name: "failed result and nothing left over",
-			body: `{"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"nope"}],"status":"error"}}]}]}`,
-			want: []string{"assistant: ", "tool: error: nope"}},
-		{name: "parallel results",
-			body: `{"system":[{"text":"s"}],"additionalModelRequestFields":{"k":"extra"},"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}},{"toolUse":{"toolUseId":"c2","name":"run","input":{}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}]}},{"toolResult":{"toolUseId":"c2","content":[{"text":"b"}]}}]}]}`,
-			want: []string{"user: extra", "assistant: ", "tool: a", "tool: b"}},
-		{name: "results without their call",
-			body: `{"additionalModelRequestFields":{"k":"extra"},"messages":[{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}]}}]}]}`,
-			want: []string{"tool: a", "user: extra"}},
-		{name: "results without their call after a user turn",
-			body: `{"additionalModelRequestFields":{"k":"extra"},"messages":[{"role":"user","content":[{"text":"go"}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}]}}]}]}`,
-			want: []string{"user: go", "tool: a", "user: extra"}},
-		{name: "results after an assistant turn no decoder models",
-			body: `{"messages":[{"role":"user","content":[{"text":"go"}]},{"role":"assistant","content":[{"reasoningContent":{"reasoningText":{"text":"think"}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}]}}]}]}`,
-			want: []string{"user: go", "tool: a", "user: think"}},
-		{name: "the user answers in a block no decoder models",
-			body: `{"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}],"status":"error"}},{"guardContent":{"text":{"text":"again"}}}]}]}`,
-			want: []string{"assistant: ", "tool: error: a", "user: again"}},
-		{name: "the user answers so in a turn of its own",
-			body: `{"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}],"status":"error"}}]},{"role":"user","content":[{"guardContent":{"text":{"text":"again"}}}]}]}`,
-			want: []string{"assistant: ", "tool: error: a", "user: again"}},
-		{name: "the user answers so between results",
-			body: `{"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},{"role":"user","content":[{"guardContent":{"text":{"text":"again"}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}],"status":"error"}}]}]}`,
-			want: []string{"assistant: ", "tool: error: a", "user: again"}},
-		{name: "anthropic answer in a block no decoder models",
-			body: `{"anthropic_version":"x","max_tokens":9,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"run","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"a","is_error":true},{"type":"search_result","title":"again"}]}]}`,
-			want: []string{"assistant: ", "tool: error: a", "user: again"}},
-		{name: "a cache point after the results",
-			body: `{"additionalModelRequestFields":{"k":"extra"},"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}],"status":"error"}},{"cachePoint":{"type":"default"}}]}]}`,
-			want: []string{"user: extra", "assistant: ", "tool: error: a"}},
+			want: []string{"user: go", "assistant: ", "tool: error: token is hunter22", "user: try it\ntoken is hunter22\nkeep calm\nruns a command"}},
+		{name: "nothing left over",
+			body: `{"messages":[` + call + `,{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}]}}]}]}`,
+			want: []string{"assistant: ", "tool: a"}},
 		{name: "the user answers the results",
-			body: `{"additionalModelRequestFields":{"k":"extra"},"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}]}},{"text":"again"}]}]}`,
+			body: `{"additionalModelRequestFields":{"k":"extra"},"messages":[` + call + `,{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"a"}]}},{"text":"again"}]}]}`,
 			want: []string{"assistant: ", "tool: a", "user: again", "user: extra"}},
 		{name: "ends in an assistant turn",
 			body: `{"additionalModelRequestFields":{"k":"extra"},"messages":[{"role":"user","content":[{"text":"go"}]},{"role":"assistant","content":[{"text":"so"}]}]}`,

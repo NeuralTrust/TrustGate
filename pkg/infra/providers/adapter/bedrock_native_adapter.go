@@ -601,64 +601,45 @@ func (a *BedrockNativeAdapter) DecodeRequest(body []byte) (*CanonicalRequest, er
 		cr.Messages[i].Thinking = nil
 	}
 	if extra := leftoverText(body, requestParts(cr)); extra != "" {
-		tail := clientTail(body)
-		cr.Messages = insertLeftover(tail, cr.Messages, CanonicalMessage{Role: roleUser, Content: extra, AddedByGateway: !tail.other})
+		cr.Messages = append(cr.Messages, CanonicalMessage{Role: roleUser, Content: extra, AddedByGateway: !mayHoldAnswer(body)})
 	}
 	return cr, nil
 }
 
-// insertLeftover adds extra after the messages, or before the last assistant
-// turn when its tool results end them: nobody has written anything since those
-// calls, and a policy that asks whether the user has must not read the
-// leftover strings as an answer. It is the newest user message either way.
-// Results without their call keep it last, since the Converse encoder would
-// otherwise merge both into one turn and read them back in another order. So
-// does a turn with a block no decoder models, which may be that answer.
-func insertLeftover(tail tailBlocks, messages []CanonicalMessage, extra CanonicalMessage) []CanonicalMessage {
-	at := len(messages)
-	for at > 0 && messages[at-1].Role == roleTool {
-		at--
-	}
-	if at == len(messages) || at == 0 || messages[at-1].Role != roleAssistant || tail.text || tail.other {
-		return append(messages, extra)
-	}
-	return slices.Insert(messages, at-1, extra)
-}
-
-// tailBlocks is what the client's turns after the last assistant one hold
-// besides tool results and cache points. A block that is not text either, such
-// as a guardContent, is other: its strings are in the leftover text and may be
-// the user's answer, so the message that carries them is not marked as the
+// mayHoldAnswer reports whether the client's turns after the last assistant one
+// hold a block other than text, tool results and cache points, such as a
+// guardContent. The strings of that block are in the leftover text and may be
+// what the user answered, so the message that carries them is not marked as the
 // gateway's.
-type tailBlocks struct{ text, other bool }
-
-func clientTail(body []byte) tailBlocks {
+func mayHoldAnswer(body []byte) bool {
 	var req struct {
 		Messages []struct {
-			Role    string     `json:"role"`
-			Content tailBlocks `json:"content"`
+			Role    string          `json:"role"`
+			Content unmodelledBlock `json:"content"`
 		} `json:"messages"`
 	}
 	if json.Unmarshal(body, &req) != nil {
-		return tailBlocks{other: true}
+		return true
 	}
-	var tail tailBlocks
 	for _, m := range slices.Backward(req.Messages) {
 		if m.Role == roleAssistant {
-			break
+			return false
 		}
-		if m.Role != roleTool {
-			tail.text = tail.text || m.Content.text
-			tail.other = tail.other || m.Content.other
+		if m.Role != roleTool && bool(m.Content) {
+			return true
 		}
 	}
-	return tail
+	return false
 }
 
-// UnmarshalJSON never fails and keeps none of the content: a string is text, and
-// content that is neither a string nor a list of blocks is other.
-func (t *tailBlocks) UnmarshalJSON(content []byte) error {
-	*t = tailBlocks{}
+// unmodelledBlock is whether a message's content has a block other than text,
+// tool results, in Converse's or Anthropic's shape, and cache points. It keeps
+// none of the content.
+type unmodelledBlock bool
+
+// UnmarshalJSON never fails: a string is text, and content that is neither a
+// string nor a list of blocks is true.
+func (u *unmodelledBlock) UnmarshalJSON(content []byte) error {
 	var blocks []struct {
 		Type       string           `json:"type"`
 		Text       *json.RawMessage `json:"text"`
@@ -666,17 +647,14 @@ func (t *tailBlocks) UnmarshalJSON(content []byte) error {
 		CachePoint *struct{}        `json:"cachePoint"`
 	}
 	if json.Unmarshal(content, &blocks) != nil {
-		t.text = content[0] == '"'
-		t.other = !t.text
+		*u = content[0] != '"'
 		return nil
 	}
+	*u = false
 	for _, b := range blocks {
-		switch {
-		case b.Type == "tool_result" || b.ToolResult != nil || b.CachePoint != nil:
-		case b.Text != nil && (b.Type == "" || b.Type == "text"):
-			t.text = true
-		default:
-			t.other = true
+		text := b.Text != nil && (b.Type == "" || b.Type == "text")
+		if !text && b.Type != "tool_result" && b.ToolResult == nil && b.CachePoint == nil {
+			*u = true
 		}
 	}
 	return nil
@@ -777,11 +755,7 @@ func mergeRequests(parts []*CanonicalRequest) *CanonicalRequest {
 func requestParts(cr *CanonicalRequest) []string {
 	parts := []string{cr.System}
 	for _, m := range cr.Messages {
-		content := m.Content
-		if m.ToolError {
-			content = strings.TrimPrefix(content, toolErrorPrefix)
-		}
-		parts = append(parts, content)
+		parts = append(parts, m.Content)
 		for _, tc := range m.ToolCalls {
 			parts = append(parts, tc.Arguments)
 			parts = append(parts, argumentStrings(tc.Arguments)...)

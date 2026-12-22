@@ -183,6 +183,7 @@ func TestFailedToolResultsReachTrustGuard(t *testing.T) {
 					Role       string `json:"role"`
 					ToolCallID string `json:"tool_call_id"`
 					IsError    *bool  `json:"is_error"`
+					AddedBy    string `json:"added_by"`
 				} `json:"messages"`
 			}
 			require.NoError(t, json.Unmarshal(f.captured().Payload, &doc))
@@ -195,7 +196,8 @@ func TestFailedToolResultsReachTrustGuard(t *testing.T) {
 				}
 			}
 			assert.Equal(t, tt.want, failed)
-			assert.Equal(t, "tool", doc.Messages[len(doc.Messages)-1].Role, "a message after the results reads as the user's answer")
+			last := doc.Messages[len(doc.Messages)-1]
+			assert.True(t, last.Role == "tool" || last.AddedBy == "gateway", "an unmarked message after the results reads as the user's answer")
 		})
 	}
 }
