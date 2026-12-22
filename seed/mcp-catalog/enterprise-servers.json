@@ -4106,23 +4106,39 @@
       "name": "com.customer.io/mcp",
       "vendor": "Customer.io",
       "category": "Marketing",
-      "description": "Customer engagement: campaigns, segments, people, and workspace data (US; EU mcp-eu.customer.io).",
+      "description": "Customer engagement: campaigns, segments, people, and workspace data.",
       "capabilities": [
         "Analyze campaigns",
         "Analyze segments",
         "Analyze people"
       ],
       "transport": "streamable-http",
-      "server_url": "https://mcp.customer.io/mcp",
+      "server_url": "https://{host}/mcp",
+      "url_variables": [
+        {
+          "name": "host",
+          "description": "Customer.io account region.",
+          "required": true,
+          "options": [
+            {
+              "value": "mcp.customer.io",
+              "label": "United States"
+            },
+            {
+              "value": "mcp-eu.customer.io",
+              "label": "Europe"
+            }
+          ]
+        }
+      ],
       "requires_auth": true,
-      "self_service": true,
+      "self_service": false,
       "oauth": {
         "required": true,
         "resource_metadata": true,
         "registration": "auto",
         "dcr": true,
-        "pkce": true,
-        "resource": "https://mcp.customer.io/mcp"
+        "pkce": true
       },
       "tools": [
         {
