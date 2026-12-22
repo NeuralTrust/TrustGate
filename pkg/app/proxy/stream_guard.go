@@ -1328,24 +1328,28 @@ func (g *streamGuard) budget(
 	text, reasoning string,
 	calls []adapter.CanonicalToolCall,
 ) (string, string, []adapter.CanonicalToolCall, bool) {
-	carried := len(text) + len(reasoning)
+	// A chain that reads tool calls is budgeted on the pending ones only: a call
+	// already released takes nothing from the text after it.
+	reads := g.readsTools()
+	pending := calls
+	if reads {
+		pending = g.pendingToolCalls()
+	}
 	callBytes := 0
-	for _, call := range calls {
+	for _, call := range pending {
 		callBytes += len(call.Arguments)
 	}
-	carried += callBytes
-	if carried <= g.cfg.maxAccumBytes {
+	if len(text)+len(reasoning)+callBytes <= g.cfg.maxAccumBytes {
 		return text, reasoning, calls, false
 	}
-	if pending := g.pendingToolCalls(); g.readsTools() && len(pending) > 0 {
+	if reads {
 		// A pending call is carried whole (toolOverCap cuts when it cannot be)
 		// and never windowed. Only text and reasoning already released give way:
 		// what is unreleased always stays in the segment.
-		callBytes = 0
-		for _, call := range pending {
-			callBytes += len(call.Arguments)
+		var unreadText, unreadReasoning int
+		if len(pending) > 0 {
+			unreadText, unreadReasoning = g.unreleasedText()
 		}
-		unreadText, unreadReasoning := g.unreleasedText()
 		spare := max(0, g.cfg.maxAccumBytes-callBytes-unreadText-unreadReasoning)
 		grants := shareBudget(spare, []int{len(text) - unreadText, len(reasoning) - unreadReasoning})
 		accumulated, capped := tailWithin(text, unreadText+grants[0])

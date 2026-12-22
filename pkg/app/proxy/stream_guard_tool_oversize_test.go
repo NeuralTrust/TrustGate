@@ -16,6 +16,7 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -296,4 +297,38 @@ func TestChatToolCallPastItsOwnCapIsCut(t *testing.T) {
 	require.Nil(t, run.pe)
 	assert.True(t, g.wasCut())
 	assert.Zero(t, run.argLines)
+}
+
+// Calls already released take nothing from the budget of the text after them.
+func TestTextAfterReleasedToolCallsIsStillInspected(t *testing.T) {
+	t.Parallel()
+	const secret = "TEXT-SECRET-123"
+	a := `{"k":"` + strings.Repeat("a", 3<<10) + `"}`
+	for _, calls := range []int{2, 6} {
+		for _, onError := range []streamOnError{streamFailOpen, streamFailClosed} {
+			t.Run(fmt.Sprintf("%d calls/%s", calls, onError), func(t *testing.T) {
+				t.Parallel()
+				lines := []string{
+					`data: {"id":"c1","model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Let me check that."}}]}`, "",
+				}
+				for i := range calls {
+					lines = append(lines, chatToolDelta(t, i, "call", "run", a), "",
+						`data: {"id":"c1","choices":[{"index":0,"delta":{"content":"ok."}}]}`, "")
+				}
+				lines = append(lines,
+					`data: {"id":"c1","choices":[{"index":0,"delta":{"content":"`+secret+strings.Repeat("t", 1800)+`"}}]}`, "",
+					`data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`, "",
+					"data: [DONE]", "")
+				g := chatToolGuard(textRunner{needle: secret}, adapter.FormatOpenAI, streamGuardConfig{
+					headChars: 5, minChars: 1, maxAccumBytes: 4 << 10, toolCallMaxAccumBytes: 4 << 10,
+					onError: onError, holdChatTools: true,
+				})
+				run := runChatToolGuard(t, g, lines, nil)
+
+				require.Nil(t, run.pe)
+				assert.True(t, g.wasCut())
+				assert.NotContains(t, strings.Join(run.out, "\n"), secret)
+			})
+		}
+	}
 }
