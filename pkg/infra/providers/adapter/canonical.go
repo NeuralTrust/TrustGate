@@ -100,6 +100,11 @@ type CanonicalMessage struct {
 	// Thinking is an assistant turn's reasoning, in order, sent back ahead
 	// of its text and tool calls. Only the Anthropic decoder sets it.
 	Thinking []CanonicalThinkingBlock `json:"thinking,omitempty"`
+	// AddedByGateway marks the message a native Bedrock request gets for the
+	// strings no decoder models: the client did not send it as a message, and
+	// the model never receives it. No client field sets it and no encoder
+	// writes it.
+	AddedByGateway bool `json:"-"`
 }
 
 // CanonicalThinkingBlock is one block of a model's reasoning. Signature and

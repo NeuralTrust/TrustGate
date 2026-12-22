@@ -138,6 +138,9 @@ func guardChatMessage(msg adapter.CanonicalMessage) map[string]any {
 	if msg.ToolError {
 		m["is_error"] = true
 	}
+	if msg.AddedByGateway {
+		m["added_by"] = "gateway"
+	}
 	return m
 }
 

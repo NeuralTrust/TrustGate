@@ -601,7 +601,7 @@ func (a *BedrockNativeAdapter) DecodeRequest(body []byte) (*CanonicalRequest, er
 		cr.Messages[i].Thinking = nil
 	}
 	if extra := leftoverText(body, requestParts(cr)); extra != "" {
-		cr.Messages = insertLeftover(body, cr.Messages, CanonicalMessage{Role: roleUser, Content: extra})
+		cr.Messages = insertLeftover(body, cr.Messages, CanonicalMessage{Role: roleUser, Content: extra, AddedByGateway: true})
 	}
 	return cr, nil
 }
