@@ -49,3 +49,28 @@ func TestGeminiFuncResponseFailed(t *testing.T) {
 		})
 	}
 }
+
+func TestGeminiToolResultFollowsItsCall(t *testing.T) {
+	t.Parallel()
+
+	const (
+		call   = `{"functionCall":{"id":"c1","name":"run","args":{}}}`
+		result = `{"functionResponse":{"id":"c1","name":"run","response":{"error":"boom"}}}`
+		text   = `{"text":"try again"}`
+	)
+	for name, contents := range map[string]string{
+		"text in the turn of the result":    `{"role":"model","parts":[` + call + `]},{"role":"user","parts":[` + text + `,` + result + `]}`,
+		"call and result in one model turn": `{"role":"model","parts":[` + call + `,` + result + `]},{"role":"user","parts":[` + text + `]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cr, err := (&GeminiAdapter{}).DecodeRequest([]byte(`{"contents":[` + contents + `]}`))
+			require.NoError(t, err)
+			var roles []string
+			for _, m := range cr.Messages {
+				roles = append(roles, m.Role)
+			}
+			assert.Equal(t, []string{"assistant", "tool", "user"}, roles)
+		})
+	}
+}

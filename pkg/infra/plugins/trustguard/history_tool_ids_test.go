@@ -239,3 +239,45 @@ func TestParallelResponseToolCallsReachTrustGuardTogether(t *testing.T) {
 	calls, _ := sentCalls(t, f.captured().Payload)
 	assert.Equal(t, []string{"c1", "c2"}, calls)
 }
+
+func TestAUsersAnswerFollowsTheFailedResultOfItsTurn(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		source adapter.Format
+		body   string
+	}{
+		{source: adapter.FormatAnthropic, body: `{"model":"m","max_tokens":9,"messages":[
+			{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"run","input":{}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"boom","is_error":true},{"type":"text","text":"try again"}]}]}`},
+		{source: adapter.FormatBedrock, body: `{"messages":[
+			{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},
+			{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"boom"}],"status":"error"}},{"text":"try again"}]}]}`},
+		{source: adapter.FormatGemini, body: `{"contents":[
+			{"role":"model","parts":[{"functionCall":{"id":"c1","name":"run","args":{}}}]},
+			{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"run","response":{"error":"boom"}}},{"text":"try again"}]}]}`},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.source), func(t *testing.T) {
+			t.Parallel()
+			f := &fakeGuard{response: GuardResponse{Status: statusAllow}}
+			p := newTestPlugin(t, adapter.NewRegistry(), newServer(t, f).URL)
+			req := requestContext()
+			req.SourceFormat, req.Body = string(tt.source), []byte(tt.body)
+
+			_, err := p.Execute(t.Context(), execInput(policy.StagePreRequest, policy.ModeEnforce, settings(""), req, nil))
+			require.NoError(t, err)
+			var doc struct {
+				Messages []struct {
+					Role string `json:"role"`
+				} `json:"messages"`
+			}
+			require.NoError(t, json.Unmarshal(f.captured().Payload, &doc))
+			var roles []string
+			for _, m := range doc.Messages {
+				roles = append(roles, m.Role)
+			}
+			assert.Equal(t, []string{"assistant", "tool", "user"}, roles)
+		})
+	}
+}

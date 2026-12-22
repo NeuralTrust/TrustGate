@@ -556,7 +556,11 @@ func (a *GeminiAdapter) DecodeRequest(body []byte) (*CanonicalRequest, error) {
 				ToolCalls: toolCalls,
 				Images:    images,
 			})
-		} else if len(textParts) > 0 || len(images) > 0 || len(documents) > 0 {
+			cr.Messages = append(cr.Messages, toolResults...)
+			continue
+		}
+		cr.Messages = append(cr.Messages, toolResults...)
+		if len(textParts) > 0 || len(images) > 0 || len(documents) > 0 {
 			// An image-only turn (no text part at all) must still produce a
 			// message, or its inlineData/fileData parts vanish entirely (RUN-1678).
 			cr.Messages = append(cr.Messages, CanonicalMessage{
@@ -567,7 +571,6 @@ func (a *GeminiAdapter) DecodeRequest(body []byte) (*CanonicalRequest, error) {
 				DocumentsFirst: documentsFirst,
 			})
 		}
-		cr.Messages = append(cr.Messages, toolResults...)
 	}
 
 	if gc := req.GenerationConfig; gc != nil {
