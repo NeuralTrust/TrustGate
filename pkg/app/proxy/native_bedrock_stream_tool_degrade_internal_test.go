@@ -162,8 +162,9 @@ func TestNativeToolDegrade_UncleanCallIsFlagged(t *testing.T) {
 	requireReleasedUninspected(t, g, logs, frames, got, "unclean")
 }
 
-// P9: the input is larger than the bytes the guard may hold.
-func TestNativeToolDegrade_CallLargerThanTheByteBoundIsFlagged(t *testing.T) {
+// P9: the input is larger than the bytes the guard can read: the call is cut,
+// not released unread.
+func TestNativeToolDegrade_CallLargerThanTheByteBoundIsCut(t *testing.T) {
 	t.Parallel()
 	pad := strings.Repeat("a", 16<<10)
 	frags := []string{`{"to":"bob@x.io","pad":"`}
@@ -178,7 +179,9 @@ func TestNativeToolDegrade_CallLargerThanTheByteBoundIsFlagged(t *testing.T) {
 	g, logs := loggedGuard(&maskRunner{from: streamEmail, to: "<EMAIL>"}, toolBlocks)
 	got, pe := runNativeGuard(t, g, frames)
 	require.Nil(t, pe)
-	requireReleasedUninspected(t, g, logs, frames, got, "size")
+	assert.True(t, g.wasCut())
+	assert.NotContains(t, releasedText(t, got), "bob@x.io")
+	assert.Contains(t, logs.String(), "cause=size")
 }
 
 // A family whose tool calls are not understood is flagged too.

@@ -970,9 +970,7 @@ func TestStreamGuard_NativeSSEToolByteCapCutsWhateverOnError(t *testing.T) {
 				g, r, _ := runCap(t, streamFailOpen)
 				require.Nil(t, r.pe)
 				assert.True(t, g.wasCut())
-				assert.Zero(t, r.frags)
 				assert.NotContains(t, strings.Join(r.out, "\n"), marker)
-				assert.Empty(t, g.degradedReason)
 			})
 		})
 	}

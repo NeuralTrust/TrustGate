@@ -54,16 +54,76 @@ func TestChatToolCallOverBudgetIsCutWhateverTheSecretPosition(t *testing.T) {
 	}
 }
 
-func TestChatToolCallWithinBudgetIsReleased(t *testing.T) {
-	t.Parallel()
-	g := chatToolGuard(&toolGuardStub{pattern: "SECRET-MARKER"}, adapter.FormatOpenAI, streamGuardConfig{
+func overBudgetGuard(runner segmentRunner, hold bool) *streamGuard {
+	return chatToolGuard(runner, adapter.FormatOpenAI, streamGuardConfig{
 		headChars: 5, minChars: 1 << 20, maxAccumBytes: 4 << 10,
-		onError: streamFailOpen, holdChatTools: true,
+		onError: streamFailOpen, holdChatTools: hold,
 	})
-	run := runChatToolGuard(t, g, chatToolStream(singleCallDeltas(t, `{"k":"small"}`)...), nil)
+}
 
+func requireReleased(t *testing.T, g *streamGuard, run chatToolRun) {
+	t.Helper()
 	require.Nil(t, run.pe)
 	assert.False(t, g.wasCut())
-	assert.Empty(t, g.degradedReason)
 	assert.Positive(t, run.argLines)
+}
+
+func TestChatToolCallWithinBudgetIsReleased(t *testing.T) {
+	t.Parallel()
+	g := overBudgetGuard(&toolGuardStub{pattern: "SECRET-MARKER"}, true)
+	run := runChatToolGuard(t, g, chatToolStream(singleCallDeltas(t, `{"k":"small"}`)...), nil)
+
+	requireReleased(t, g, run)
+	assert.Empty(t, g.degradedReason)
+}
+
+// A chain that does not read tool calls never asked for them to be held, so a
+// large call is not cut on its account.
+func TestChatToolCallOverBudgetIsReleasedWithoutAToolReader(t *testing.T) {
+	t.Parallel()
+	args := `{"k":"` + strings.Repeat("a", 12<<10) + `"}`
+	g := overBudgetGuard(&toolGuardStub{}, false)
+	run := runChatToolGuard(t, g, chatToolStream(singleCallDeltas(t, args)...), nil)
+
+	requireReleased(t, g, run)
+}
+
+// The cap is per call: several calls that each fit are not cut because their
+// sum does.
+func TestChatToolCallsThatEachFitAreNotCut(t *testing.T) {
+	t.Parallel()
+	a := `{"k":"` + strings.Repeat("a", 3<<10) + `"}`
+	deltas := []string{
+		chatToolDelta(t, 0, "call_1", "run", a),
+		chatToolDelta(t, 1, "call_2", "run", a),
+	}
+	g := overBudgetGuard(&toolGuardStub{pattern: "SECRET-MARKER"}, true)
+	run := runChatToolGuard(t, g, chatToolStream(deltas...), nil)
+
+	requireReleased(t, g, run)
+}
+
+func TestChatToolCallAfterLongTextIsNotCut(t *testing.T) {
+	t.Parallel()
+	lines := chatToolStream(singleCallDeltas(t, `{"k":"small"}`)...)
+	lines[0] = strings.Replace(lines[0], "Let me check that.", strings.Repeat("t", 3<<10), 1)
+	g := overBudgetGuard(&toolGuardStub{pattern: "SECRET-MARKER"}, true)
+	run := runChatToolGuard(t, g, lines, nil)
+
+	requireReleased(t, g, run)
+}
+
+// Small deltas make the wire large long before the arguments are: the call is
+// judged on its arguments, not on how fast the model sent them.
+func TestChatToolCallInSmallDeltasIsJudgedOnItsArguments(t *testing.T) {
+	t.Parallel()
+	args := `{"k":"` + strings.Repeat("a", 100<<10) + `"}`
+	g := chatToolGuard(&toolGuardStub{pattern: "SECRET-MARKER"}, adapter.FormatOpenAI, streamGuardConfig{
+		headChars: 5, minChars: 1 << 20, onError: streamFailOpen, holdChatTools: true,
+	})
+	lines := chatToolStream(singleCallDeltas(t, args)...)
+	require.Greater(t, sseWire(lines), maxHeadHeldBytes, "the wire crosses the held-bytes ceiling")
+	run := runChatToolGuard(t, g, lines, nil)
+
+	requireReleased(t, g, run)
 }

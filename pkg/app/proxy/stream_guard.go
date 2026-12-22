@@ -563,7 +563,7 @@ func (g *streamGuard) evaluate(ctx context.Context) *appplugins.PluginError {
 	if g.clearedIdx == len(g.produced) {
 		return nil
 	}
-	if g.chatToolCapped() || g.toolWindowed() {
+	if g.toolOverCap() || g.chatToolCapped() {
 		g.markCut()
 		return streamError(g.source, streamUnverifiableType, streamUnverifiableMessage)
 	}
@@ -834,7 +834,7 @@ func (g *streamGuard) inspect(ctx context.Context) {
 		g.retire(fallbackClientDisconnected)
 		return
 	}
-	if g.chatToolCapped() || g.toolWindowed() {
+	if g.toolOverCap() || g.chatToolCapped() {
 		g.stopStream(nil)
 		return
 	}
@@ -1352,32 +1352,20 @@ func (g *streamGuard) budget(
 	return accumulated, windowed, calls, capped
 }
 
-// toolWindowed reports whether budget would cut the head of a pending tool
-// call. A call read only in part is not released, so the stream stops.
-func (g *streamGuard) toolWindowed() bool {
-	if g.native {
+// toolOverCap reports whether a tool call the chain reads holds more argument
+// bytes than it can inspect. Such a call is never released unread, so the
+// stream stops.
+func (g *streamGuard) toolOverCap() bool {
+	if !g.native && !g.nativeSSETools && !g.chatTools() {
 		return false
 	}
-	calls := g.tools.calls()
-	if len(calls) == 0 {
-		return false
-	}
-	text, reasoning := g.text.String(), g.reasoning.String()
-	carried := len(text) + len(reasoning)
-	for _, call := range calls {
-		carried += len(call.Arguments)
-	}
-	if carried <= g.cfg.maxAccumBytes {
-		return false
-	}
-	sizes := make([]int, 0, len(calls)+2)
-	sizes = append(sizes, len(text), len(reasoning))
-	for _, call := range calls {
-		sizes = append(sizes, len(call.Arguments))
-	}
-	grants := shareBudget(g.cfg.maxAccumBytes, sizes)
-	for i, call := range calls {
-		if grants[i+2] < len(call.Arguments) {
+	for _, call := range g.pendingTools() {
+		if len(call.Arguments) > g.cfg.toolCallMaxAccumBytes {
+			if g.logger != nil {
+				g.logger.Warn("tool call outgrew the hold; refusing it",
+					slog.String("cause", "size"),
+					slog.String("format", string(g.source)))
+			}
 			return true
 		}
 	}

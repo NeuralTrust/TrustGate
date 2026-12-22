@@ -162,9 +162,8 @@ func (g *streamGuard) checkToolNames(ev *streamEvent) {
 // is still open, which only the nativeToolHold cap or the held-bytes ceiling
 // causes: the guard would read part of the arguments and the rest would be
 // released unread. It covers chat completions and native SSE tool calls. It
-// reports whether the stream must stop: always for a call past the size cap,
-// and under fail_closed for one held too long. Anything else releases the call
-// and records it.
+// reports whether the stream must stop, which is what fail_closed does.
+// Anything else releases the call and records it.
 func (g *streamGuard) chatToolCapped() bool {
 	if (!g.chatTools() && !g.nativeSSETools) || !g.toolOpen || g.terminal || g.exhausted || g.srcErr != nil {
 		return false
@@ -173,8 +172,7 @@ func (g *streamGuard) chatToolCapped() bool {
 	if g.now().Sub(g.toolSince) >= g.cfg.nativeToolHold {
 		cause = "time"
 	}
-	// An oversized call is never released unread; a slow one follows on_error.
-	if g.cfg.onError == streamFailClosed || cause == "size" {
+	if g.cfg.onError == streamFailClosed {
 		if g.logger != nil {
 			g.logger.Warn("tool call outgrew the hold; refusing it",
 				slog.String("cause", cause),
