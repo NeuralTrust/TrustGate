@@ -294,8 +294,10 @@ type streamGuard struct {
 	// inspectedTools is the tool calls the last call carried, after the
 	// accumulation budget windowed their arguments.
 	inspectedTools []adapter.CanonicalToolCall
-	sentChars      int
-	finalSent      bool
+	// inspectedToolIdx is the stream index of each call in inspectedTools.
+	inspectedToolIdx []int
+	sentChars        int
+	finalSent        bool
 	// finalInspected is set only once the final block's call came back with a
 	// verdict from every entry and every entry was handed the whole accumulated text
 	// (neither the guard's cap nor an entry's own window cut it). finalSent
@@ -1069,6 +1071,7 @@ func (g *streamGuard) nextSegment() appplugins.StreamSegment {
 	}
 	g.inspected = accumulated
 	g.inspectedTools = slices.Clone(calls)
+	g.inspectedToolIdx = g.toolIndexes()
 	final := g.final() && !g.finalSent
 	g.finalSent = g.finalSent || final
 	g.seq++
@@ -1384,19 +1387,38 @@ func (g *streamGuard) pendingToolCalls() []adapter.CanonicalToolCall {
 	if g.native {
 		return g.unhandledTools.calls()
 	}
+	var out []adapter.CanonicalToolCall
+	for _, idx := range g.pendingToolIndexes() {
+		out = append(out, *g.tools.byIdx[idx])
+	}
+	return out
+}
+
+// pendingToolIndexes are the stream indexes of the pending calls, in order.
+func (g *streamGuard) pendingToolIndexes() []int {
 	open := map[int]struct{}{}
 	for _, ev := range g.produced[g.releasedIdx:] {
 		for _, tc := range ev.toolCalls {
 			open[tc.Index] = struct{}{}
 		}
 	}
-	var out []adapter.CanonicalToolCall
+	var out []int
 	for _, idx := range g.tools.order {
 		if _, ok := open[idx]; ok {
-			out = append(out, *g.tools.byIdx[idx])
+			out = append(out, idx)
 		}
 	}
 	return out
+}
+
+// toolIndexes are the stream indexes of the calls the segment just built
+// carries: the pending ones for a chain that reads tool calls, all of them
+// otherwise.
+func (g *streamGuard) toolIndexes() []int {
+	if g.readsTools() {
+		return g.pendingToolIndexes()
+	}
+	return slices.Clone(g.tools.order)
 }
 
 // unreleasedText is the text and reasoning bytes the client has not received.

@@ -374,3 +374,49 @@ func TestSegmentAfterReleasedToolCallsStaysInBudgetWithoutThem(t *testing.T) {
 	last := runner.segments[len(runner.segments)-1]
 	assert.Contains(t, last.Accumulated, "Let me check that.", "released text is not windowed away by released calls")
 }
+
+func callThenText(t *testing.T, calls ...[2]string) []string {
+	t.Helper()
+	lines := []string{
+		`data: {"id":"c1","model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Let me check that."}}]}`, "",
+	}
+	for i, c := range calls {
+		lines = append(lines, chatToolDelta(t, i, "call", "run", c[0]), "")
+		if c[1] != "" {
+			lines = append(lines, `data: {"id":"c1","choices":[{"index":0,"delta":{"content":"`+c[1]+`"}}]}`, "")
+		}
+	}
+	return append(lines,
+		`data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`, "",
+		"data: [DONE]", "")
+}
+
+// A pending call is masked in place when an earlier call was already released.
+func TestMaskedToolCallAfterAReleasedCall(t *testing.T) {
+	t.Parallel()
+	cases := map[string][][2]string{
+		"one pending": {
+			{`{"cmd":"echo hi"}`, "ok."}, {`{"cmd":"echo secret"}`, ""},
+		},
+		"two pending, mask the second": {
+			{`{"cmd":"echo hi"}`, "ok."}, {`{"cmd":"echo two"}`, ""}, {`{"cmd":"echo secret"}`, ""},
+		},
+	}
+	for name, calls := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := regexGuard(t, streamGuardConfig{holdChatTools: true}, "secret", "[MASK]")
+			run := runChatToolGuard(t, g, callThenText(t, calls...), nil)
+
+			require.Nil(t, run.pe)
+			require.False(t, g.wasCut(), "cause: %s", g.maskCause)
+			joined := strings.Join(argumentFragments(t, run.out, "function", "arguments"), "")
+			assert.Contains(t, joined, `{"cmd":"echo [MASK]"}`)
+			assert.Contains(t, joined, `{"cmd":"echo hi"}`)
+			assert.NotContains(t, joined, "secret")
+			if len(calls) == 3 {
+				assert.Contains(t, joined, `{"cmd":"echo two"}`, "the other pending call is untouched")
+			}
+		})
+	}
+}
