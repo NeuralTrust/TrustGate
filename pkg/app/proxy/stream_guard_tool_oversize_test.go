@@ -127,3 +127,46 @@ func TestChatToolCallInSmallDeltasIsJudgedOnItsArguments(t *testing.T) {
 
 	requireReleased(t, g, run)
 }
+
+// A call that fits its own cap is read in full even when the stream outgrows
+// the budget: the secret sits at the start of the third of three calls.
+func TestChatToolCallThatFitsItsCapIsReadWhole(t *testing.T) {
+	t.Parallel()
+	const secret = "SECRET-MARKER"
+	pad := strings.Repeat("a", 3<<10)
+	mk := func(lead string) string { return `{"k":"` + lead + pad + `"}` }
+	deltas := []string{
+		chatToolDelta(t, 0, "call_1", "run", mk("")),
+		chatToolDelta(t, 1, "call_2", "run", mk("")),
+		chatToolDelta(t, 2, "call_3", "run", mk(secret)),
+	}
+	runner := &toolGuardStub{pattern: secret}
+	g := chatToolGuard(runner, adapter.FormatOpenAI, streamGuardConfig{
+		headChars: 5, minChars: 1 << 20, maxAccumBytes: 4 << 10, toolCallMaxAccumBytes: 4 << 10,
+		onError: streamFailOpen, holdChatTools: true,
+	})
+	run := runChatToolGuard(t, g, chatToolStream(deltas...), nil)
+
+	require.Nil(t, run.pe)
+	assert.True(t, g.wasCut(), "the verdict on the third call applies")
+	assert.Zero(t, run.argLines)
+	assert.NotContains(t, strings.Join(run.out, "\n"), secret)
+}
+
+// Text is windowed to what the call leaves of the budget; the call is whole.
+func TestLongTextDoesNotWindowASmallToolCall(t *testing.T) {
+	t.Parallel()
+	const secret = "SECRET-MARKER"
+	args := `{"k":"` + secret + `"}`
+	lines := chatToolStream(singleCallDeltas(t, args)...)
+	lines[0] = strings.Replace(lines[0], "Let me check that.", strings.Repeat("t", 6<<10), 1)
+	runner := &toolGuardStub{pattern: secret}
+	g := overBudgetGuard(runner, true)
+	run := runChatToolGuard(t, g, lines, nil)
+
+	require.Nil(t, run.pe)
+	assert.True(t, g.wasCut(), "the call was read whole")
+	for _, seg := range runner.segments {
+		assert.LessOrEqual(t, len(seg.Accumulated), 4<<10, "the text is still windowed")
+	}
+}

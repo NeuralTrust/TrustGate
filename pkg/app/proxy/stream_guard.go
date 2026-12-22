@@ -1329,11 +1329,21 @@ func (g *streamGuard) budget(
 	calls []adapter.CanonicalToolCall,
 ) (string, string, []adapter.CanonicalToolCall, bool) {
 	carried := len(text) + len(reasoning)
+	callBytes := 0
 	for _, call := range calls {
-		carried += len(call.Arguments)
+		callBytes += len(call.Arguments)
 	}
+	carried += callBytes
 	if carried <= g.cfg.maxAccumBytes {
 		return text, reasoning, calls, false
+	}
+	if g.readsTools() {
+		// A call the chain reads is carried whole (toolOverCap cuts one that
+		// cannot be); text and reasoning share what is left of the budget.
+		grants := shareBudget(max(0, g.cfg.maxAccumBytes-callBytes), []int{len(text), len(reasoning)})
+		accumulated, capped := tailWithin(text, grants[0])
+		windowed, reasoningCapped := tailWithin(reasoning, grants[1])
+		return accumulated, windowed, calls, capped || reasoningCapped
 	}
 	sizes := make([]int, 0, len(calls)+2)
 	sizes = append(sizes, len(text), len(reasoning))
@@ -1352,15 +1362,22 @@ func (g *streamGuard) budget(
 	return accumulated, windowed, calls, capped
 }
 
+// readsTools reports whether the chain is given tool calls to read.
+func (g *streamGuard) readsTools() bool {
+	return g.native || g.nativeSSETools || g.chatTools()
+}
+
 // toolOverCap reports whether a tool call the chain reads holds more argument
 // bytes than it can inspect. Such a call is never released unread, so the
 // stream stops.
 func (g *streamGuard) toolOverCap() bool {
-	if !g.native && !g.nativeSSETools && !g.chatTools() {
+	if !g.readsTools() {
 		return false
 	}
+	total := 0
 	for _, call := range g.pendingTools() {
-		if len(call.Arguments) > g.cfg.toolCallMaxAccumBytes {
+		total += len(call.Arguments)
+		if len(call.Arguments) > g.cfg.toolCallMaxAccumBytes || total > maxAccumulatedCeiling {
 			if g.logger != nil {
 				g.logger.Warn("tool call outgrew the hold; refusing it",
 					slog.String("cause", "size"),
