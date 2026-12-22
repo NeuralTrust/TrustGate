@@ -701,7 +701,7 @@ func (p *Plugin) llmInspectionPayload(
 		tgt.withoutURLAttachments = func() (json.RawMessage, error) {
 			return llmRequestPayloadWithAttachments(request, dataAttachments(attachments))
 		}
-		if request == nil || (strings.TrimSpace(joinRequestText(request)) == "" && len(attachments) == 0) {
+		if request == nil || (!requestHasInspectableContent(request) && len(attachments) == 0) {
 			return p.skipInspection(ctx, in, tgt, direction, skipReasonNoInspectableInput)
 		}
 		original := in.Request.Body

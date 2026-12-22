@@ -23,6 +23,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func joinRequestText(creq *adapter.CanonicalRequest) string {
+	return strings.Join(requestParts(creq), "\n")
+}
+
 func TestRewriteRequestReencodesAndKeepsCacheMarkers(t *testing.T) {
 	t.Parallel()
 	body := `{"model":"claude-sonnet-4-5","max_tokens":64,` +
