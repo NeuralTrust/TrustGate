@@ -9171,6 +9171,14 @@
         {
           "name": "extract_pdf",
           "description": "Extract figures, tables, and equations from PDF documents using layout detection. Perfect for extracting visual elements from academic papers on arXiv or any PDF URL. Returns base64-encoded images of detected elements with metadata."
+        },
+        {
+          "name": "decide",
+          "description": "Answer closed questions about a state (a message, a page, a tool call about to run) with jina-decision-v1, with a probability for every answer offered."
+        },
+        {
+          "name": "security_check",
+          "description": "Run a named pack of closed security questions from jina-ai/security-questions with jina-decision-v1 and return thresholded labels."
         }
       ]
     },
@@ -10131,6 +10139,10 @@
         {
           "description": "Use when listing or searching sandbox data (transactions, cards, accounts, rule results).",
           "name": "lithic-query-data"
+        },
+        {
+          "name": "send-feedback",
+          "description": "Send feedback directly to this API's maintainers."
         }
       ]
     },
