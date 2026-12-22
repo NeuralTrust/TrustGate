@@ -22,9 +22,9 @@ treat an unknown code by its HTTP status.
 - The body value equals the header, except when the body already has its own
   top-level `code` (for example from a guardrail service): that is kept.
 - When the body has an `error` member the OpenAI SDK reads only that, so use the
-  header. An `error` object is left as before, including an existing `error.code`
-  (such as `model_not_allowed`); if `error` is a string, the SDK keeps only the
-  string.
+  header. A TrustGuard Runaway execution block repeats the code in `error.code`.
+  An `error` object is left as before, including an existing `error.code` (such as
+  `model_not_allowed`); if `error` is a string, the SDK keeps only the string.
 
 ## Codes
 
@@ -53,11 +53,34 @@ Which guardrail findings map to which code:
 
 | Guardrail | Mapping |
 |---|---|
-| TrustGuard | The primary finding's signal (the one in `reason`): `prompt_injection` and `jailbreak` → `trustgate_prompt_injection`, `pii` → `trustgate_pii_detected`, `secret` → `trustgate_secret_detected`, `toxicity` → `trustgate_toxic_content`. Any other signal → `trustgate_policy_blocked`. |
+| TrustGuard | The signal in `reason`: Runaway execution's when it blocked with a message for the caller, whatever else blocked, else the primary finding's. `prompt_injection` and `jailbreak` → `trustgate_prompt_injection`, `pii` → `trustgate_pii_detected`, `secret` → `trustgate_secret_detected`, `toxicity` → `trustgate_toxic_content`. Any other signal → `trustgate_policy_blocked`. |
 | Amazon Bedrock Guardrails | Topic policy → `trustgate_denied_topic`; word policy → `trustgate_denied_word`; `PROMPT_ATTACK` filter → `trustgate_prompt_injection`; other content filters → `trustgate_toxic_content`; credential entities (`AWS_ACCESS_KEY`, `AWS_SECRET_KEY`, `PASSWORD`, `PIN`) → `trustgate_secret_detected`; other PII entities → `trustgate_pii_detected`; custom regex and contextual grounding → `trustgate_policy_blocked`. |
 | Google Model Armor | `pi_and_jailbreak` → `trustgate_prompt_injection`; `sdp` → `trustgate_pii_detected`; `rai` and `csam` → `trustgate_toxic_content`; `malicious_uris` → `trustgate_malicious_url`. |
 | Azure Content Safety, OpenAI Moderation | `trustgate_toxic_content`. |
 | Alinia | `trustgate_policy_blocked`; the flagged categories are in the body. |
+
+### TrustGuard block messages
+
+A TrustGuard block answers 403 with a flat JSON object: `status`, `message`,
+`type`, `direction` (`input` or `output`), `reason` and the ids of the finding.
+For most controls `message` names the finding's signal. The Runaway execution
+control writes its own text for the caller (which tool was repeated and how many
+times), so its block is also an error in the client's dialect, for the request
+and for a response that is not streamed. It is never a 429: SDKs retry those.
+
+| Client | Added to the flat body |
+|---|---|
+| OpenAI (Chat Completions, Responses and every other route in that dialect) | `error`, with the flat members and `code`, because the SDK exposes only that object |
+| Anthropic | `error.type` (`permission_error`) and `error.message`; the top-level `type` is `error` instead of `trustguard_blocked` |
+| Gemini | `error.code`, `error.message` and `error.status` (`PERMISSION_DENIED`) |
+| Cohere | Nothing: its error is the top-level `message` |
+| Bedrock Converse | `__type` (`AccessDeniedException`) |
+
+To recognise it in every dialect, match `status` and `reason`, not `type`.
+
+The other TrustGuard controls keep the flat body: their explanations can name
+internal assets, so they stay in the policy event. The other guardrails answer
+their own `error` object.
 
 ### Rate limits (429)
 
