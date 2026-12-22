@@ -583,6 +583,7 @@ func TestStagePlan_StreamPlan_ReadsToolCallsWhenAnyParticipantDoes(t *testing.T)
 	ok, opts = NewStagePlan(reg, withBounded, nil).StreamPlan(policy.StagePreResponse)
 	assert.True(t, ok)
 	assert.Equal(t, 1<<20, opts.MaxAccumulatedBytes)
+	assert.True(t, opts.EnforcesToolCalls)
 	assert.Equal(t, 64<<10, opts.ToolCallMaxAccumulatedBytes,
 		"tool input must fit every reader that is handed it whole")
 
@@ -595,6 +596,7 @@ func TestStagePlan_StreamPlan_ReadsToolCallsWhenAnyParticipantDoes(t *testing.T)
 	ok, opts = NewStagePlan(reg, observed, nil).StreamPlan(policy.StagePreResponse)
 	assert.True(t, ok)
 	assert.True(t, opts.ReadsToolCalls)
+	assert.False(t, opts.EnforcesToolCalls, "an observing reader never cuts the stream")
 	assert.Zero(t, opts.ToolCallMaxAccumulatedBytes,
 		"an observing reader's refusal does not cut the stream, so the rest of the chain still reads the input")
 

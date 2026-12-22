@@ -243,6 +243,7 @@ func (p *StagePlan) StreamPlan(stage policy.Stage) (bool, StreamOptions) {
 		hasOwner     bool
 		maxBytes     int
 		readsTools   bool
+		enforceTools bool
 		boundReaders bool
 		toolBytes    int
 	)
@@ -258,6 +259,7 @@ func (p *StagePlan) StreamPlan(stage policy.Stage) (bool, StreamOptions) {
 		maxBytes = max(maxBytes, opts.MaxAccumulatedBytes)
 		if readsStreamToolCalls(entry.plugin) {
 			readsTools = true
+			enforceTools = enforceTools || Blocks(entry.mode)
 			if refusalBlocks(inspector, entry) {
 				limit := payloadLimit(inspector, opts.MaxAccumulatedBytes)
 				if !boundReaders || limit < toolBytes {
@@ -281,6 +283,7 @@ func (p *StagePlan) StreamPlan(stage policy.Stage) (bool, StreamOptions) {
 			owner.MaxAccumulatedBytes = maxBytes
 		}
 		owner.ReadsToolCalls = readsTools
+		owner.EnforcesToolCalls = enforceTools
 		owner.ToolCallMaxAccumulatedBytes = toolBytes
 		return true, owner
 	}
@@ -289,6 +292,7 @@ func (p *StagePlan) StreamPlan(stage policy.Stage) (bool, StreamOptions) {
 			passive.MaxAccumulatedBytes = maxBytes
 		}
 		passive.ReadsToolCalls = readsTools
+		passive.EnforcesToolCalls = enforceTools
 		passive.ToolCallMaxAccumulatedBytes = toolBytes
 		return true, passive
 	}

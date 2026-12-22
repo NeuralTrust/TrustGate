@@ -247,6 +247,10 @@ type StreamOptions struct {
 	// tool calls of a segment (StreamToolCallReader). It is chain-wide, never a
 	// setting of one policy.
 	ReadsToolCalls bool
+	// EnforcesToolCalls is set by StreamPlan when a participating entry that
+	// reads tool calls runs in a mode that blocks. Without one, a tool call the
+	// chain cannot read whole is released: an observing policy never cuts.
+	EnforcesToolCalls bool
 }
 
 // StreamToolCallReader is the optional declaration of a StreamInspector that

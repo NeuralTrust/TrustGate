@@ -1624,6 +1624,7 @@ func (f *forwarder) newStreamGuard(
 			nativeToolHold:  f.nativeToolHold,
 			holdChatTools:   opts.ReadsToolCalls,
 			holdNativeTools: opts.ReadsToolCalls,
+			observeTools:    !opts.EnforcesToolCalls,
 		},
 		f.logger,
 	)

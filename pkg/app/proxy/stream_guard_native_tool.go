@@ -80,8 +80,8 @@ type toolVerdict struct {
 	outcome *appplugins.SegmentOutcome
 	stop    bool
 	failed  bool
-	// capped says the call was refused unread under fail_closed, so the cut
-	// is resolved as chatToolCapped resolves it.
+	// capped says the call was refused unread, so the cut is resolved as
+	// chatToolCapped resolves it.
 	capped bool
 }
 
@@ -106,9 +106,13 @@ func (g *streamGuard) toolSegment(input string) appplugins.StreamSegment {
 // Every other family, and any call the hold could not cover, is not understood
 // well enough to edit, so a mask on a window that holds one stops the stream as
 // any mask a native stream cannot apply does (see applyTransform).
+//
+// What the chain cannot read whole is refused last (toolOverCap), so a native
+// call read here as a text of its own is never charged to the segment's budget.
 func (g *streamGuard) inspectTools(ctx context.Context) toolVerdict {
 	if !g.native {
-		return toolVerdict{}
+		over := g.toolOverCap()
+		return toolVerdict{stop: over, capped: over}
 	}
 	for _, b := range g.toolBlocks() {
 		if !b.clean || g.produced[b.events[0]].toolHandled {
@@ -129,10 +133,10 @@ func (g *streamGuard) inspectTools(ctx context.Context) toolVerdict {
 		// budget. An entry that bounds its own payload is handed it whole, so a
 		// view past its window is refused (trustguard: stream_block_too_large)
 		// and an enforcing chain turns that refusal into a block. Resolve it
-		// as a hold that outgrew the ceiling does: fail_closed stops the
+		// as toolOverCap does: an enforcing reader or fail_closed stops the
 		// stream, anything else releases the call.
 		if len(view) > g.cfg.toolCallMaxAccumBytes {
-			if g.cfg.onError == streamFailClosed {
+			if g.enforcesTools() || g.cfg.onError == streamFailClosed {
 				if g.logger != nil {
 					g.logger.Warn("tool call outgrew the hold; refusing it",
 						slog.String("cause", "size"),
@@ -150,6 +154,7 @@ func (g *streamGuard) inspectTools(ctx context.Context) toolVerdict {
 			continue
 		}
 		outcome, err := g.call(ctx, g.toolSegment(view))
+		g.noteToolVerdict(outcome, err)
 		if err != nil {
 			g.failures++
 			if g.cfg.onError == streamFailClosed {
@@ -187,6 +192,9 @@ func (g *streamGuard) inspectTools(ctx context.Context) toolVerdict {
 			}
 		}
 		g.markToolHandled(b)
+	}
+	if g.toolOverCap() {
+		return toolVerdict{stop: true, capped: true}
 	}
 	g.flagUninspectedTools()
 	return toolVerdict{}

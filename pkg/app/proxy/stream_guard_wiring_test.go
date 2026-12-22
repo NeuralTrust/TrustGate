@@ -205,3 +205,30 @@ func TestForwarder_StreamGuardCarriesThePolicyConfig(t *testing.T) {
 	require.Equal(t, 37, rewriter.cfg.headChars)
 	require.Equal(t, streamFailClosed, rewriter.cfg.onError, "a rewriter's own on_error is used, not the fail_open default")
 }
+
+type toolReaderPlugin struct{ inspectorPlugin }
+
+func (toolReaderPlugin) ReadsStreamToolCalls() bool { return true }
+
+func (toolReaderPlugin) SupportedModes() []policy.Mode {
+	return []policy.Mode{policy.ModeEnforce, policy.ModeObserve}
+}
+
+func TestForwarder_StreamGuardOnlyEnforcesToolCallsForAModeThatBlocks(t *testing.T) {
+	t.Parallel()
+	fwd := &forwarder{executor: &segmentExecutor{}, codec: adapter.NewRegistry(), logger: newGuardLogger()}
+	for mode, enforces := range map[policy.Mode]bool{policy.ModeEnforce: true, policy.ModeObserve: false} {
+		reg := appplugins.NewRegistry()
+		require.NoError(t, reg.Register(toolReaderPlugin{}))
+		plan := appplugins.NewStagePlan(reg, []*policy.Policy{{
+			ID: ids.New[ids.PolicyKind](), Name: "guard", Slug: "guard", Enabled: true, Mode: mode,
+			Stages: []policy.Stage{policy.StagePreResponse}, Settings: map[string]any{"enabled": true},
+		}}, newGuardLogger())
+
+		g := fwd.newStreamGuard(wiringDTO(plan), &infracontext.ResponseContext{})
+
+		require.NotNil(t, g)
+		require.True(t, g.chatTools(), "the call is held whole in every mode")
+		require.Equal(t, enforces, g.enforcesTools(), "mode %s", mode)
+	}
+}

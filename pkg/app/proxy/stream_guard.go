@@ -125,8 +125,9 @@ const (
 // against an idle guard, so without it the rest of the response accumulates.
 // An open tool call is held inside that block, so the ceiling is also how many
 // wire bytes of a streamed tool call stay buffered for inspection. Above it
-// the call is released as it came. One provider line can still land past the
-// ceiling. Peak for one held stream is the held wire plus the text
+// the call is cut when its arguments outgrow what an enforcing chain can read
+// (toolOverCap), and follows on_error otherwise. One provider line can still
+// land past the ceiling. Peak for one held stream is the held wire plus the text
 // accumulators, the joined input and the normalised view. Normalising can
 // about double the wire (U+2028 is three bytes on the wire and six once
 // re-encoded), so the peak is roughly 3-5 MiB, against about 1 MiB at the
@@ -197,6 +198,9 @@ type streamGuardConfig struct {
 	// holdNativeTools holds tool calls on native Anthropic and Responses SSE
 	// streams until their explicit end event arrives.
 	holdNativeTools bool
+	// observeTools says every entry that reads tool calls only observes, so a
+	// call the chain cannot read whole is released instead of cutting the stream.
+	observeTools bool
 }
 
 func (c streamGuardConfig) withDefaults() streamGuardConfig {
@@ -305,9 +309,13 @@ type streamGuard struct {
 	// call failed or whose text was a tail window; this is the stricter fact
 	// post_response needs to know its own full-text pass would add nothing.
 	finalInspected bool
-	failures       int
-	silenced       bool
-	stopped        bool
+	// toolsUnread is set once a tool call left without a full verdict from every
+	// entry. No later segment carries it again, so the final block does not
+	// speak for it and post_response still has to.
+	toolsUnread bool
+	failures    int
+	silenced    bool
+	stopped     bool
 	// headCut marks a block verdict on the head block: the stream is cut
 	// before any of the response's text reached the client.
 	headCut    bool
@@ -565,10 +573,6 @@ func (g *streamGuard) evaluate(ctx context.Context) *appplugins.PluginError {
 	if g.clearedIdx == len(g.produced) {
 		return nil
 	}
-	if g.toolOverCap() || g.chatToolCapped() {
-		g.markCut()
-		return streamError(g.source, streamUnverifiableType, streamUnverifiableMessage)
-	}
 	if v := g.inspectTools(ctx); v.stop {
 		if v.capped {
 			g.markCut()
@@ -584,6 +588,10 @@ func (g *streamGuard) evaluate(ctx context.Context) *appplugins.PluginError {
 			return g.blockAtHead(v.outcome)
 		}
 		return g.maskedHeadError()
+	}
+	if g.chatToolCapped() {
+		g.markCut()
+		return streamError(g.source, streamUnverifiableType, streamUnverifiableMessage)
 	}
 	outcome, err := g.call(ctx, g.nextSegment())
 	if err != nil {
@@ -836,10 +844,6 @@ func (g *streamGuard) inspect(ctx context.Context) {
 		g.retire(fallbackClientDisconnected)
 		return
 	}
-	if g.toolOverCap() || g.chatToolCapped() {
-		g.stopStream(nil)
-		return
-	}
 	v := g.inspectTools(ctx)
 	if v.stop {
 		if v.failed {
@@ -850,6 +854,10 @@ func (g *streamGuard) inspect(ctx context.Context) {
 	}
 	if g.silenced {
 		g.clearedIdx = len(g.produced)
+		return
+	}
+	if g.chatToolCapped() {
+		g.stopStream(nil)
 		return
 	}
 	outcome, err := g.call(ctx, g.nextSegment())
@@ -1061,11 +1069,7 @@ func (g *streamGuard) maskLines(held string, anchor releasedAnchor) ([][]byte, e
 // block being inspected would otherwise be read by no call at all.
 func (g *streamGuard) nextSegment() appplugins.StreamSegment {
 	produced := g.text.String()
-	pending := g.tools.calls()
-	if g.native {
-		pending = g.unhandledTools.calls()
-	}
-	accumulated, reasoning, calls, capped := g.budget(produced, g.reasoning.String(), pending)
+	accumulated, reasoning, calls, capped := g.budget(produced, g.reasoning.String(), g.segmentTools())
 	if capped {
 		g.degrade(degradeAccumulationCap)
 	}
@@ -1103,6 +1107,9 @@ func (g *streamGuard) call(
 ) (*appplugins.SegmentOutcome, error) {
 	started := g.now()
 	outcome, err := g.runner.RunStreamSegment(ctx, g.in, seg)
+	if len(seg.ToolCalls) > 0 && g.enforcesTools() {
+		g.noteToolVerdict(outcome, err)
+	}
 	elapsed := g.now().Sub(started)
 	g.guardTotal += elapsed
 	if elapsed > g.guardMax {
@@ -1122,10 +1129,20 @@ func (g *streamGuard) call(
 		g.callFailures++
 	}
 	g.remember(outcome)
-	if seg.Final && !seg.Truncated && outcome != nil && outcome.FailedEntries == 0 && outcome.WindowedEntries == 0 {
+	if seg.Final && !seg.Truncated && !g.toolsUnread && fullVerdict(outcome) {
 		g.finalInspected = true
 	}
 	return outcome, nil
+}
+
+func fullVerdict(outcome *appplugins.SegmentOutcome) bool {
+	return outcome != nil && outcome.FailedEntries == 0 && outcome.WindowedEntries == 0
+}
+
+// noteToolVerdict records whether a call that carried tool input came back with
+// a full verdict: see toolsUnread.
+func (g *streamGuard) noteToolVerdict(outcome *appplugins.SegmentOutcome, err error) {
+	g.toolsUnread = g.toolsUnread || err != nil || !fullVerdict(outcome)
 }
 
 // remember folds one block's fingerprints into the stream's set. It sits here
@@ -1153,11 +1170,14 @@ func (g *streamGuard) remember(outcome *appplugins.SegmentOutcome) {
 // rewrote, the characters it counts are the masked ones the client actually
 // read rather than the ones the provider sent, which is the same answer to the
 // same question and not a coincidence worth relying on elsewhere.
+//
+// Blocks count from 1, so a head refused before any call was issued is a cut at
+// block 1: zero says the stream was not cut.
 func (g *streamGuard) markCut() {
 	if g.cutAtEval != 0 {
 		return
 	}
-	g.cutAtEval = g.seq
+	g.cutAtEval = max(g.seq, 1)
 	g.cutOffset = g.releasedChars
 }
 
@@ -1228,7 +1248,7 @@ func (g *streamGuard) abortFinal() (appplugins.StreamSegment, bool) {
 	if g.fallbackReason != fallbackClientDisconnected || g.finalSent || g.stopped {
 		return appplugins.StreamSegment{}, false
 	}
-	if g.text.Len() == 0 && g.reasoning.Len() == 0 && len(g.pendingTools()) == 0 {
+	if g.text.Len() == 0 && g.reasoning.Len() == 0 && len(g.producedTools()) == 0 {
 		return appplugins.StreamSegment{}, false
 	}
 	seg := g.nextSegment()
@@ -1237,11 +1257,18 @@ func (g *streamGuard) abortFinal() (appplugins.StreamSegment, bool) {
 	return seg, true
 }
 
-func (g *streamGuard) pendingTools() []adapter.CanonicalToolCall {
-	if g.native {
-		return g.unhandledTools.calls()
+// segmentTools is the tool calls the next segment carries. An enforcing chain is
+// handed the pending ones only: a call already released takes nothing from the
+// budget of what comes after it.
+func (g *streamGuard) segmentTools() []adapter.CanonicalToolCall {
+	if g.enforcesTools() {
+		return g.pendingToolCalls()
 	}
-	return g.tools.calls()
+	return g.producedTools()
+}
+
+func (g *streamGuard) producedTools() []adapter.CanonicalToolCall {
+	return g.segmentDigest().calls()
 }
 
 // closeAfterAbort evaluates the final block and then publishes the aggregate,
@@ -1331,33 +1358,26 @@ func (g *streamGuard) budget(
 	text, reasoning string,
 	calls []adapter.CanonicalToolCall,
 ) (string, string, []adapter.CanonicalToolCall, bool) {
-	// A chain that reads tool calls is budgeted on the pending ones only: a call
-	// already released takes nothing from the text after it.
-	reads := g.readsTools()
-	pending := calls
-	if reads {
-		pending = g.pendingToolCalls()
-	}
 	callBytes := 0
-	for _, call := range pending {
+	for _, call := range calls {
 		callBytes += len(call.Arguments)
 	}
 	if len(text)+len(reasoning)+callBytes <= g.cfg.maxAccumBytes {
-		return text, reasoning, pending, false
+		return text, reasoning, calls, false
 	}
-	if reads {
+	if g.enforcesTools() {
 		// A pending call is carried whole (toolOverCap cuts when it cannot be)
 		// and never windowed. Only text and reasoning already released give way:
 		// what is unreleased always stays in the segment.
 		var unreadText, unreadReasoning int
-		if len(pending) > 0 {
+		if len(calls) > 0 {
 			unreadText, unreadReasoning = g.unreleasedText()
 		}
 		spare := max(0, g.cfg.maxAccumBytes-callBytes-unreadText-unreadReasoning)
 		grants := shareBudget(spare, []int{len(text) - unreadText, len(reasoning) - unreadReasoning})
 		accumulated, capped := tailWithin(text, unreadText+grants[0])
 		windowed, reasoningCapped := tailWithin(reasoning, unreadReasoning+grants[1])
-		return accumulated, windowed, pending, capped || reasoningCapped
+		return accumulated, windowed, calls, capped || reasoningCapped
 	}
 	sizes := make([]int, 0, len(calls)+2)
 	sizes = append(sizes, len(text), len(reasoning))
@@ -1376,20 +1396,31 @@ func (g *streamGuard) budget(
 	return accumulated, windowed, calls, capped
 }
 
-// readsTools reports whether the chain is given tool calls to read. A native
-// Bedrock stream is always parsed for them, but only a chain that asks reads them.
-func (g *streamGuard) readsTools() bool {
+// enforcesTools reports whether a policy that can block is given tool calls to
+// read. A native Bedrock stream is always parsed for them, but only a chain that
+// asks reads them.
+func (g *streamGuard) enforcesTools() bool {
+	if g.cfg.observeTools {
+		return false
+	}
 	return (g.native && g.cfg.holdNativeTools) || g.nativeSSETools || g.chatTools()
+}
+
+// segmentDigest holds the calls segments carry. On a native Bedrock stream that
+// leaves out the ones a tool pass already read as a text of their own.
+func (g *streamGuard) segmentDigest() *toolCallDigest {
+	if g.native {
+		return &g.unhandledTools
+	}
+	return &g.tools
 }
 
 // pendingToolCalls are the calls not yet released to the client.
 func (g *streamGuard) pendingToolCalls() []adapter.CanonicalToolCall {
-	if g.native {
-		return g.unhandledTools.calls()
-	}
+	digest := g.segmentDigest()
 	var out []adapter.CanonicalToolCall
 	for _, idx := range g.pendingToolIndexes() {
-		out = append(out, *g.tools.byIdx[idx])
+		out = append(out, *digest.byIdx[idx])
 	}
 	return out
 }
@@ -1398,12 +1429,15 @@ func (g *streamGuard) pendingToolCalls() []adapter.CanonicalToolCall {
 func (g *streamGuard) pendingToolIndexes() []int {
 	open := map[int]struct{}{}
 	for _, ev := range g.produced[g.releasedIdx:] {
+		if ev.toolHandled {
+			continue
+		}
 		for _, tc := range ev.toolCalls {
 			open[tc.Index] = struct{}{}
 		}
 	}
 	var out []int
-	for _, idx := range g.tools.order {
+	for _, idx := range g.segmentDigest().order {
 		if _, ok := open[idx]; ok {
 			out = append(out, idx)
 		}
@@ -1412,13 +1446,12 @@ func (g *streamGuard) pendingToolIndexes() []int {
 }
 
 // toolIndexes are the stream indexes of the calls the segment just built
-// carries: the pending ones for a chain that reads tool calls, all of them
-// otherwise.
+// carries, aligned with segmentTools.
 func (g *streamGuard) toolIndexes() []int {
-	if g.readsTools() {
+	if g.enforcesTools() {
 		return g.pendingToolIndexes()
 	}
-	return slices.Clone(g.tools.order)
+	return slices.Clone(g.segmentDigest().order)
 }
 
 // unreleasedText is the text and reasoning bytes the client has not received.
@@ -1431,11 +1464,12 @@ func (g *streamGuard) unreleasedText() (int, int) {
 	return text, reasoning
 }
 
-// toolOverCap reports whether the pending tool calls the chain reads cannot be
-// inspected in full: one past its own cap, or all of them with the unreleased
-// text past the budget. Nothing is released unread, so the stream stops.
+// toolOverCap reports whether the pending tool calls an enforcing chain reads
+// cannot be inspected in full: one past its own cap, or all of them with the
+// unreleased text past the budget. Nothing is released unread, so the stream
+// stops.
 func (g *streamGuard) toolOverCap() bool {
-	if !g.readsTools() {
+	if !g.enforcesTools() {
 		return false
 	}
 	pending := g.pendingToolCalls()
