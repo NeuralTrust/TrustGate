@@ -601,9 +601,26 @@ func (a *BedrockNativeAdapter) DecodeRequest(body []byte) (*CanonicalRequest, er
 		cr.Messages[i].Thinking = nil
 	}
 	if extra := leftoverText(body, requestParts(cr)); extra != "" {
-		cr.Messages = append(cr.Messages, CanonicalMessage{Role: roleUser, Content: extra})
+		cr.Messages = insertLeftover(cr.Messages, CanonicalMessage{Role: roleUser, Content: extra})
 	}
 	return cr, nil
+}
+
+// insertLeftover adds extra after the messages, or before the last assistant
+// turn when its tool results end them: nobody has written anything since those
+// calls, and a policy that asks whether the user has must not read the
+// leftover strings as an answer. It is the newest user message either way.
+// Results without their call keep it last, since the Converse encoder would
+// otherwise merge both into one turn and read them back in another order.
+func insertLeftover(messages []CanonicalMessage, extra CanonicalMessage) []CanonicalMessage {
+	at := len(messages)
+	for at > 0 && messages[at-1].Role == roleTool {
+		at--
+	}
+	if at == len(messages) || at == 0 || messages[at-1].Role != roleAssistant {
+		return append(messages, extra)
+	}
+	return slices.Insert(messages, at-1, extra)
 }
 
 // modelledRequest is the request as the family decoders read it, without the
@@ -702,6 +719,9 @@ func requestParts(cr *CanonicalRequest) []string {
 	parts := []string{cr.System}
 	for _, m := range cr.Messages {
 		parts = append(parts, m.Content)
+		if m.ToolError {
+			parts = append(parts, strings.TrimPrefix(m.Content, toolErrorPrefix))
+		}
 		for _, tc := range m.ToolCalls {
 			parts = append(parts, tc.Arguments)
 			parts = append(parts, argumentStrings(tc.Arguments)...)

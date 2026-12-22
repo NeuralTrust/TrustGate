@@ -77,6 +77,10 @@ type CanonicalDocument struct {
 	Name      string `json:"name,omitempty"`
 }
 
+// toolErrorPrefix starts the text of a failed tool result, for the dialects
+// that cannot carry the failure apart from it.
+const toolErrorPrefix = "error: "
+
 // CanonicalMessage represents a single turn in the conversation.
 type CanonicalMessage struct {
 	Role      string              `json:"role"`

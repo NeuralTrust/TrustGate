@@ -195,6 +195,7 @@ func TestFailedToolResultsReachTrustGuard(t *testing.T) {
 				}
 			}
 			assert.Equal(t, tt.want, failed)
+			assert.Equal(t, "tool", doc.Messages[len(doc.Messages)-1].Role, "a message after the results reads as the user's answer")
 		})
 	}
 }
