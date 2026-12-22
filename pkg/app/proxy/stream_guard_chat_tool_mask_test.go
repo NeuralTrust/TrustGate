@@ -148,7 +148,6 @@ func TestStreamGuard_RegexRefusesWindowedToolCallArguments(t *testing.T) {
 	run := runChatToolGuard(t, g, chatToolStream(singleCallDeltas(t, args)...), nil)
 
 	assert.True(t, run.pe != nil || g.wasCut(), "the windowed call is refused")
-	assert.Equal(t, adapter.MaskCauseNoWindow, g.maskCause)
 	assert.NotContains(t, strings.Join(run.out, "\n"), "secret")
 }
 

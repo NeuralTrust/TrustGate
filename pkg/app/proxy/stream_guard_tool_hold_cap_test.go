@@ -149,7 +149,7 @@ func TestChatToolCallBetweenOldAndNewHoldCapIsInspected(t *testing.T) {
 	require.True(t, saw, "the chain was shown the whole tool call, not a window of it")
 }
 
-func TestChatToolCallAboveHoldCapFailsOpen(t *testing.T) {
+func TestChatToolCallAboveHoldCapIsCutWhateverOnError(t *testing.T) {
 	t.Parallel()
 	deltas, _ := chatHoldDeltasUntil(t, maxHeadHeldBytes)
 	require.Greater(t, sseWire(deltas), maxHeadHeldBytes,
@@ -166,10 +166,10 @@ func TestChatToolCallAboveHoldCapFailsOpen(t *testing.T) {
 	run := runChatToolGuard(t, g, lines, nil)
 
 	require.Nil(t, run.pe)
-	assert.False(t, g.wasCut(), "fail-open releases the call")
-	assert.Equal(t, lines, run.out)
-	assert.Equal(t, degradeToolInputUninspected, g.degradedReason)
-	assert.Contains(t, logs.String(), "tool call released without inspecting its input")
+	assert.True(t, g.wasCut(), "an oversized call is refused even when on_error is open")
+	assert.Zero(t, run.argLines)
+	assert.Empty(t, g.degradedReason)
+	assert.Contains(t, logs.String(), "tool call outgrew the hold; refusing it")
 	assert.Contains(t, logs.String(), "cause=size")
 }
 
@@ -197,25 +197,19 @@ func (r *windowRunner) RunStreamSegment(
 }
 
 // A native call can fit the chain-wide maximum window while exceeding the
-// window of the tool-reading plugin. It is released instead of being sent to
-// an enforcing runner that refuses the view.
-func TestNativeToolCallPastChainWindowFailsOpen(t *testing.T) {
+// window of the tool-reading plugin. It is cut, not sent to an enforcing
+// runner that refuses the view and not released unread.
+func TestNativeToolCallPastChainWindowIsCutWhateverOnError(t *testing.T) {
 	t.Parallel()
 	const window = 64 << 10
-	const want = 600 << 10
+	const marker = "PAST-WINDOW-MARKER"
 	pad := strings.Repeat("a", 16<<10)
-	opening := `{"cmd":"look","pad":"`
-	frags := []string{opening}
-	var n int
-	n += len(opening)
-	for n < want {
+	frags := []string{`{"cmd":"look","pad":"`}
+	for range 8 {
 		frags = append(frags, pad)
-		n += len(pad)
 	}
-	frags = append(frags, `"}`)
-	n += len(`"}`)
-	require.Greater(t, n, window)
-	require.Less(t, n, maxHeadHeldBytes)
+	frags = append(frags, marker+`"}`)
+	require.Greater(t, len(strings.Join(frags, "")), window)
 
 	tool := converseToolFrames(t, 1, frags...)
 	require.Less(t, frameWire(tool), maxHeadHeldBytes, "the hold keeps the call; the window is what refuses it")
@@ -226,12 +220,13 @@ func TestNativeToolCallPastChainWindowFailsOpen(t *testing.T) {
 	cfg := toolBlocks
 	cfg.maxAccumBytes = 1 << 20
 	cfg.toolCallMaxAccumBytes = window
-	g, logs := loggedGuard(runner, cfg)
-	got, pe := runNativeGuard(t, g, frames)
+	cfg.onError = streamFailOpen
+	g, _ := loggedGuard(runner, cfg)
+	got, _ := runNativeGuard(t, g, frames)
 
-	require.Nil(t, pe)
-	assert.False(t, g.wasCut(), "the oversized view is released, not cut")
-	requireReleasedUninspected(t, g, logs, frames, got, "size")
+	assert.True(t, g.wasCut(), "an oversized call is refused even when on_error is open")
+	assert.NotContains(t, releasedText(t, got), marker)
+	assert.Empty(t, g.degradedReason)
 	for _, size := range runner.sizes {
 		assert.LessOrEqual(t, size, window, "the unreadable view was not sent")
 	}

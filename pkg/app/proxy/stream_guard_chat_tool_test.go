@@ -924,7 +924,7 @@ func TestStreamGuard_NativeSSEToolHoldCapFollowsOnError(t *testing.T) {
 	}
 }
 
-func TestStreamGuard_NativeSSEToolByteCapFollowsOnError(t *testing.T) {
+func TestStreamGuard_NativeSSEToolByteCapCutsWhateverOnError(t *testing.T) {
 	marker := "SIZE-CAP-MARKER"
 	payload := marker + strings.Repeat("x", maxHeadHeldBytes)
 	for _, format := range nativeSSEFormats() {
@@ -966,13 +966,13 @@ func TestStreamGuard_NativeSSEToolByteCapFollowsOnError(t *testing.T) {
 				assert.Equal(t, streamUnverifiableMessage, g.cutMessage)
 			})
 
-			t.Run("fail_open degrades and logs", func(t *testing.T) {
-				g, r, logs := runCap(t, streamFailOpen)
+			t.Run("fail_open cuts too", func(t *testing.T) {
+				g, r, _ := runCap(t, streamFailOpen)
 				require.Nil(t, r.pe)
-				assert.False(t, g.wasCut())
-				assert.Contains(t, strings.Join(r.out, "\n"), marker)
-				assert.Equal(t, degradeToolInputUninspected, g.degradedReason)
-				assert.Contains(t, logs, "cause=size")
+				assert.True(t, g.wasCut())
+				assert.Zero(t, r.frags)
+				assert.NotContains(t, strings.Join(r.out, "\n"), marker)
+				assert.Empty(t, g.degradedReason)
 			})
 		})
 	}
