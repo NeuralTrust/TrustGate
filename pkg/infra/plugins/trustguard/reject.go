@@ -46,8 +46,8 @@ var clientReasonPlugins = map[string]struct{}{
 	"runaway_execution": {},
 }
 
-// clientReason is the text finding explains a verdict of status to the caller
-// with, or "" when it has none.
+// clientReason returns the reason finding gives the caller when its control ran,
+// took the action status and is in clientReasonPlugins; otherwise "".
 func clientReason(finding *GuardFinding, status string) string {
 	if finding.NotExecuted || finding.Source == nil || finding.Outcome == nil || finding.Outcome.Action != status {
 		return ""

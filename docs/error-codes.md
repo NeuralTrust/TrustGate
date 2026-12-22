@@ -74,7 +74,7 @@ and for a response that is not streamed. It is never a 429: SDKs retry those.
 | Anthropic | `error.type` (`permission_error`) and `error.message`; the top-level `type` is `error` instead of `trustguard_blocked` |
 | Gemini | `error.code`, `error.message` and `error.status` (`PERMISSION_DENIED`) |
 | Cohere | Nothing: its error is the top-level `message` |
-| Bedrock Converse | `__type` (`AccessDeniedException`) |
+| Bedrock (Converse and InvokeModel) | `__type` (`AccessDeniedException`), also in the `X-Amzn-Errortype` header; every gateway error on these routes has both |
 
 To recognise it in every dialect, match `status` and `reason`, not `type`.
 

@@ -48,6 +48,7 @@ func TestBlockMessageFromTheControlsReason(t *testing.T) {
 	notExecuted.NotExecuted = true
 	noOutcome := controlFinding("runaway_execution", statusBlock, runawayText)
 	noOutcome.Outcome = nil
+	noSource := GuardFinding{Outcome: &GuardFindingOutcome{Action: statusBlock}, Evidence: map[string]any{"reason": runawayText}}
 	notText := controlFinding("runaway_execution", statusBlock, "")
 	notText.Evidence["reason"] = 7
 
@@ -72,6 +73,8 @@ func TestBlockMessageFromTheControlsReason(t *testing.T) {
 			findings: []GuardFinding{controlFinding("kill_switch", statusBlock, "kill switch on agent asset Payroll")}},
 		{name: "blocked with another control", status: statusBlock, message: runawayText, reason: "runaway_execution", explains: true,
 			findings: []GuardFinding{controlFinding("jailbreak", statusBlock, ""), controlFinding("runaway_execution", statusBlock, runawayText)}},
+		{name: "two reasons", status: statusBlock, message: runawayText, reason: "runaway_execution", explains: true,
+			findings: []GuardFinding{controlFinding("runaway_execution", statusBlock, runawayText), controlFinding("runaway_execution", statusBlock, "another")}},
 		{name: "not executed", status: statusBlock, message: blockMessage, findings: []GuardFinding{notExecuted}},
 		{name: "not executed beside a block", status: statusBlock, message: "Request blocked by security policy: pii.", reason: "pii", code: errcode.PIIDetected,
 			findings: []GuardFinding{notExecuted, controlFinding("pii", statusBlock, "")}},
@@ -79,7 +82,7 @@ func TestBlockMessageFromTheControlsReason(t *testing.T) {
 		{name: "blank reason", status: statusBlock, message: generic, reason: "runaway_execution",
 			findings: []GuardFinding{controlFinding("runaway_execution", statusBlock, "  ")}},
 		{name: "reason is not text", status: statusBlock, message: generic, reason: "runaway_execution", findings: []GuardFinding{notText}},
-		{name: "no source", status: statusBlock, message: blockMessage, findings: []GuardFinding{{Evidence: map[string]any{"reason": runawayText}}}},
+		{name: "no source", status: statusBlock, message: blockMessage, findings: []GuardFinding{noSource}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

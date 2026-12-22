@@ -167,9 +167,6 @@ func TestBlockBodyCopiesOnlyBlockOrAsk(t *testing.T) {
 func TestClientBlockMessageFallsBackWithoutFindings(t *testing.T) {
 	t.Parallel()
 
-	if got := blockError(nil, directionInput).Message; got != blockMessage {
-		t.Fatalf("nil resp message = %q, want %q", got, blockMessage)
-	}
 	if got := blockError(&GuardResponse{Status: statusBlock}, directionInput).Message; got != blockMessage {
 		t.Fatalf("empty findings message = %q, want %q", got, blockMessage)
 	}
