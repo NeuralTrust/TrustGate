@@ -15,12 +15,14 @@
 package proxy
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 )
 
@@ -88,19 +90,92 @@ func TestChatToolCallOverBudgetIsReleasedWithoutAToolReader(t *testing.T) {
 	requireReleased(t, g, run)
 }
 
-// The cap is per call: several calls that each fit are not cut because their
-// sum does.
-func TestChatToolCallsThatEachFitAreNotCut(t *testing.T) {
+// A call that was already released does not count toward the budget of the
+// next one.
+func TestReleasedToolCallsDoNotCountTowardTheBudget(t *testing.T) {
 	t.Parallel()
 	a := `{"k":"` + strings.Repeat("a", 3<<10) + `"}`
-	deltas := []string{
-		chatToolDelta(t, 0, "call_1", "run", a),
-		chatToolDelta(t, 1, "call_2", "run", a),
+	lines := []string{
+		`data: {"id":"c1","model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Let me check that."}}]}`, "",
 	}
-	g := overBudgetGuard(&toolGuardStub{pattern: "SECRET-MARKER"}, true)
-	run := runChatToolGuard(t, g, chatToolStream(deltas...), nil)
+	for _, d := range singleCallDeltas(t, a) {
+		lines = append(lines, d, "")
+	}
+	lines = append(lines,
+		`data: {"id":"c1","choices":[{"index":0,"delta":{"content":"and again"}}]}`, "")
+	for _, d := range []string{chatToolDelta(t, 1, "call_2", "run", "")} {
+		lines = append(lines, d, "")
+	}
+	for _, frag := range splitArgs(a, 8) {
+		lines = append(lines, chatToolDelta(t, 1, "", "", frag), "")
+	}
+	lines = append(lines,
+		`data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`, "",
+		"data: [DONE]", "")
+	g := chatToolGuard(&toolGuardStub{pattern: "SECRET-MARKER"}, adapter.FormatOpenAI, streamGuardConfig{
+		headChars: 5, minChars: 1, maxAccumBytes: 4 << 10,
+		onError: streamFailOpen, holdChatTools: true,
+	})
+	run := runChatToolGuard(t, g, lines, nil)
 
 	requireReleased(t, g, run)
+}
+
+// textRunner blocks a segment whose text carries the needle.
+type textRunner struct{ needle string }
+
+func (r textRunner) RunStreamSegment(
+	_ context.Context,
+	_ appplugins.StageInput,
+	seg appplugins.StreamSegment,
+) (*appplugins.SegmentOutcome, error) {
+	if !seg.Closing && strings.Contains(seg.Accumulated, r.needle) {
+		return &appplugins.SegmentOutcome{Block: true, Type: "blocked", Message: "blocked"}, nil
+	}
+	return &appplugins.SegmentOutcome{}, nil
+}
+
+func callsThenText(t *testing.T, calls int, text string) []string {
+	t.Helper()
+	a := `{"k":"` + strings.Repeat("a", 3<<10) + `"}`
+	lines := []string{
+		`data: {"id":"c1","model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Let me check that."}}]}`, "",
+	}
+	for i := range calls {
+		lines = append(lines, chatToolDelta(t, i, "call", "run", a), "")
+	}
+	if text != "" {
+		lines = append(lines, `data: {"id":"c1","choices":[{"index":0,"delta":{"content":"`+text+`"}}]}`, "")
+	}
+	return append(lines,
+		`data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`, "",
+		"data: [DONE]", "")
+}
+
+// Pending calls that outgrow the budget are cut, and so is text that would be
+// windowed away to make room for them.
+func TestPendingToolCallsOverBudgetAreCut(t *testing.T) {
+	t.Parallel()
+	for _, onError := range []streamOnError{streamFailOpen, streamFailClosed} {
+		for name, lines := range map[string][]string{
+			"calls only": callsThenText(t, 2, ""),
+			"with text":  callsThenText(t, 2, "TEXT-SECRET-123"),
+		} {
+			t.Run(string(onError)+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				g := chatToolGuard(textRunner{needle: "TEXT-SECRET-123"}, adapter.FormatOpenAI, streamGuardConfig{
+					headChars: 5, minChars: 1 << 20, maxAccumBytes: 4 << 10, toolCallMaxAccumBytes: 4 << 10,
+					onError: onError, holdChatTools: true,
+				})
+				run := runChatToolGuard(t, g, lines, nil)
+
+				require.Nil(t, run.pe)
+				assert.True(t, g.wasCut())
+				assert.Zero(t, run.argLines)
+				assert.NotContains(t, strings.Join(run.out, "\n"), "TEXT-SECRET-123")
+			})
+		}
+	}
 }
 
 func TestChatToolCallAfterLongTextIsNotCut(t *testing.T) {
@@ -142,7 +217,7 @@ func TestChatToolCallThatFitsItsCapIsReadWhole(t *testing.T) {
 	}
 	runner := &toolGuardStub{pattern: secret}
 	g := chatToolGuard(runner, adapter.FormatOpenAI, streamGuardConfig{
-		headChars: 5, minChars: 1 << 20, maxAccumBytes: 4 << 10, toolCallMaxAccumBytes: 4 << 10,
+		headChars: 5, minChars: 1 << 20, maxAccumBytes: 12 << 10, toolCallMaxAccumBytes: 4 << 10,
 		onError: streamFailOpen, holdChatTools: true,
 	})
 	run := runChatToolGuard(t, g, chatToolStream(deltas...), nil)
@@ -169,4 +244,56 @@ func TestLongTextDoesNotWindowASmallToolCall(t *testing.T) {
 	for _, seg := range runner.segments {
 		assert.LessOrEqual(t, len(seg.Accumulated), 4<<10, "the text is still windowed")
 	}
+}
+
+func oversizedConverseCall(t *testing.T) [][]byte {
+	t.Helper()
+	pad := strings.Repeat("a", 16<<10)
+	frags := []string{`{"to":"bob@x.io","pad":"`}
+	for range maxHeadHeldBytes/len(pad) + 4 {
+		frags = append(frags, pad)
+	}
+	frags = append(frags, `"}`)
+	tool := converseToolFrames(t, 1, frags...)
+	frames := append([][]byte{deltaFrame(t, "Sending it")}, tool...)
+	return append(frames, testEventFrame(t, "messageStop", `{"stopReason":"tool_use"}`))
+}
+
+// A native call that outgrows the held bytes is cut when the chain reads tool
+// calls, and released as it always was when it does not.
+func TestNativeConverseCallPastTheHeldBytesFollowsTheToolReader(t *testing.T) {
+	t.Parallel()
+	frames := oversizedConverseCall(t)
+	for _, reads := range []bool{true, false} {
+		t.Run(map[bool]string{true: "reader", false: "no reader"}[reads], func(t *testing.T) {
+			t.Parallel()
+			cfg := toolBlocks
+			cfg.holdNativeTools = reads
+			g, _ := loggedGuard(&maskRunner{from: streamEmail, to: "<EMAIL>"}, cfg)
+			got, pe := runNativeGuard(t, g, frames)
+
+			require.Nil(t, pe)
+			assert.Equal(t, reads, g.wasCut())
+			if reads {
+				assert.NotContains(t, releasedText(t, got), "bob@x.io")
+			} else {
+				assert.Equal(t, frames, got)
+			}
+		})
+	}
+}
+
+// A call past its own cap is cut even when the whole stream fits the budget.
+func TestChatToolCallPastItsOwnCapIsCut(t *testing.T) {
+	t.Parallel()
+	args := `{"k":"` + strings.Repeat("a", 6<<10) + `"}`
+	g := chatToolGuard(&toolGuardStub{}, adapter.FormatOpenAI, streamGuardConfig{
+		headChars: 5, minChars: 1 << 20, maxAccumBytes: 12 << 10, toolCallMaxAccumBytes: 4 << 10,
+		onError: streamFailOpen, holdChatTools: true,
+	})
+	run := runChatToolGuard(t, g, chatToolStream(singleCallDeltas(t, args)...), nil)
+
+	require.Nil(t, run.pe)
+	assert.True(t, g.wasCut())
+	assert.Zero(t, run.argLines)
 }

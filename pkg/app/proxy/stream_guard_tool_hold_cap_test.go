@@ -197,9 +197,50 @@ func (r *windowRunner) RunStreamSegment(
 }
 
 // A native call can fit the chain-wide maximum window while exceeding the
-// window of the tool-reading plugin. It is cut, not sent to an enforcing
-// runner that refuses the view and not released unread.
-func TestNativeToolCallPastChainWindowIsCutWhateverOnError(t *testing.T) {
+// window of the tool-reading plugin. It is released instead of being sent to
+// an enforcing runner that refuses the view.
+func TestNativeToolCallPastChainWindowFailsOpen(t *testing.T) {
+	t.Parallel()
+	const window = 64 << 10
+	const want = 600 << 10
+	pad := strings.Repeat("a", 16<<10)
+	opening := `{"cmd":"look","pad":"`
+	frags := []string{opening}
+	var n int
+	n += len(opening)
+	for n < want {
+		frags = append(frags, pad)
+		n += len(pad)
+	}
+	frags = append(frags, `"}`)
+	n += len(`"}`)
+	require.Greater(t, n, window)
+	require.Less(t, n, maxHeadHeldBytes)
+
+	tool := converseToolFrames(t, 1, frags...)
+	require.Less(t, frameWire(tool), maxHeadHeldBytes, "the hold keeps the call; the window is what refuses it")
+	frames := append([][]byte{deltaFrame(t, "Sending it")}, tool...)
+	frames = append(frames, testEventFrame(t, "messageStop", `{"stopReason":"tool_use"}`))
+
+	runner := &windowRunner{limit: window}
+	cfg := toolBlocks
+	cfg.maxAccumBytes = 1 << 20
+	cfg.toolCallMaxAccumBytes = window
+	g, logs := loggedGuard(runner, cfg)
+	got, pe := runNativeGuard(t, g, frames)
+
+	require.Nil(t, pe)
+	assert.False(t, g.wasCut(), "the oversized view is released, not cut")
+	requireReleasedUninspected(t, g, logs, frames, got, "size")
+	for _, size := range runner.sizes {
+		assert.LessOrEqual(t, size, window, "the unreadable view was not sent")
+	}
+}
+
+// A native call can fit the chain-wide maximum window while exceeding the
+// window of the tool-reading plugin. When the chain reads tool calls it is
+// cut, not released unread.
+func TestNativeToolCallPastChainWindowIsCutWhenTheChainReadsToolCalls(t *testing.T) {
 	t.Parallel()
 	const window = 64 << 10
 	const marker = "PAST-WINDOW-MARKER"
@@ -221,10 +262,11 @@ func TestNativeToolCallPastChainWindowIsCutWhateverOnError(t *testing.T) {
 	cfg.maxAccumBytes = 1 << 20
 	cfg.toolCallMaxAccumBytes = window
 	cfg.onError = streamFailOpen
+	cfg.holdNativeTools = true
 	g, _ := loggedGuard(runner, cfg)
 	got, _ := runNativeGuard(t, g, frames)
 
-	assert.True(t, g.wasCut(), "an oversized call is refused even when on_error is open")
+	assert.True(t, g.wasCut(), "a chain that reads tool calls has the oversized call refused even when on_error is open")
 	assert.NotContains(t, releasedText(t, got), marker)
 	assert.Empty(t, g.degradedReason)
 	for _, size := range runner.sizes {

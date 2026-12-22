@@ -1337,13 +1337,20 @@ func (g *streamGuard) budget(
 	if carried <= g.cfg.maxAccumBytes {
 		return text, reasoning, calls, false
 	}
-	if g.readsTools() {
-		// A call the chain reads is carried whole (toolOverCap cuts one that
-		// cannot be); text and reasoning share what is left of the budget.
-		grants := shareBudget(max(0, g.cfg.maxAccumBytes-callBytes), []int{len(text), len(reasoning)})
-		accumulated, capped := tailWithin(text, grants[0])
-		windowed, reasoningCapped := tailWithin(reasoning, grants[1])
-		return accumulated, windowed, calls, capped || reasoningCapped
+	if pending := g.pendingToolCalls(); g.readsTools() && len(pending) > 0 {
+		// A pending call is carried whole (toolOverCap cuts when it cannot be)
+		// and never windowed. Only text and reasoning already released give way:
+		// what is unreleased always stays in the segment.
+		callBytes = 0
+		for _, call := range pending {
+			callBytes += len(call.Arguments)
+		}
+		unreadText, unreadReasoning := g.unreleasedText()
+		spare := max(0, g.cfg.maxAccumBytes-callBytes-unreadText-unreadReasoning)
+		grants := shareBudget(spare, []int{len(text) - unreadText, len(reasoning) - unreadReasoning})
+		accumulated, capped := tailWithin(text, unreadText+grants[0])
+		windowed, reasoningCapped := tailWithin(reasoning, unreadReasoning+grants[1])
+		return accumulated, windowed, pending, capped || reasoningCapped
 	}
 	sizes := make([]int, 0, len(calls)+2)
 	sizes = append(sizes, len(text), len(reasoning))
@@ -1362,31 +1369,69 @@ func (g *streamGuard) budget(
 	return accumulated, windowed, calls, capped
 }
 
-// readsTools reports whether the chain is given tool calls to read.
+// readsTools reports whether the chain is given tool calls to read. A native
+// Bedrock stream is always parsed for them, but only a chain that asks reads them.
 func (g *streamGuard) readsTools() bool {
-	return g.native || g.nativeSSETools || g.chatTools()
+	return (g.native && g.cfg.holdNativeTools) || g.nativeSSETools || g.chatTools()
 }
 
-// toolOverCap reports whether a tool call the chain reads holds more argument
-// bytes than it can inspect. Such a call is never released unread, so the
-// stream stops.
+// pendingToolCalls are the calls not yet released to the client.
+func (g *streamGuard) pendingToolCalls() []adapter.CanonicalToolCall {
+	if g.native {
+		return g.unhandledTools.calls()
+	}
+	open := map[int]struct{}{}
+	for _, ev := range g.produced[g.releasedIdx:] {
+		for _, tc := range ev.toolCalls {
+			open[tc.Index] = struct{}{}
+		}
+	}
+	var out []adapter.CanonicalToolCall
+	for _, idx := range g.tools.order {
+		if _, ok := open[idx]; ok {
+			out = append(out, *g.tools.byIdx[idx])
+		}
+	}
+	return out
+}
+
+// unreleasedText is the text and reasoning bytes the client has not received.
+func (g *streamGuard) unreleasedText() (int, int) {
+	var text, reasoning int
+	for _, ev := range g.produced[g.releasedIdx:] {
+		text += len(ev.text)
+		reasoning += len(ev.reasoning)
+	}
+	return text, reasoning
+}
+
+// toolOverCap reports whether the pending tool calls the chain reads cannot be
+// inspected in full: one past its own cap, or all of them with the unreleased
+// text past the budget. Nothing is released unread, so the stream stops.
 func (g *streamGuard) toolOverCap() bool {
 	if !g.readsTools() {
 		return false
 	}
-	total := 0
-	for _, call := range g.pendingTools() {
-		total += len(call.Arguments)
-		if len(call.Arguments) > g.cfg.toolCallMaxAccumBytes || total > maxAccumulatedCeiling {
-			if g.logger != nil {
-				g.logger.Warn("tool call outgrew the hold; refusing it",
-					slog.String("cause", "size"),
-					slog.String("format", string(g.source)))
-			}
-			return true
-		}
+	pending := g.pendingToolCalls()
+	if len(pending) == 0 {
+		return false
 	}
-	return false
+	total := 0
+	over := false
+	for _, call := range pending {
+		total += len(call.Arguments)
+		over = over || len(call.Arguments) > g.cfg.toolCallMaxAccumBytes
+	}
+	text, reasoning := g.unreleasedText()
+	if !over && total+text+reasoning <= g.cfg.maxAccumBytes {
+		return false
+	}
+	if g.logger != nil {
+		g.logger.Warn("tool call outgrew the hold; refusing it",
+			slog.String("cause", "size"),
+			slog.String("format", string(g.source)))
+	}
+	return true
 }
 
 // shareBudget divides total across sizes so that no field starves another. The
