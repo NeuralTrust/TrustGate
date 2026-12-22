@@ -54,9 +54,6 @@ func TestBlockErrorCodeFollowsThePrimaryFinding(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := blockErrorCode(tt.resp); got != tt.want {
-				t.Fatalf("blockErrorCode() = %q, want %q", got, tt.want)
-			}
 			if pe := blockError(tt.resp, "input"); pe.ErrorCode != tt.want {
 				t.Fatalf("blockError().ErrorCode = %q, want %q", pe.ErrorCode, tt.want)
 			}
