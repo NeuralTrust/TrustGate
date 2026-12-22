@@ -116,6 +116,50 @@ func TestTheMessageTheGatewayAddsIsMarked(t *testing.T) {
 	}
 }
 
+// TestAPossibleAnswerOfTheUserIsNotMarked: the strings of a block no decoder
+// models travel in the message the gateway adds. When the block follows the last
+// calls, they may be what the user answered.
+func TestAPossibleAnswerOfTheUserIsNotMarked(t *testing.T) {
+	t.Parallel()
+
+	const (
+		guardContent = `{"guardContent":{"text":{"text":"try something else"}}}`
+		searchResult = `{"searchResult":{"source":"s","title":"try something else","content":[{"text":"try something else"}]}}`
+		searchInvoke = `{"type":"search_result","source":"s","title":"try something else","content":[{"type":"text","text":"try something else"}]}`
+	)
+	note := func(turns, note, block string) string {
+		return "{" + strings.Replace(turns, note, block, 1) + "}"
+	}
+	const converseNote, invokeNote = `{"text":"a note"}`, `{"type":"text","text":"a note"}`
+	tests := []struct {
+		name, body string
+		marked     bool
+	}{
+		{name: "guardContent beside the result", body: note(converseTools+converseTurns, converseNote, guardContent)},
+		{name: "guardContent beside a text", body: note(converseTools+converseTurns, converseNote, converseNote+","+guardContent)},
+		{name: "guardContent in a turn of its own", body: note(converseTools+converseTurns, ","+converseNote+"]}", `]},{"role":"user","content":[`+guardContent+"]}")},
+		{name: "searchResult beside the result", body: note(converseTools+converseTurns, converseNote, searchResult)},
+		{name: "search_result beside the result", body: note(invokeTools+invokeTurns, invokeNote, searchInvoke)},
+		{name: "guardContent before the last calls", marked: true,
+			body: note(converseTools+converseTurns, `{"text":"go"}`, guardContent)},
+		{name: "a cache point after the text", marked: true,
+			body: note(converseTools+converseTurns, converseNote, converseNote+`,{"cachePoint":{"type":"default"}}`)},
+		{name: "an answer in a string", marked: true,
+			body: note(invokeTools+invokeTurns, ","+invokeNote+"]}", `]},{"role":"user","content":"a note"}`)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			messages, _ := sentMessages(t, &fakeGuard{response: GuardResponse{Status: statusAllow}}, adapter.FormatBedrockNative, tt.body)
+			assert.Equal(t, tt.marked, len(markedTexts(messages)) == 1)
+			last := messages[len(messages)-1]
+			assert.Equal(t, "user", last.Role)
+			assert.Contains(t, last.Content, "runs a command", "the added message keeps its place")
+			assert.Equal(t, !tt.marked, strings.Contains(last.Content, "try something else") && last.AddedBy == nil)
+		})
+	}
+}
+
 // TestAMaskKeepsTheGatewaysMarkOutOfTheRequest: the mark goes to TrustGuard
 // only, and the masked request still gets it on its next reading.
 func TestAMaskKeepsTheGatewaysMarkOutOfTheRequest(t *testing.T) {

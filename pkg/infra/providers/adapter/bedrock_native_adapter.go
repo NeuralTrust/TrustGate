@@ -601,7 +601,8 @@ func (a *BedrockNativeAdapter) DecodeRequest(body []byte) (*CanonicalRequest, er
 		cr.Messages[i].Thinking = nil
 	}
 	if extra := leftoverText(body, requestParts(cr)); extra != "" {
-		cr.Messages = insertLeftover(body, cr.Messages, CanonicalMessage{Role: roleUser, Content: extra, AddedByGateway: true})
+		tail := clientTail(body)
+		cr.Messages = insertLeftover(tail, cr.Messages, CanonicalMessage{Role: roleUser, Content: extra, AddedByGateway: !tail.other})
 	}
 	return cr, nil
 }
@@ -613,62 +614,71 @@ func (a *BedrockNativeAdapter) DecodeRequest(body []byte) (*CanonicalRequest, er
 // Results without their call keep it last, since the Converse encoder would
 // otherwise merge both into one turn and read them back in another order. So
 // does a turn with a block no decoder models, which may be that answer.
-func insertLeftover(body []byte, messages []CanonicalMessage, extra CanonicalMessage) []CanonicalMessage {
+func insertLeftover(tail tailBlocks, messages []CanonicalMessage, extra CanonicalMessage) []CanonicalMessage {
 	at := len(messages)
 	for at > 0 && messages[at-1].Role == roleTool {
 		at--
 	}
-	if at == len(messages) || at == 0 || messages[at-1].Role != roleAssistant || !endsInToolResults(body) {
+	if at == len(messages) || at == 0 || messages[at-1].Role != roleAssistant || tail.text || tail.other {
 		return append(messages, extra)
 	}
 	return slices.Insert(messages, at-1, extra)
 }
 
-// endsInToolResults reports whether the client's turns after the last assistant
-// one hold no block other than tool results and cache points.
-func endsInToolResults(body []byte) bool {
+// tailBlocks is what the client's turns after the last assistant one hold
+// besides tool results and cache points. A block that is not text either, such
+// as a guardContent, is other: its strings are in the leftover text and may be
+// the user's answer, so the message that carries them is not marked as the
+// gateway's.
+type tailBlocks struct{ text, other bool }
+
+func clientTail(body []byte) tailBlocks {
 	var req struct {
 		Messages []struct {
-			Role    string          `json:"role"`
-			Content onlyToolResults `json:"content"`
+			Role    string     `json:"role"`
+			Content tailBlocks `json:"content"`
 		} `json:"messages"`
 	}
 	if json.Unmarshal(body, &req) != nil {
-		return false
+		return tailBlocks{other: true}
 	}
+	var tail tailBlocks
 	for _, m := range slices.Backward(req.Messages) {
 		if m.Role == roleAssistant {
-			return true
+			break
 		}
-		if m.Role != roleTool && !bool(m.Content) {
-			return false
+		if m.Role != roleTool {
+			tail.text = tail.text || m.Content.text
+			tail.other = tail.other || m.Content.other
 		}
 	}
-	return false
+	return tail
 }
 
-// onlyToolResults is whether a message's content has no block other than tool
-// results, in Converse's or Anthropic's shape, and cache points. An empty
-// content has none. It keeps none of the content.
-type onlyToolResults bool
-
-// UnmarshalJSON never fails: content that is not a list of blocks is false.
-func (o *onlyToolResults) UnmarshalJSON(content []byte) error {
+// UnmarshalJSON never fails and keeps none of the content: a string is text, and
+// content that is neither a string nor a list of blocks is other.
+func (t *tailBlocks) UnmarshalJSON(content []byte) error {
+	*t = tailBlocks{}
 	var blocks []struct {
-		Type       string    `json:"type"`
-		ToolResult *struct{} `json:"toolResult"`
-		CachePoint *struct{} `json:"cachePoint"`
+		Type       string           `json:"type"`
+		Text       *json.RawMessage `json:"text"`
+		ToolResult *struct{}        `json:"toolResult"`
+		CachePoint *struct{}        `json:"cachePoint"`
 	}
-	*o = false
 	if json.Unmarshal(content, &blocks) != nil {
+		t.text = content[0] == '"'
+		t.other = !t.text
 		return nil
 	}
 	for _, b := range blocks {
-		if b.Type != "tool_result" && b.ToolResult == nil && b.CachePoint == nil {
-			return nil
+		switch {
+		case b.Type == "tool_result" || b.ToolResult != nil || b.CachePoint != nil:
+		case b.Text != nil && (b.Type == "" || b.Type == "text"):
+			t.text = true
+		default:
+			t.other = true
 		}
 	}
-	*o = true
 	return nil
 }
 
