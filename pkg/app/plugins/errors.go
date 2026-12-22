@@ -56,6 +56,11 @@ type PluginError struct {
 	// explicit field rather than a match on Type because some of these errors
 	// carry no Type, and a Type list would have to be kept in step by hand.
 	NotAVerdict bool
+
+	// ClientEnvelope asks the LLM proxy to add the error members of the client's
+	// dialect to Body, because Message was written for the caller to read. A nil
+	// Body becomes the dialect's own error.
+	ClientEnvelope bool
 }
 
 func (e *PluginError) Error() string {
