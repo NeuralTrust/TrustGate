@@ -332,3 +332,45 @@ func TestTextAfterReleasedToolCallsIsStillInspected(t *testing.T) {
 		}
 	}
 }
+
+// Released calls are neither counted nor re-sent: after many of them the
+// segment the engine reads stays inside the budget and carries none of them,
+// and the text released earlier is still in its window.
+func TestSegmentAfterReleasedToolCallsStaysInBudgetWithoutThem(t *testing.T) {
+	t.Parallel()
+	const budget = 4 << 10
+	a := `{"k":"` + strings.Repeat("a", 3<<10) + `"}`
+	lines := []string{
+		`data: {"id":"c1","model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Let me check that."}}]}`, "",
+	}
+	for i := range 6 {
+		lines = append(lines, chatToolDelta(t, i, "call", "run", a), "",
+			`data: {"id":"c1","choices":[{"index":0,"delta":{"content":"ok."}}]}`, "")
+	}
+	lines = append(lines,
+		`data: {"id":"c1","choices":[{"index":0,"delta":{"content":"done"}}]}`, "",
+		`data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`, "",
+		"data: [DONE]", "")
+	runner := &toolGuardStub{}
+	g := chatToolGuard(runner, adapter.FormatOpenAI, streamGuardConfig{
+		headChars: 5, minChars: 1, maxAccumBytes: budget, toolCallMaxAccumBytes: budget,
+		onError: streamFailOpen, holdChatTools: true,
+	})
+	run := runChatToolGuard(t, g, lines, nil)
+
+	require.Nil(t, run.pe)
+	require.False(t, g.wasCut())
+	require.NotEmpty(t, runner.segments)
+	var released int
+	for i, seg := range runner.segments {
+		size := len(seg.Accumulated) + len(seg.Reasoning)
+		for _, tc := range seg.ToolCalls {
+			size += len(tc.Arguments)
+		}
+		assert.LessOrEqual(t, size, budget, "segment %d", i)
+		released = max(released, len(seg.ToolCalls))
+	}
+	assert.LessOrEqual(t, released, 1, "a released call is not sent again")
+	last := runner.segments[len(runner.segments)-1]
+	assert.Contains(t, last.Accumulated, "Let me check that.", "released text is not windowed away by released calls")
+}

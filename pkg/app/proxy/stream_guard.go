@@ -1340,7 +1340,7 @@ func (g *streamGuard) budget(
 		callBytes += len(call.Arguments)
 	}
 	if len(text)+len(reasoning)+callBytes <= g.cfg.maxAccumBytes {
-		return text, reasoning, calls, false
+		return text, reasoning, pending, false
 	}
 	if reads {
 		// A pending call is carried whole (toolOverCap cuts when it cannot be)
