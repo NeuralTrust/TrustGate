@@ -219,6 +219,22 @@ type geminiFuncResponse struct {
 	Response map[string]interface{} `json:"response,omitempty"`
 }
 
+// failed reports whether the result carries error details: Gemini has no flag
+// and defines the response's "error" key for them. Tools that always fill the
+// key leave it empty on success.
+func (r *geminiFuncResponse) failed() bool {
+	details := r.Response["error"]
+	switch v := details.(type) {
+	case string:
+		return strings.TrimSpace(v) != ""
+	case map[string]any:
+		return len(v) > 0
+	case []any:
+		return len(v) > 0
+	}
+	return details != nil && details != false && details != 0.0
+}
+
 // Gemini bypass for replayed functionCalls lacking canonical thoughtSignature support (ENG-1627).
 const geminiSkipThoughtSignature = "skip_thought_signature_validator"
 
@@ -528,6 +544,7 @@ func (a *GeminiAdapter) DecodeRequest(body []byte) (*CanonicalRequest, error) {
 				toolResults = append(toolResults, CanonicalMessage{
 					Role:       "tool",
 					ToolCallID: pending.resolve(p.FunctionResponse),
+					ToolError:  p.FunctionResponse.failed(),
 					Content:    string(resp),
 				})
 			}

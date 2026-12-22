@@ -126,6 +126,79 @@ func TestHistoryToolCallIDsReachTrustGuard(t *testing.T) {
 	}
 }
 
+// TestFailedToolResultsReachTrustGuard: a control that stops a call failing
+// again and again needs to know which results the client reported as failed.
+// OpenAI's and Cohere's dialects cannot report it, and the text of a result is
+// no sign of it.
+func TestFailedToolResultsReachTrustGuard(t *testing.T) {
+	t.Parallel()
+
+	const (
+		openAIFailure = `{"model":"m","messages":[{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"run","arguments":"{}"}}]},
+			{"role":"tool","tool_call_id":"c1","content":"error: boom"}]}`
+		anthropicResults = `"messages":[
+			{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"run","input":{}},{"type":"tool_use","id":"c2","name":"run","input":{}},{"type":"tool_use","id":"c3","name":"run","input":{}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"boom","is_error":true},{"type":"tool_result","tool_use_id":"c2","content":"error: 0"},{"type":"tool_result","tool_use_id":"c3","is_error":true}]}]}`
+		converseResults = `{"messages":[
+			{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}},{"toolUse":{"toolUseId":"c2","name":"run","input":{}}},{"toolUse":{"toolUseId":"c3","name":"run","input":{}}}]},
+			{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"boom"}],"status":"error"}},{"toolResult":{"toolUseId":"c2","content":[{"text":"ok"}],"status":"success"}},{"toolResult":{"toolUseId":"c3","content":[],"status":"error"}}]}]}`
+	)
+	tests := []struct {
+		name   string
+		source adapter.Format
+		native bool
+		body   string
+		want   []string
+	}{
+		{name: "anthropic", source: adapter.FormatAnthropic, want: []string{"c1", "c3"}, body: `{"model":"m","max_tokens":9,` + anthropicResults},
+		{name: "bedrock converse", source: adapter.FormatBedrock, want: []string{"c1", "c3"}, body: converseResults},
+		{name: "native bedrock converse", source: adapter.FormatBedrockNative, native: true, want: []string{"c1", "c3"}, body: converseResults},
+		{name: "native bedrock anthropic", source: adapter.FormatBedrockNative, native: true, want: []string{"c1", "c3"},
+			body: `{"anthropic_version":"bedrock-2023-05-31","max_tokens":9,` + anthropicResults},
+		{name: "gemini", source: adapter.FormatGemini, want: []string{"c1"}, body: `{"contents":[
+			{"role":"model","parts":[{"functionCall":{"id":"c1","name":"run","args":{}}},{"functionCall":{"id":"c2","name":"run","args":{}}}]},
+			{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"run","response":{"error":"boom"}}},{"functionResponse":{"id":"c2","name":"run","response":{"output":"ok","error":null}}}]}]}`},
+		{name: "openai chat", source: adapter.FormatOpenAI, body: openAIFailure},
+		{name: "openai responses", source: adapter.FormatOpenAIResponses, body: `{"model":"m","input":[
+			{"type":"function_call","id":"fc1","call_id":"c1","name":"run","arguments":"{}"},
+			{"type":"function_call_output","call_id":"c1","output":"error: boom"}]}`},
+		{name: "cohere", source: adapter.FormatCohere, body: openAIFailure},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeGuard{response: GuardResponse{Status: statusAllow}}
+			p := newTestPlugin(t, adapter.NewRegistry(), newServer(t, f).URL)
+			req := requestContext()
+			req.SourceFormat, req.Body = string(tt.source), []byte(tt.body)
+			if tt.native {
+				req.BedrockNative = &infracontext.BedrockNativeTarget{}
+			}
+
+			_, err := p.Execute(t.Context(), execInput(policy.StagePreRequest, policy.ModeEnforce, settings(""), req, nil))
+			require.NoError(t, err)
+			require.Equal(t, 1, f.count())
+			var doc struct {
+				Messages []struct {
+					Role       string `json:"role"`
+					ToolCallID string `json:"tool_call_id"`
+					IsError    *bool  `json:"is_error"`
+				} `json:"messages"`
+			}
+			require.NoError(t, json.Unmarshal(f.captured().Payload, &doc))
+			var failed []string
+			for _, m := range doc.Messages {
+				if m.IsError != nil {
+					assert.True(t, *m.IsError)
+					assert.Equal(t, "tool", m.Role)
+					failed = append(failed, m.ToolCallID)
+				}
+			}
+			assert.Equal(t, tt.want, failed)
+		})
+	}
+}
+
 func TestRequestHasInspectableContent(t *testing.T) {
 	t.Parallel()
 

@@ -135,6 +135,9 @@ func guardChatMessage(msg adapter.CanonicalMessage) map[string]any {
 	if msg.ToolCallID != "" {
 		m["tool_call_id"] = msg.ToolCallID
 	}
+	if msg.ToolError {
+		m["is_error"] = true
+	}
 	return m
 }
 

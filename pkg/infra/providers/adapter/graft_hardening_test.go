@@ -184,6 +184,51 @@ func TestDropDanglingToolChoice(t *testing.T) {
 	assert.Equal(t, &CanonicalToolChoice{Type: "none"}, req.ToolChoice)
 }
 
+// TestGraftKeepsTheMarkOfAFailedToolResult: encoders do not write the mark, so
+// comparing it would refuse the graft and lose what the client sent beside it.
+func TestGraftKeepsTheMarkOfAFailedToolResult(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		format Format
+		body   string
+		tools  []CanonicalTool
+		kept   []string
+	}{
+		{"anthropic, a tool without a schema added", FormatAnthropic,
+			`{"model":"m","max_tokens":5,"service_tier":"auto","tools":[{"name":"run","input_schema":{"type":"object"}}],"messages":[` +
+				`{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"run","input":{}}]},` +
+				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"boom","is_error":true}]}]}`,
+			[]CanonicalTool{{Name: "run", Schema: map[string]any{"type": "object"}}, {Name: "added"}},
+			[]string{`"service_tier":"auto"`, `"content":"boom","is_error":true`, `"added"`}},
+		{"bedrock, every tool removed", FormatBedrock,
+			`{"requestMetadata":{"team":"a"},"toolConfig":{"tools":[{"toolSpec":{"name":"run","inputSchema":{"json":{"type":"object"}}}}]},"messages":[` +
+				`{"role":"assistant","content":[{"toolUse":{"toolUseId":"c1","name":"run","input":{}}}]},` +
+				`{"role":"user","content":[{"toolResult":{"toolUseId":"c1","content":[{"text":"boom"}],"status":"error"}}]}]}`,
+			nil,
+			[]string{`"requestMetadata":{"team":"a"}`, `"content":[{"text":"boom"}],"status":"error"`}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reg := NewRegistry()
+			ad, err := reg.GetAdapter(tc.format)
+			require.NoError(t, err)
+			baseline, err := ad.DecodeRequest([]byte(tc.body))
+			require.NoError(t, err)
+			mutated, err := ad.DecodeRequest([]byte(tc.body))
+			require.NoError(t, err)
+			mutated.Tools = tc.tools
+
+			out, err := GraftChangedFields(ad, []byte(tc.body), baseline, mutated)
+			require.NoError(t, err)
+			for _, want := range tc.kept {
+				assert.Contains(t, string(out), want)
+			}
+		})
+	}
+}
+
 func TestReencodeCarriesStorageKeys(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

@@ -85,10 +85,14 @@ type CanonicalMessage struct {
 	Documents []CanonicalDocument `json:"documents,omitempty"`
 	// DocumentsFirst keeps the client's order of documents and text: some
 	// models only read a text document that follows the question.
-	DocumentsFirst bool                      `json:"documents_first,omitempty"`
-	ToolCalls      []CanonicalToolCall       `json:"tool_calls,omitempty"`
-	ToolCallID     string                    `json:"tool_call_id,omitempty"`
-	Cache          *CanonicalCacheBreakpoint `json:"cache,omitempty"`
+	DocumentsFirst bool                `json:"documents_first,omitempty"`
+	ToolCalls      []CanonicalToolCall `json:"tool_calls,omitempty"`
+	ToolCallID     string              `json:"tool_call_id,omitempty"`
+	// ToolError marks a tool result the client reported as failed. OpenAI's and
+	// Cohere's dialects have no way to report it, so false is not a success.
+	// Encoders do not write it.
+	ToolError bool                      `json:"tool_error,omitempty"`
+	Cache     *CanonicalCacheBreakpoint `json:"cache,omitempty"`
 	// Thinking is an assistant turn's reasoning, in order, sent back ahead
 	// of its text and tool calls. Only the Anthropic decoder sets it.
 	Thinking []CanonicalThinkingBlock `json:"thinking,omitempty"`

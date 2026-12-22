@@ -298,13 +298,15 @@ func sameToolChoice(a, b *CanonicalToolChoice) bool {
 }
 
 // withoutTextAndTools is r without the text and tool fields a graft edits in
-// place.
+// place, and without ToolError: encoders do not write it, so an Anthropic or
+// Converse body loses it when re-encoded, and a graft keeps the client's own
+// bytes for it.
 func withoutTextAndTools(r *CanonicalRequest) *CanonicalRequest {
 	c := *r
 	c.System, c.Tools, c.ToolChoice = "", nil, nil
 	c.Messages = make([]CanonicalMessage, len(r.Messages))
 	for i, m := range r.Messages {
-		m.Content = ""
+		m.Content, m.ToolError = "", false
 		c.Messages[i] = m
 	}
 	return &c

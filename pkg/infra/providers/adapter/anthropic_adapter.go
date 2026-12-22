@@ -359,6 +359,7 @@ func decodeAnthropicMessageContent(role string, content json.RawMessage) []Canon
 				toolMessages = append(toolMessages, CanonicalMessage{
 					Role:       "tool",
 					ToolCallID: b.ToolUseID,
+					ToolError:  b.IsError,
 					Content:    content,
 					Cache:      cache,
 				})
