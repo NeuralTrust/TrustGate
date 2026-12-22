@@ -360,10 +360,8 @@ func EncodeErrorBodyWithCode(source Format, status int, message, stable string) 
 
 // AddErrorEnvelope adds to body, a policy block's own JSON object, the members
 // source's SDKs read an error from, so that they show message instead of a bare
-// status. message replaces body's own; an empty one keeps it, and falls back to
-// the status text. The other members of body are kept, with one exception:
-// Anthropic's envelope is identified by a top-level type of "error", which
-// replaces body's.
+// status. The other members of body are kept, except its message and, for
+// Anthropic, its top-level type, which has to be "error".
 // OpenAI's SDKs expose the error object alone, so theirs repeats the members of
 // body and carries code. Cohere's error is the top-level message. A body that is
 // not a JSON object, or that already has an error member, is returned unchanged.
@@ -375,23 +373,12 @@ func AddErrorEnvelope(source Format, status int, message string, code errcode.Co
 	if _, ok := members["error"]; ok {
 		return body
 	}
-	if message == "" {
-		message, _ = members["message"].(string)
-	}
-	if message == "" {
-		message = http.StatusText(status)
-	}
 	members["message"] = message
-	switch gatewayErrorDialect(source) {
-	case FormatAnthropic:
-		members["type"] = "error"
-		members["error"] = anthropicErrorBody{Type: anthropicErrorType(status), Message: message}
-	case FormatGemini:
-		members["error"] = geminiErrorBody{Code: status, Message: message, Status: geminiRPCStatus(status)}
-	case FormatCohere:
-	case FormatBedrock:
-		members["__type"] = BedrockErrorType(status)
-	default:
+	if NeedsAdaptedError(source) {
+		if json.Unmarshal(EncodeErrorBody(source, status, message), &members) != nil {
+			return body
+		}
+	} else {
 		nested := maps.Clone(members)
 		if code != "" {
 			nested["code"] = code

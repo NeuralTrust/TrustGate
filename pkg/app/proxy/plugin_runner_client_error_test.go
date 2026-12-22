@@ -25,24 +25,6 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 )
 
-func TestClientErrorResultWithoutABody(t *testing.T) {
-	t.Parallel()
-
-	tests := map[adapter.Format]string{
-		adapter.FormatOpenAI:    `{"error":{"type":"invalid_request_error","message":"stop"}}`,
-		adapter.FormatAnthropic: `{"type":"error","error":{"type":"permission_error","message":"stop"}}`,
-		adapter.FormatGemini:    `{"error":{"code":403,"message":"stop","status":"PERMISSION_DENIED"}}`,
-	}
-	for source, want := range tests {
-		t.Run(string(source), func(t *testing.T) {
-			t.Parallel()
-			got := clientErrorResult(&infracontext.RequestContext{SourceFormat: string(source)},
-				&appplugins.PluginError{StatusCode: http.StatusForbidden, Message: "stop", ClientEnvelope: true})
-			assert.JSONEq(t, want, string(got.Body))
-		})
-	}
-}
-
 // TestClientErrorResultKeepsANativeBedrockBodyFlat: the handler wraps it in the
 // AWS envelope, and another dialect's error object would travel inside.
 func TestClientErrorResultKeepsANativeBedrockBodyFlat(t *testing.T) {

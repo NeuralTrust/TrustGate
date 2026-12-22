@@ -519,12 +519,7 @@ func drainStream(stream iter.Seq2[[]byte, error]) {
 func clientErrorResult(req *infracontext.RequestContext, pe *appplugins.PluginError) *ForwardResult {
 	result := pluginErrorResult(pe)
 	if pe.ClientEnvelope && req != nil && !req.IsBedrockNative() {
-		source := sourceFormatFromRequest(req)
-		if pe.Body == nil {
-			result.Body = adapter.EncodeErrorBody(source, result.StatusCode, pe.Message)
-		} else {
-			result.Body = adapter.AddErrorEnvelope(source, result.StatusCode, pe.Message, result.ErrorCode, result.Body)
-		}
+		result.Body = adapter.AddErrorEnvelope(sourceFormatFromRequest(req), result.StatusCode, pe.Message, result.ErrorCode, result.Body)
 	}
 	return applyPlanRateLimitDialect(req, result)
 }

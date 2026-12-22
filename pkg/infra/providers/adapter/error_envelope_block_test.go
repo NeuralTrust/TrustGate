@@ -39,6 +39,7 @@ func TestAddErrorEnvelope(t *testing.T) {
 	}{
 		{name: "openai chat", source: FormatOpenAI, want: openAI},
 		{name: "openai responses", source: FormatOpenAIResponses, want: openAI},
+		{name: "rerank", source: FormatCohereRerank, want: openAI},
 		{name: "unknown source", source: Format("unknown"), want: openAI},
 		{name: "anthropic", source: FormatAnthropic, want: `{"status":"block","message":"stop","type":"error","reason":"runaway_execution",
 			"error":{"type":"permission_error","message":"stop"}}`},
@@ -62,15 +63,6 @@ func TestAddErrorEnvelopeOmitsAnEmptyCode(t *testing.T) {
 
 	got := AddErrorEnvelope(FormatOpenAI, http.StatusForbidden, "stop", "", []byte(`{}`))
 	assert.JSONEq(t, `{"message":"stop","error":{"message":"stop"}}`, string(got))
-}
-
-func TestAddErrorEnvelopeWithoutAMessage(t *testing.T) {
-	t.Parallel()
-
-	for body, want := range map[string]string{`{"message":"own"}`: "own", `{}`: "Forbidden"} {
-		got := AddErrorEnvelope(FormatAnthropic, http.StatusForbidden, "", flatBlockCode, []byte(body))
-		assert.JSONEq(t, `{"type":"error","message":"`+want+`","error":{"type":"permission_error","message":"`+want+`"}}`, string(got))
-	}
 }
 
 func TestAddErrorEnvelopeIsNotOpenAIsForTheOtherDialects(t *testing.T) {

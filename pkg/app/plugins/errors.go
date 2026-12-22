@@ -58,8 +58,8 @@ type PluginError struct {
 	NotAVerdict bool
 
 	// ClientEnvelope asks the LLM proxy to add the error members of the client's
-	// dialect to Body, because Message was written for the caller to read. A nil
-	// Body becomes the dialect's own error.
+	// dialect to Body, because Message was written for the caller to read. Both
+	// must be set.
 	ClientEnvelope bool
 }
 
