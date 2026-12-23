@@ -46,6 +46,13 @@ func TestBlockMessageFromTheControlsReason(t *testing.T) {
 	const generic = "Request blocked by security policy: runaway_execution."
 	notExecuted := controlFinding("runaway_execution", statusBlock, "partial_block")
 	notExecuted.NotExecuted = true
+	failedOpen := notExecuted
+	failedOpen.Outcome = nil
+	tooLarge := controlFinding("toxicity", statusBlock, "internal_code")
+	tooLarge.Signal, tooLarge.NotExecuted = &GuardFindingSignal{Type: "guard_payload_too_large"}, true
+	surerReport := controlFinding("runaway_execution", statusReport, runawayText)
+	jailbreak := controlFinding("jailbreak", statusBlock, "")
+	jailbreak.Signal.Confidence = 0.93
 	noOutcome := controlFinding("runaway_execution", statusBlock, runawayText)
 	noOutcome.Outcome = nil
 	noSource := GuardFinding{Outcome: &GuardFindingOutcome{Action: statusBlock}, Evidence: map[string]any{"reason": runawayText}}
@@ -75,7 +82,14 @@ func TestBlockMessageFromTheControlsReason(t *testing.T) {
 			findings: []GuardFinding{controlFinding("jailbreak", statusBlock, ""), controlFinding("runaway_execution", statusBlock, runawayText)}},
 		{name: "two reasons", status: statusBlock, message: runawayText, reason: "runaway_execution", explains: true,
 			findings: []GuardFinding{controlFinding("runaway_execution", statusBlock, runawayText), controlFinding("runaway_execution", statusBlock, "another")}},
-		{name: "not executed", status: statusBlock, message: blockMessage, findings: []GuardFinding{notExecuted}},
+		{name: "blocked by another control less sure than the report", status: statusBlock, message: "Request blocked by security policy: jailbreak.", reason: "jailbreak", code: errcode.PromptInjection,
+			findings: []GuardFinding{surerReport, jailbreak}},
+		{name: "not executed", status: statusBlock, message: generic, reason: "runaway_execution", findings: []GuardFinding{notExecuted}},
+		{name: "not executed and failed open", status: statusBlock, message: blockMessage, findings: []GuardFinding{failedOpen}},
+		{name: "refused without running", status: statusBlock, message: "Request blocked by security policy: guard_payload_too_large.", reason: "guard_payload_too_large",
+			findings: []GuardFinding{tooLarge}},
+		{name: "refused without running beside a report", status: statusBlock, message: "Request blocked by security policy: guard_payload_too_large.", reason: "guard_payload_too_large",
+			findings: []GuardFinding{surerReport, tooLarge}},
 		{name: "not executed beside a block", status: statusBlock, message: "Request blocked by security policy: pii.", reason: "pii", code: errcode.PIIDetected,
 			findings: []GuardFinding{notExecuted, controlFinding("pii", statusBlock, "")}},
 		{name: "no outcome", status: statusBlock, message: generic, reason: "runaway_execution", findings: []GuardFinding{noOutcome}},
@@ -102,6 +116,8 @@ func TestBlockMessageFromTheControlsReason(t *testing.T) {
 			assert.Equal(t, tt.message, body.Message)
 			assert.Equal(t, tt.reason, body.Reason)
 			assert.NotContains(t, string(pe.Body), "Payroll")
+			assert.NotContains(t, string(pe.Body), "partial_block")
+			assert.NotContains(t, string(pe.Body), "internal_code")
 		})
 	}
 }
@@ -120,7 +136,7 @@ func TestFindingWireContract(t *testing.T) {
 		notExecuted bool
 	}{
 		{name: "executed", finding: finding + `}`, message: "stop calling run"},
-		{name: "not executed", finding: finding + `,"not_executed":true}`, message: blockMessage, notExecuted: true},
+		{name: "not executed", finding: finding + `,"not_executed":true}`, message: "Request blocked by security policy: runaway_execution.", notExecuted: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

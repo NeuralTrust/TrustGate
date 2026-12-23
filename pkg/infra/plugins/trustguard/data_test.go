@@ -132,9 +132,11 @@ func TestScoreLabelWorthy(t *testing.T) {
 func TestPrimaryFinding(t *testing.T) {
 	t.Parallel()
 	block := &GuardFindingOutcome{Action: "block"}
+	report := &GuardFindingOutcome{Action: "report"}
 
 	tests := []struct {
 		name      string
+		status    string
 		findings  []GuardFinding
 		wantLabel string
 		wantScore float64
@@ -176,12 +178,63 @@ func TestPrimaryFinding(t *testing.T) {
 			wantScore: 0.8,
 			wantOK:    true,
 		},
+		{
+			name:   "the action that is the status beats a surer report",
+			status: statusBlock,
+			findings: []GuardFinding{
+				{Signal: &GuardFindingSignal{Type: "runaway_execution", Confidence: 1}, Outcome: report},
+				{Signal: &GuardFindingSignal{Type: "jailbreak", Confidence: 0.93}, Outcome: block},
+			},
+			wantLabel: "jailbreak",
+			wantScore: 0.93,
+			wantOK:    true,
+		},
+		{
+			name:   "a control that did not run explains its own refusal",
+			status: statusBlock,
+			findings: []GuardFinding{
+				{Signal: &GuardFindingSignal{Type: "pii", Confidence: 0.9}, Outcome: report},
+				{Signal: &GuardFindingSignal{Type: "guard_payload_too_large"}, Outcome: block, NotExecuted: true},
+			},
+			wantLabel: "guard_payload_too_large",
+			wantOK:    true,
+		},
+		{
+			name:   "a control that ran beats one that did not",
+			status: statusBlock,
+			findings: []GuardFinding{
+				{Signal: &GuardFindingSignal{Type: "guard_failed_closed", Confidence: 1}, Outcome: block, NotExecuted: true},
+				{Signal: &GuardFindingSignal{Type: "pii", Confidence: 0.5}, Outcome: block},
+			},
+			wantLabel: "pii",
+			wantScore: 0.5,
+			wantOK:    true,
+		},
+		{
+			name:   "a plain signal beats a report of a control that did not run",
+			status: statusTransform,
+			findings: []GuardFinding{
+				{Signal: &GuardFindingSignal{Type: "guard_failed_closed"}, Outcome: report, NotExecuted: true},
+				{Signal: &GuardFindingSignal{Type: "toxicity", Confidence: 0.2}},
+			},
+			wantLabel: "toxicity",
+			wantScore: 0.2,
+			wantOK:    true,
+		},
+		{
+			name:   "a control that failed open explains nothing",
+			status: statusBlock,
+			findings: []GuardFinding{
+				{Signal: &GuardFindingSignal{Type: "guard_failed_open"}, NotExecuted: true},
+			},
+			wantOK: false,
+		},
 	}
 	for _, tc := range tests {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			label, score, ok := primaryFinding(tc.findings)
+			label, score, ok := primaryFinding(tc.findings, tc.status)
 			if ok != tc.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tc.wantOK)
 			}
@@ -216,6 +269,26 @@ func TestRecordGuardOutcomeSetsScoreLabel(t *testing.T) {
 	}
 	if attrs.Score == nil || *attrs.Score != 0.93 {
 		t.Fatalf("Score = %v, want 0.93", attrs.Score)
+	}
+}
+
+func TestRecordGuardOutcomeLabelsTheControlThatDecided(t *testing.T) {
+	t.Parallel()
+	rt := trace.New("t", trace.Metadata{})
+	span := rt.StartSpan(trace.SpanPlugin, PluginName)
+
+	recordGuardOutcome(metrics.NewEventContext(span), guardData{
+		Status:   statusBlock,
+		Decision: decisionBlocked,
+		Findings: []GuardFinding{
+			{Signal: &GuardFindingSignal{Type: "runaway_execution", Confidence: 1}, Outcome: &GuardFindingOutcome{Action: statusReport}},
+			{Signal: &GuardFindingSignal{Type: "jailbreak", Confidence: 0.93}, Outcome: &GuardFindingOutcome{Action: statusBlock}},
+		},
+	})
+
+	attrs := span.PluginAttrsCopy()
+	if attrs.ScoreLabel != "jailbreak" {
+		t.Fatalf("ScoreLabel = %q, want jailbreak", attrs.ScoreLabel)
 	}
 }
 

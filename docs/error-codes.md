@@ -76,7 +76,8 @@ and for a response that is not streamed. It is never a 429: SDKs retry those.
 | Cohere | Nothing: its error is the top-level `message` |
 | Bedrock (Converse and InvokeModel) | `__type` (`AccessDeniedException`), also in the `X-Amzn-Errortype` header; every gateway error on these routes has both |
 
-To recognise it in every dialect, match `status` and `reason`, not `type`.
+To recognise it in every dialect, match `reason: "runaway_execution"`, not `type`.
+With OpenAI's SDKs it is in the `error` object.
 
 The other TrustGuard controls keep the flat body: their explanations can name
 internal assets, so they stay in the policy event. The other guardrails answer

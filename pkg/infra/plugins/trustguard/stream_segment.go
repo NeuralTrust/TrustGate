@@ -650,7 +650,7 @@ func (p *Plugin) noteStreamVerdict(ctx context.Context, in appplugins.ExecInput,
 	if pos == nil {
 		return
 	}
-	label, score, found := primaryFinding(resp.Findings)
+	label, score, found := primaryFinding(resp.Findings, resp.Status)
 	pos.mu.Lock()
 	defer pos.mu.Unlock()
 	if pos.verdicts == nil {
