@@ -53,6 +53,15 @@ func TestSharedGatewayProfileRequiresExplicitPlatformClaim(t *testing.T) {
 	}
 }
 
+func TestSharedGatewayProfileEnforcesTokenRevocation(t *testing.T) {
+	t.Setenv("CONFIG_SYNC_TOKEN_REVOCATION_MODE", "")
+	loadProfileEnv(t, sharedGatewayProfile)
+
+	if got := getConfigSyncConfig().RevocationMode(); got != ConfigSyncTokenRevocationEnforce {
+		t.Errorf("CONFIG_SYNC_TOKEN_REVOCATION_MODE = %q, want %q", got, ConfigSyncTokenRevocationEnforce)
+	}
+}
+
 func loadProfileEnv(t *testing.T, path string) {
 	t.Helper()
 	f, err := os.Open(path)
