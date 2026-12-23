@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,46 +28,67 @@ import (
 )
 
 const (
-	hs256LogWindow    = 5 * time.Minute
-	hs256LogMaxKeys   = 1024
-	hs256LogFieldSize = 128
+	hs256LogWindow      = 5 * time.Minute
+	hs256LogMaxAccepted = 1024
+	hs256LogMaxRejected = 256
+	hs256LogFieldSize   = 128
 )
 
-// hs256Logger tells operators which callers still send shared-secret tokens.
-// One line per caller per window, with a hard cap on tracked callers.
+// hs256Budget is a capped set of keys, each allowed one log per window.
+type hs256Budget struct {
+	max       int
+	seen      map[string]time.Time
+	lastSweep time.Time
+}
+
+// hs256Logger rate limits the HS256 caller log. Rejected tokens carry
+// unverified claims, so they get their own small budget.
 type hs256Logger struct {
-	mu   sync.Mutex
-	seen map[string]time.Time
-	now  func() time.Time
+	mu       sync.Mutex
+	accepted hs256Budget
+	rejected hs256Budget
+	now      func() time.Time
 }
 
 func newHS256Logger() *hs256Logger {
-	return &hs256Logger{seen: make(map[string]time.Time), now: time.Now}
+	return &hs256Logger{
+		accepted: hs256Budget{max: hs256LogMaxAccepted, seen: make(map[string]time.Time)},
+		rejected: hs256Budget{max: hs256LogMaxRejected, seen: make(map[string]time.Time)},
+		now:      time.Now,
+	}
 }
 
 // allow reports whether key may log now, and records it when so.
-func (l *hs256Logger) allow(key string) bool {
+func (l *hs256Logger) allow(accepted bool, key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	b := &l.rejected
+	if accepted {
+		b = &l.accepted
+	}
 	now := l.now()
-	if last, ok := l.seen[key]; ok {
+	if last, ok := b.seen[key]; ok {
 		if now.Sub(last) < hs256LogWindow {
 			return false
 		}
-		l.seen[key] = now
+		b.seen[key] = now
 		return true
 	}
-	if len(l.seen) >= hs256LogMaxKeys {
-		for k, t := range l.seen {
+	if len(b.seen) >= b.max {
+		if now.Sub(b.lastSweep) < hs256LogWindow {
+			return false
+		}
+		b.lastSweep = now
+		for k, t := range b.seen {
 			if now.Sub(t) >= hs256LogWindow {
-				delete(l.seen, k)
+				delete(b.seen, k)
 			}
 		}
-		if len(l.seen) >= hs256LogMaxKeys {
+		if len(b.seen) >= b.max {
 			return false
 		}
 	}
-	l.seen[key] = now
+	b.seen[key] = now
 	return true
 }
 
@@ -84,7 +106,7 @@ func (m *AdminAuthMiddleware) logHS256(c *fiber.Ctx, tokenString string, fail *a
 	iss, sub := claimString(claims, "iss"), claimString(claims, "sub")
 	tenant := claimString(claims, "tenant_id")
 	ua := truncateField(c.Get(fiber.HeaderUserAgent))
-	if !m.hs256.allow(strings.Join([]string{result, iss, sub, tenant, ua}, "\x00")) {
+	if !m.hs256.allow(fail == nil, strings.Join([]string{result, iss, sub, tenant, ua}, "\x00")) {
 		return
 	}
 
@@ -144,6 +166,8 @@ func claimString(claims map[string]any, key string) string {
 			}
 		}
 		return truncateField(strings.Join(out, ","))
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
 	default:
 		return ""
 	}
