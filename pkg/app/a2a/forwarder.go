@@ -15,13 +15,16 @@
 package a2a
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/secretref"
@@ -30,6 +33,7 @@ import (
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
 )
@@ -130,6 +134,11 @@ func (x *Exchange) prepare(ctx context.Context) *RPCError {
 	}
 	x.content = content
 	x.attrs.TaskID, x.attrs.ContextID = content.TaskID, content.ContextID
+	if (kind == KindSend || kind == KindStream) && inspectsResponses(x.call.Consumer) {
+		if rpcErr := x.dropPushNotificationConfig(); rpcErr != nil {
+			return rpcErr
+		}
+	}
 	if rpcErr := x.checkOwner(ctx); rpcErr != nil {
 		return rpcErr
 	}
@@ -143,6 +152,72 @@ func (x *Exchange) prepare(ctx context.Context) *RPCError {
 	}
 	x.header = x.upstreamHeader(ctx, credential)
 	return nil
+}
+
+// inspectsResponses reports whether the consumer's policies read the agent's
+// answers at pre_response. Without a compiled plan, an enabled policy that
+// selects pre_response, or no stage at all, counts.
+func inspectsResponses(rc *appconsumer.RoutableConsumer) bool {
+	if rc == nil {
+		return false
+	}
+	if rc.PolicyPlan != nil {
+		return rc.PolicyPlan.Has(policy.StagePreResponse)
+	}
+	for _, pol := range rc.Policies {
+		if pol != nil && pol.Enabled && (len(pol.Stages) == 0 || slices.Contains(pol.Stages, policy.StagePreResponse)) {
+			return true
+		}
+	}
+	return false
+}
+
+// pushConfigKeys are the keys of a send call's configuration that ask the
+// agent to deliver the task to a URL of the caller's, folded as
+// protocolKeysUnique folds keys.
+var pushConfigKeys = []string{"pushnotificationconfig", "taskpushnotificationconfig"}
+
+// dropPushNotificationConfig removes the push notification settings from a
+// send call's configuration, so the agent's answer comes back through the
+// gateway, where the response policies run. A call without them is sent as
+// it is.
+func (x *Exchange) dropPushNotificationConfig() *RPCError {
+	p, _ := decodeObject(x.call.Request.Params)
+	sent, _ := decodeObject(p["configuration"])
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(sent)), isPushConfigKey) {
+		return nil
+	}
+	root, ok := decodeMap(x.call.Body)
+	if !ok {
+		return invalidParams()
+	}
+	params, _ := root["params"].(map[string]any)
+	cfg, _ := params["configuration"].(map[string]any)
+	for key := range cfg {
+		if isPushConfigKey(key) {
+			delete(cfg, key)
+		}
+	}
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(root) != nil {
+		return invalidParams()
+	}
+	body := bytes.TrimRight(out.Bytes(), "\n")
+	var rewritten struct {
+		Params json.RawMessage `json:"params"`
+	}
+	if json.Unmarshal(body, &rewritten) != nil {
+		return invalidParams()
+	}
+	x.call.Body = body
+	x.call.Request.Params = rewritten.Params
+	return nil
+}
+
+func isPushConfigKey(key string) bool {
+	return slices.Contains(pushConfigKeys, strings.ReplaceAll(strings.ToLower(strings.ToUpper(key)), "_", ""))
 }
 
 // Streams reports whether the agent answers the call with an event stream.
