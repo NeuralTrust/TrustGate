@@ -64,6 +64,7 @@ type entry struct {
 	value    float64
 	samples  uint64
 	updated  time.Time
+	claimed  time.Time
 	halfLife time.Duration
 }
 
@@ -124,6 +125,30 @@ func (s *Store) Estimate(key Key) (Estimate, bool) {
 	return Estimate{Value: e.value, Samples: e.samples, Updated: e.updated}, true
 }
 
+// Claim reserves the next request for key once interval has passed since its
+// last measurement or its last claim, and reports whether it did. Only one of
+// concurrent callers gets a claim. A key with no measurement can be claimed at
+// once; the claim does not give it an estimate.
+func (s *Store) Claim(key Key, interval time.Duration) bool {
+	now := s.now()
+	s.maybeSweep(now)
+	e := s.entryFor(key)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.halfLife <= 0 {
+		e.halfLife = key.Window
+	}
+	last := e.claimed
+	if e.samples > 0 && !e.expired(now) && e.updated.After(last) {
+		last = e.updated
+	}
+	if !last.IsZero() && now.Sub(last) < interval {
+		return false
+	}
+	e.claimed = now
+	return true
+}
+
 // Len is the number of entries held, expired ones not yet swept included.
 func (s *Store) Len() int {
 	s.mu.RLock()
@@ -163,9 +188,9 @@ func (s *Store) maybeSweep(now time.Time) {
 	s.lastSweep = now
 	for key, e := range s.entries {
 		e.mu.Lock()
-		expired := e.samples > 0 && e.expired(now)
+		idle := e.idle(now)
 		e.mu.Unlock()
-		if expired {
+		if idle {
 			delete(s.entries, key)
 		}
 	}
@@ -203,4 +228,12 @@ func (e *entry) observe(sample float64, now time.Time, halfLife time.Duration) {
 
 func (e *entry) expired(now time.Time) bool {
 	return now.Sub(e.updated) > 2*e.halfLife
+}
+
+func (e *entry) idle(now time.Time) bool {
+	last := e.updated
+	if e.claimed.After(last) {
+		last = e.claimed
+	}
+	return now.Sub(last) > 2*e.halfLife
 }

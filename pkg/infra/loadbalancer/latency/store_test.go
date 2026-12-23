@@ -188,6 +188,67 @@ func TestStore_ExpiresAndEvictsIdleEntries(t *testing.T) {
 	assert.True(t, ok)
 }
 
+func TestStore_ClaimWaitsForTheIntervalSinceTheLastMeasurement(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	store := latency.NewStore(latency.WithClock(clock.Now))
+	key := testKey("m")
+	key.Window = halfLife
+	interval := 30 * time.Second
+
+	store.Record(key, 100, halfLife)
+	clock.Advance(interval - time.Second)
+	assert.False(t, store.Claim(key, interval))
+	clock.Advance(time.Second)
+	assert.True(t, store.Claim(key, interval))
+	assert.False(t, store.Claim(key, interval), "a claim holds until the interval passes again")
+
+	clock.Advance(10 * time.Second)
+	store.Record(key, 100, halfLife)
+	clock.Advance(interval - time.Second)
+	assert.False(t, store.Claim(key, interval), "a measurement after the claim restarts the wait")
+	clock.Advance(time.Second)
+	assert.True(t, store.Claim(key, interval))
+}
+
+func TestStore_ClaimOnAnUnmeasuredKeyGivesNoEstimate(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	store := latency.NewStore(latency.WithClock(clock.Now))
+	key := testKey("new")
+	key.Window = halfLife
+
+	assert.True(t, store.Claim(key, time.Minute), "a key never measured is due at once")
+	assert.False(t, store.Claim(key, time.Minute))
+	_, ok := store.Estimate(key)
+	assert.False(t, ok)
+
+	clock.Advance(2*halfLife + time.Second)
+	store.Record(testKey("other"), 100, halfLife)
+	assert.Equal(t, 1, store.Len(), "a claim alone is swept once idle")
+}
+
+func TestStore_ConcurrentClaimsGrantOne(t *testing.T) {
+	t.Parallel()
+	store := latency.NewStore()
+	key := testKey("m")
+	key.Window = halfLife
+
+	var wg sync.WaitGroup
+	var granted atomic.Int64
+	for w := 0; w < 16; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if store.Claim(key, time.Minute) {
+				granted.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	assert.Equal(t, int64(1), granted.Load())
+}
+
 func TestStore_ConcurrentRecordAndEstimate(t *testing.T) {
 	t.Parallel()
 	store := latency.NewStore()

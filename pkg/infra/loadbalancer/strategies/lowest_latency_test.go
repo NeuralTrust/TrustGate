@@ -181,11 +181,108 @@ func TestLowestLatency_UnknownRouteTakesThePoolMean(t *testing.T) {
 	g := newLatencyFixture("fast", "slow", "new")
 	g.seed(g.routes[0], 100)
 	g.seed(g.routes[1], 300)
-	// Pool mean 200 puts the new route outside the band of the fastest.
+	// Pool mean 200 puts the new route outside the band of the fastest: it is
+	// measured once, then left out until it is due again.
 	s = NewLowestLatency(g.routes, noExploration(), g.store, WithRandom(sequence(0.999)))
+	measured := s.Select(nil)
+	assert.Equal(t, "new", routeName(t, measured.Route))
+	assert.Equal(t, routingdomain.SelectionExploration, measured.Reason)
+	assert.Zero(t, measured.Estimate)
 	for i := 0; i < 5; i++ {
 		assert.Equal(t, "fast", routeName(t, s.Select(nil).Route))
 	}
+}
+
+func TestLowestLatency_RemeasuresARouteOutsideTheBandOnceItIsDue(t *testing.T) {
+	t.Parallel()
+	f := newLatencyFixture("fast", "slow")
+	f.seed(f.routes[0], 100)
+	f.seed(f.routes[1], 500)
+	cfg := noExploration()
+	s := NewLowestLatency(f.routes, cfg, f.store, WithRandom(sequence(0.0)))
+
+	assert.Equal(t, "fast", routeName(t, s.Select(nil).Route), "a route just measured is not due")
+	f.clock.Advance(cfg.RemeasureAfter() - time.Second)
+	assert.Equal(t, "fast", routeName(t, s.Select(nil).Route))
+
+	f.clock.Advance(time.Second)
+	sel := s.Select(nil)
+	assert.Equal(t, "slow", routeName(t, sel.Route))
+	assert.Equal(t, routingdomain.SelectionExploration, sel.Reason)
+	assert.InDelta(t, 500, sel.Estimate, 1e-9)
+	assert.Equal(t, "fast", routeName(t, s.Select(nil).Route), "one request re-measures it, not every one after")
+
+	f.clock.Advance(cfg.RemeasureAfter())
+	assert.Equal(t, "slow", routeName(t, s.Select(nil).Route))
+}
+
+func TestLowestLatency_RemeasuresTheRouteMeasuredLongestAgoFirst(t *testing.T) {
+	t.Parallel()
+	f := newLatencyFixture("fast", "older", "newer")
+	f.seed(f.routes[1], 500)
+	f.clock.Advance(time.Second)
+	f.seed(f.routes[2], 500)
+	f.seed(f.routes[0], 100)
+	cfg := noExploration()
+	s := NewLowestLatency(f.routes, cfg, f.store, WithRandom(sequence(0.0)))
+
+	f.clock.Advance(cfg.RemeasureAfter())
+	assert.Equal(t, "older", routeName(t, s.Select(nil).Route))
+	assert.Equal(t, "newer", routeName(t, s.Select(nil).Route))
+	assert.Equal(t, "fast", routeName(t, s.Select(nil).Route))
+}
+
+func TestLowestLatency_OneSlowAnswerDoesNotKeepARouteOutOfTheBand(t *testing.T) {
+	t.Parallel()
+	f := newLatencyFixture("steady", "recovering")
+	steady, recovering := f.routes[0], f.routes[1]
+	truth := map[string]time.Duration{"steady": 1220 * time.Millisecond, "recovering": 1120 * time.Millisecond}
+	cfg := noExploration()
+	s := NewLowestLatency(f.routes, cfg, f.store, WithRandom(rand.New(rand.NewPCG(1, 2)).Float64))
+	s.Observe(steady, latency.Observation{Elapsed: truth["steady"]})
+	s.Observe(recovering, latency.Observation{Elapsed: 2500 * time.Millisecond})
+
+	served := map[string]int{}
+	for i := 0; i < 60; i++ {
+		f.clock.Advance(10 * time.Second)
+		sel := s.Select(nil)
+		name := routeName(t, sel.Route)
+		if sel.Reason == routingdomain.SelectionFastest {
+			served[name]++
+		}
+		s.Observe(*sel.Route, latency.Observation{Elapsed: truth[name]})
+	}
+	got, ok := f.estimate(recovering)
+	require.True(t, ok)
+	assert.Less(t, got, 1220*(1+cfg.TolerancePct/100), "the slow first answer is averaged away")
+	assert.Positive(t, served["recovering"], "back in the band, it shares the traffic again")
+}
+
+func TestLowestLatency_ConcurrentSelectsRemeasureOnce(t *testing.T) {
+	t.Parallel()
+	f := newLatencyFixture("fast", "slow")
+	f.seed(f.routes[0], 100)
+	f.seed(f.routes[1], 500)
+	cfg := noExploration()
+	s := NewLowestLatency(f.routes, cfg, f.store)
+	f.clock.Advance(cfg.RemeasureAfter())
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	picked := map[string]int{}
+	for w := 0; w < 16; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			name := routeName(t, s.Select(nil).Route)
+			mu.Lock()
+			picked[name]++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	assert.Equal(t, 1, picked["slow"])
+	assert.Equal(t, 15, picked["fast"])
 }
 
 func TestLowestLatency_ExplorationPicksOutsideTheBand(t *testing.T) {

@@ -15,6 +15,7 @@
 package strategies
 
 import (
+	"cmp"
 	"context"
 	"math"
 	"math/rand/v2"
@@ -37,6 +38,7 @@ const minLatency = 1e-3
 type LatencyStore interface {
 	Record(key latency.Key, sample float64, halfLife time.Duration)
 	Estimate(key latency.Key) (latency.Estimate, bool)
+	Claim(key latency.Key, interval time.Duration) bool
 	Now() time.Time
 }
 
@@ -51,9 +53,11 @@ type RouteBreaker interface {
 // LowestLatency sends each request to a route the provider is serving fastest.
 // Routes within TolerancePct of the fastest share the traffic in proportion to
 // the inverse of their latency; ExplorationPct of the requests go to a route
-// outside that band, or with stale or no data, so it is measured again. A
-// route without data is scored at the pool mean, never at zero, so a new route
-// does not take all the traffic. With no data at all the routes rotate.
+// outside that band, or with stale or no data, so it is measured again, and a
+// route outside the band takes one request whenever it has gone
+// Config.RemeasureAfter without a measurement. A route without data is scored
+// at the pool mean, never at zero, so a new route does not take all the
+// traffic. With no data at all the routes rotate.
 type LowestLatency struct {
 	routes   []routingdomain.Route
 	cfg      latencydomain.Config
@@ -126,6 +130,7 @@ type scoredRoute struct {
 	value float64
 	known bool
 	stale bool
+	age   time.Duration
 }
 
 // Select picks a route among those not excluded and not ejected by the
@@ -170,6 +175,9 @@ func (s *LowestLatency) Select(exclude map[routingdomain.RouteKey]struct{}) rout
 		}
 	}
 
+	if i, ok := s.remeasure(scored, limit); ok {
+		return s.selection(scored[i], routingdomain.SelectionExploration)
+	}
 	if len(explore) > 0 && s.cfg.ExplorationPct > 0 && s.random()*100 < s.cfg.ExplorationPct {
 		chosen := scored[explore[s.index(len(explore))]]
 		return s.selection(chosen, routingdomain.SelectionExploration)
@@ -288,6 +296,39 @@ func (s *LowestLatency) penalty(key latency.Key) (float64, bool) {
 	return worst, found
 }
 
+// remeasure claims, among the routes outside the band, the one measured
+// longest ago once it is due. Exploration alone is a share of requests and an
+// average does not move without samples, so at low traffic one slow answer
+// would keep a route out of the band until its average expires.
+func (s *LowestLatency) remeasure(scored []scoredRoute, limit float64) (int, bool) {
+	interval := s.cfg.RemeasureAfter()
+	var outside []int
+	for i, sr := range scored {
+		if sr.value > limit && (!sr.known || sr.age >= interval) {
+			outside = append(outside, i)
+		}
+	}
+	slices.SortStableFunc(outside, func(a, b int) int { return cmpAge(scored[b], scored[a]) })
+	for _, i := range outside {
+		if s.store.Claim(s.key(scored[i].route), interval) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// cmpAge orders a route never measured as the oldest.
+func cmpAge(a, b scoredRoute) int {
+	switch {
+	case a.known == b.known:
+		return cmp.Compare(a.age, b.age)
+	case a.known:
+		return -1
+	default:
+		return 1
+	}
+}
+
 func (s *LowestLatency) score(candidates []routingdomain.Route) ([]scoredRoute, float64, bool) {
 	now := s.store.Now()
 	scored := make([]scoredRoute, len(candidates))
@@ -300,7 +341,8 @@ func (s *LowestLatency) score(candidates []routingdomain.Route) ([]scoredRoute, 
 		}
 		scored[i].value = est.Value
 		scored[i].known = true
-		scored[i].stale = now.Sub(est.Updated) > s.cfg.Window
+		scored[i].age = now.Sub(est.Updated)
+		scored[i].stale = scored[i].age > s.cfg.Window
 		sum += est.Value
 		known++
 	}
