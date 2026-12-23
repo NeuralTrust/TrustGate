@@ -614,8 +614,8 @@ func (a *BedrockNativeAdapter) DecodeRequest(body []byte) (*CanonicalRequest, er
 func mayHoldAnswer(body []byte) bool {
 	var req struct {
 		Messages []struct {
-			Role    string          `json:"role"`
-			Content unmodelledBlock `json:"content"`
+			Role   string          `json:"role"`
+			Answer mayAnswerBlocks `json:"content"`
 		} `json:"messages"`
 	}
 	if json.Unmarshal(body, &req) != nil {
@@ -625,21 +625,23 @@ func mayHoldAnswer(body []byte) bool {
 		if m.Role == roleAssistant {
 			return false
 		}
-		if m.Role != roleTool && bool(m.Content) {
+		if m.Role != roleTool && bool(m.Answer) {
 			return true
 		}
 	}
 	return false
 }
 
-// unmodelledBlock is whether a message's content has a block other than text,
+// mayAnswerBlocks is whether a message's content has a block other than text,
 // tool results, in Converse's or Anthropic's shape, and cache points. It keeps
-// none of the content.
-type unmodelledBlock bool
+// none of the content. An image or a document counts: DecodeRequest leaves its
+// text to the leftover message. A block whose text a decoder starts to read as
+// the message's own belongs with the exceptions.
+type mayAnswerBlocks bool
 
 // UnmarshalJSON never fails: a string is text, and content that is neither a
 // string nor a list of blocks is true.
-func (u *unmodelledBlock) UnmarshalJSON(content []byte) error {
+func (u *mayAnswerBlocks) UnmarshalJSON(content []byte) error {
 	var blocks []struct {
 		Type       string           `json:"type"`
 		Text       *json.RawMessage `json:"text"`

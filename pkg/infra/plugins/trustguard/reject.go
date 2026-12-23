@@ -71,7 +71,7 @@ func blockFinding(resp *GuardResponse) (finding *GuardFinding, reason string) {
 			return &resp.Findings[i], text
 		}
 	}
-	return selectPrimaryFinding(resp.Findings), ""
+	return selectPrimaryFinding(resp.Findings, resp.Status), ""
 }
 
 // blockErrorCode is the code of a block explained by finding: the one its

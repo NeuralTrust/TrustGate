@@ -130,16 +130,27 @@ func TestAPossibleAnswerOfTheUserIsNotMarked(t *testing.T) {
 	note := func(turns, note, block string) string {
 		return "{" + strings.Replace(turns, note, block, 1) + "}"
 	}
+	const (
+		document       = `{"document":{"format":"txt","name":"d","source":{"text":"try something else"}}}`
+		image          = `{"image":{"format":"png","source":{"bytes":"iVBORw0KGgo="}}}`
+		documentInvoke = `{"type":"document","source":{"type":"text","media_type":"text/plain","data":"try something else"}}`
+		imageInvoke    = `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}`
+	)
 	const converseNote, invokeNote = `{"text":"a note"}`, `{"type":"text","text":"a note"}`
 	tests := []struct {
 		name, body string
 		marked     bool
+		noText     bool
 	}{
 		{name: "guardContent beside the result", body: note(converseTools+converseTurns, converseNote, guardContent)},
 		{name: "guardContent beside a text", body: note(converseTools+converseTurns, converseNote, converseNote+","+guardContent)},
 		{name: "guardContent in a turn of its own", body: note(converseTools+converseTurns, ","+converseNote+"]}", `]},{"role":"user","content":[`+guardContent+"]}")},
 		{name: "searchResult beside the result", body: note(converseTools+converseTurns, converseNote, searchResult)},
 		{name: "search_result beside the result", body: note(invokeTools+invokeTurns, invokeNote, searchInvoke)},
+		{name: "document beside the result", body: note(converseTools+converseTurns, converseNote, document)},
+		{name: "image beside the result", noText: true, body: note(converseTools+converseTurns, converseNote, image)},
+		{name: "anthropic document beside the result", body: note(invokeTools+invokeTurns, invokeNote, documentInvoke)},
+		{name: "anthropic image beside the result", noText: true, body: note(invokeTools+invokeTurns, invokeNote, imageInvoke)},
 		{name: "guardContent before the last calls", marked: true,
 			body: note(converseTools+converseTurns, `{"text":"go"}`, guardContent)},
 		{name: "a cache point after the text", marked: true,
@@ -155,7 +166,10 @@ func TestAPossibleAnswerOfTheUserIsNotMarked(t *testing.T) {
 			last := messages[len(messages)-1]
 			assert.Equal(t, "user", last.Role)
 			assert.Contains(t, last.Content, "runs a command", "the added message keeps its place")
-			assert.Equal(t, !tt.marked, strings.Contains(last.Content, "try something else") && last.AddedBy == nil)
+			assert.Equal(t, !tt.marked, last.AddedBy == nil)
+			if !tt.marked && !tt.noText {
+				assert.Contains(t, last.Content, "try something else")
+			}
 		})
 	}
 }

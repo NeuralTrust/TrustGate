@@ -152,6 +152,8 @@ func TestStreamDecisionIsTheStrongestActionOfTheStream(t *testing.T) {
 	unappliable := streamBlock{resp: maskAnswer()}
 	unappliable.resp.TransformedPayload = nil
 	tooLarge := streamBlock{httpStatus: http.StatusRequestEntityTooLarge}
+	surerReport := streamBlock{resp: blockAnswer()}
+	surerReport.resp.Findings = append(reportOf("runaway_execution", 1).resp.Findings, surerReport.resp.Findings...)
 	closed := streamingSettings(nil)
 	closed["failure_mode"] = "closed"
 
@@ -191,6 +193,8 @@ func TestStreamDecisionIsTheStrongestActionOfTheStream(t *testing.T) {
 			blocks: []streamBlock{clean, tooLarge}, wantDecision: "failed_closed"},
 		{name: "an observing policy reports a block it does not make", mode: policy.ModeObserve,
 			blocks: []streamBlock{clean, blocked, blocked}, wantDecision: "reported", wantLabel: "prompt_injection", wantFindings: 1},
+		{name: "a surer control in Monitor does not name another's block", mode: policy.ModeObserve,
+			blocks: []streamBlock{clean, surerReport}, wantDecision: "reported", wantLabel: "prompt_injection", wantFindings: 2},
 		{name: "the most confident finding names the stream, when it comes last", mode: policy.ModeEnforce,
 			blocks: []streamBlock{reportOf("pii", 0.2), reportOf("toxicity", 0.9)}, wantDecision: "reported", wantLabel: "toxicity", wantFindings: 2},
 		{name: "the most confident finding names the stream, when it comes first", mode: policy.ModeEnforce,
