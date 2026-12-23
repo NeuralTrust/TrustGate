@@ -139,7 +139,9 @@ func TestCuratedCatalogFlagsAgreeWithTheEntry(t *testing.T) {
 	// 100 after Enginy joined as a self-service DCR server.
 	// 101 after Aircall joined, self-service through a client ID metadata
 	// document (it has no DCR).
-	require.Equal(t, 101, self, "self_service count changed")
+	// 100 after Customer.io became a region choice: the admin sets the host,
+	// one registry row per region.
+	require.Equal(t, 100, self, "self_service count changed")
 }
 
 // requiredNonSecretURLVariable reports a host, path or other placeholder an
@@ -153,7 +155,7 @@ func requiredNonSecretURLVariable(s domain.MCPServer) bool {
 	return false
 }
 
-// A non-secret URL variable is one admin row per value. These six were
+// A non-secret URL variable is one admin row per value. These seven were
 // self-service and are admin-only for that reason.
 func TestCuratedCatalog_NonSecretURLVariablesAreAdminRows(t *testing.T) {
 	t.Parallel()
@@ -167,6 +169,7 @@ func TestCuratedCatalog_NonSecretURLVariablesAreAdminRows(t *testing.T) {
 		"io.n8n/mcp",
 		"com.shopify/storefront",
 		"com.vanta/mcp",
+		"com.customer.io/mcp",
 	}
 	byCode := make(map[string]domain.MCPServer, len(servers))
 	n := 0
@@ -176,7 +179,7 @@ func TestCuratedCatalog_NonSecretURLVariablesAreAdminRows(t *testing.T) {
 			n++
 		}
 	}
-	require.Equal(t, 34, n, "non-secret URL variable entries, including com.salesforce/mcp-sandbox")
+	require.Equal(t, 35, n, "non-secret URL variable entries, including com.salesforce/mcp-sandbox and com.customer.io/mcp")
 	_, ok := byCode["com.salesforce/mcp-sandbox"]
 	require.True(t, ok, "com.salesforce/mcp-sandbox")
 	for _, code := range adminOnly {
@@ -270,6 +273,36 @@ func TestCuratedCatalog_VantaIsOneEntryPerRegionChoice(t *testing.T) {
 	require.NotNil(t, entry.OAuth)
 	require.Empty(t, entry.OAuth.Resource, "a literal resource cannot be regional")
 	require.True(t, entry.OAuth.ResourceMetadata)
+}
+
+// Customer.io runs one MCP host per region, each with its own authorization
+// server and resource. The US host answers an EU account with a redirect to the
+// EU host, and the gateway does not follow redirects (credentials must not move
+// to a host nobody chose), so the region has to be picked up front.
+func TestCuratedCatalog_CustomerIOIsOneEntryPerRegionChoice(t *testing.T) {
+	t.Parallel()
+	cat, err := NewMCPServerCatalog(nil)
+	require.NoError(t, err)
+
+	_, ok := cat.GetByCode("com.customer.io/mcp-eu")
+	require.False(t, ok, "a region is an option on the entry, not an entry")
+
+	entry, ok := cat.GetByCode("com.customer.io/mcp")
+	require.True(t, ok)
+	require.Equal(t, "https://{host}/mcp", entry.URL)
+	require.Len(t, entry.URLVariables, 1)
+	require.Equal(t, "host", entry.URLVariables[0].Name)
+	require.True(t, entry.URLVariables[0].Required)
+	require.False(t, entry.URLVariables[0].Secret)
+	require.Equal(t, []string{"mcp.customer.io", "mcp-eu.customer.io"}, optionValues(entry.URLVariables[0]))
+	require.False(t, entry.SelfService, "an admin picks the region")
+
+	// Each region is its own OAuth resource: a literal would pin the EU
+	// instance to the US audience.
+	require.NotNil(t, entry.OAuth)
+	require.Empty(t, entry.OAuth.Resource, "a literal resource cannot be regional")
+	require.True(t, entry.OAuth.ResourceMetadata)
+	require.Equal(t, "auto", entry.OAuth.Registration, "each region registers its own client")
 }
 
 // These entries template the whole host. The suffix list is the bound that
