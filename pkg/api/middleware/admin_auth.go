@@ -53,6 +53,7 @@ type AdminAuthMiddleware struct {
 	serviceTokenVerifier  ServiceTokenVerifier
 	tokens                metric.Int64Counter
 	tokenAttrs            [algLabelCount][resultLabelCount]metric.AddOption
+	hs256                 *hs256Logger
 	platformClaimRequired bool
 }
 
@@ -77,6 +78,7 @@ func NewAdminAuthMiddleware(
 		serviceVerifier:       serviceVerifier,
 		tokens:                tokens,
 		platformClaimRequired: platformClaimRequired,
+		hs256:                 newHS256Logger(),
 	}
 	for a, alg := range algLabels {
 		for r, result := range resultLabels {
@@ -116,6 +118,9 @@ func (m *AdminAuthMiddleware) Middleware() fiber.Handler {
 		}
 
 		identity, err := m.resolveIdentity(c.UserContext(), tokenString)
+		if alg, _, _ := classifyToken(tokenString); alg == algHS256 {
+			m.logHS256(c, tokenString, err)
+		}
 		if err != nil {
 			if err.unavailable {
 				return m.unavailable(c, err.message, err.cause)
