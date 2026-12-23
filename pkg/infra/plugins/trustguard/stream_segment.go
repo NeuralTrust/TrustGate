@@ -152,7 +152,7 @@ func (p *Plugin) inspectSegment(
 		if errors.As(err, &unappliable) {
 			detail = unappliable.reason
 		}
-		block := segmentBlock(typeBlocked, clientBlockMessage(resp))
+		block := segmentBlock(typeBlocked, clientBlockMessage(blockFinding(resp)))
 		block.Fingerprints = fingerprints
 		return p.segmentGuardFailureOf(ctx, in, seg, failureReasonTransformFailed, detail, block, err)
 	}
@@ -650,7 +650,7 @@ func (p *Plugin) noteStreamVerdict(ctx context.Context, in appplugins.ExecInput,
 	if pos == nil {
 		return
 	}
-	label, score, found := primaryFinding(resp.Findings)
+	label, score, found := primaryFinding(resp.Findings, resp.Status)
 	pos.mu.Lock()
 	defer pos.mu.Unlock()
 	if pos.verdicts == nil {
@@ -785,13 +785,13 @@ func unknownSegmentVerdict(mode policy.Mode, resp *GuardResponse) *appplugins.Se
 	return segmentAllow()
 }
 
-// segmentPolicyBlock is a block verdict whose client body is blockBody, the
-// same refusal the buffered leg returns for this response.
+// segmentPolicyBlock is a block verdict with the message, body and code of the
+// refusal the buffered leg returns for this response.
 func segmentPolicyBlock(resp *GuardResponse) *appplugins.SegmentVerdict {
-	message := clientBlockMessage(resp)
-	verdict := segmentBlock(typeBlocked, message)
-	verdict.Body = blockBody(resp, message, directionOutput)
-	verdict.ErrorCode = blockErrorCode(resp)
+	refusal := blockError(resp, directionOutput)
+	verdict := segmentBlock(refusal.Type, refusal.Message)
+	verdict.Body = refusal.Body
+	verdict.ErrorCode = refusal.ErrorCode
 	return verdict
 }
 

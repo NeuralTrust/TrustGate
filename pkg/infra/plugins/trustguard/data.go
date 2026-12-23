@@ -217,6 +217,9 @@ type GuardFinding struct {
 	Signal   *GuardFindingSignal  `json:"signal,omitempty"`
 	Outcome  *GuardFindingOutcome `json:"outcome,omitempty"`
 	Evidence map[string]any       `json:"evidence,omitempty"`
+	// NotExecuted marks a control that did not run. Its evidence reason is then
+	// an internal code.
+	NotExecuted bool `json:"not_executed,omitempty"`
 }
 
 type guardData struct {
@@ -407,7 +410,7 @@ func setExtras(event *metrics.EventContext, data guardData) {
 func recordGuardOutcome(event *metrics.EventContext, data guardData) {
 	setExtras(event, data)
 	if scoreLabelWorthy(data.Decision) {
-		if label, score, ok := primaryFinding(data.Findings); ok {
+		if label, score, ok := primaryFinding(data.Findings, data.Status); ok {
 			event.SetScore(score, label)
 		}
 	}
@@ -427,37 +430,72 @@ func scoreLabelWorthy(decision string) bool {
 }
 
 // primaryFinding selects the finding that best represents the guard decision for
-// the Security Engine metric: the enforced detection with the highest
-// confidence, falling back to the highest-confidence signal when nothing was
-// enforced. It returns ok=false when no finding carries a usable signal type.
-func primaryFinding(findings []GuardFinding) (label string, score float64, ok bool) {
-	chosen := selectPrimaryFinding(findings)
-	if chosen == nil || chosen.Signal == nil {
+// the Security Engine metric. It returns ok=false when no finding carries a
+// usable signal type.
+func primaryFinding(findings []GuardFinding, status string) (label string, score float64, ok bool) {
+	chosen := selectPrimaryFinding(findings, status)
+	if chosen == nil {
 		return "", 0, false
 	}
 	return chosen.Signal.Type, chosen.Signal.Confidence, true
 }
 
-// selectPrimaryFinding returns the enforced finding with the highest
-// confidence, or the highest-confidence signal when nothing was enforced.
-func selectPrimaryFinding(findings []GuardFinding) *GuardFinding {
-	var enforced, any *GuardFinding
+// selectPrimaryFinding returns the finding that explains status: the highest
+// findingRank, then the highest confidence, then the first. It is nil when no
+// finding can explain it.
+func selectPrimaryFinding(findings []GuardFinding, status string) *GuardFinding {
+	var primary *GuardFinding
+	best := rankNone
 	for i := range findings {
 		f := &findings[i]
-		if f.Signal == nil || f.Signal.Type == "" {
+		rank := rankFinding(f, status)
+		if rank == rankNone || rank < best {
 			continue
 		}
-		if any == nil || f.Signal.Confidence > any.Signal.Confidence {
-			any = f
-		}
-		if f.Outcome != nil && f.Outcome.Action != "" {
-			if enforced == nil || f.Signal.Confidence > enforced.Signal.Confidence {
-				enforced = f
-			}
+		if rank > best || f.Signal.Confidence > primary.Signal.Confidence {
+			primary, best = f, rank
 		}
 	}
-	if enforced != nil {
-		return enforced
+	return primary
+}
+
+// findingRank orders findings by how well they explain a decision.
+type findingRank int
+
+const (
+	rankNone findingRank = iota
+	rankNotRunOther
+	rankSignal
+	rankOther
+	rankNotRunDecided
+	rankDecided
+)
+
+// rankFinding ranks a finding whose action is status above the rest, so a
+// control in report never explains a block another one made. A control that did
+// not run counts only when it took an action: TrustGuard refuses content it
+// could not inspect with such a finding, and nothing else explains that block.
+func rankFinding(f *GuardFinding, status string) findingRank {
+	if f.Signal == nil || f.Signal.Type == "" {
+		return rankNone
 	}
-	return any
+	action := ""
+	if f.Outcome != nil {
+		action = f.Outcome.Action
+	}
+	decided := action != "" && action == status
+	switch {
+	case f.NotExecuted && action == "":
+		return rankNone
+	case f.NotExecuted && decided:
+		return rankNotRunDecided
+	case f.NotExecuted:
+		return rankNotRunOther
+	case decided:
+		return rankDecided
+	case action != "":
+		return rankOther
+	default:
+		return rankSignal
+	}
 }

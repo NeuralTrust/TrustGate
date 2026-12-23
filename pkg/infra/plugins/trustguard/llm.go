@@ -16,6 +16,7 @@ package trustguard
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
@@ -134,6 +135,12 @@ func guardChatMessage(msg adapter.CanonicalMessage) map[string]any {
 	if msg.ToolCallID != "" {
 		m["tool_call_id"] = msg.ToolCallID
 	}
+	if msg.ToolError {
+		m["is_error"] = true
+	}
+	if msg.AddedByGateway {
+		m["added_by"] = "gateway"
+	}
 	return m
 }
 
@@ -195,6 +202,15 @@ func joinedTransformedMessages(payload map[string]any) (string, bool) {
 		return "", false
 	}
 	return strings.Join(parts, "\n"), true
+}
+
+// requestHasInspectableContent reports whether a request carries text or tool
+// calls: a history whose calls returned nothing still has the calls to inspect.
+func requestHasInspectableContent(creq *adapter.CanonicalRequest) bool {
+	return strings.TrimSpace(creq.System) != "" ||
+		slices.ContainsFunc(creq.Messages, func(m adapter.CanonicalMessage) bool {
+			return len(m.ToolCalls) > 0 || strings.TrimSpace(m.Content) != ""
+		})
 }
 
 func responseHasInspectableContent(cresp *adapter.CanonicalResponse) bool {

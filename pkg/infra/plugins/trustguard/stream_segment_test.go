@@ -258,13 +258,13 @@ func TestSegmentVerdicts(t *testing.T) {
 
 // wantPolicyBlock is the block verdict whose body is the buffered refusal.
 func wantPolicyBlock(resp GuardResponse) appplugins.SegmentVerdict {
-	message := clientBlockMessage(&resp)
+	refusal := blockError(&resp, directionOutput)
 	return appplugins.SegmentVerdict{
 		Block:     true,
 		Type:      typeBlocked,
-		Message:   message,
-		Body:      blockBody(&resp, message, directionOutput),
-		ErrorCode: blockErrorCode(&resp),
+		Message:   refusal.Message,
+		Body:      refusal.Body,
+		ErrorCode: refusal.ErrorCode,
 	}
 }
 

@@ -125,10 +125,18 @@ func TestLBGroups_FailingMemberLeavesTheGroup(t *testing.T) {
 		}
 	}
 
-	send(10)
-	ejectedAfter, _, other := countByMember(stub.paths())
-	require.Positive(t, ejectedAfter, "the failing member was tried")
-	require.Zero(t, other)
+	// The breaker counts one failure a request, however many times the request
+	// retries the member, and which member a request tries first is random.
+	for sent, failed := 0, 0; failed < breakerFailureThreshold; sent++ {
+		require.Less(t, sent, 100, "the failing member is tried until it is ejected")
+		stub.reset()
+		send(1)
+		east, _, other := countByMember(stub.paths())
+		require.Zero(t, other)
+		if east > 0 {
+			failed++
+		}
+	}
 
 	stub.reset()
 	send(10)

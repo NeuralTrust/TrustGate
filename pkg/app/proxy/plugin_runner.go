@@ -62,7 +62,7 @@ func (f *forwarder) runPreRequest(
 	})
 	if err != nil {
 		if pe, ok := appplugins.AsPluginError(err); ok {
-			return applyPlanRateLimitDialect(req, pluginErrorResult(pe)), nil
+			return clientErrorResult(req, pe), nil
 		}
 		return nil, err
 	}
@@ -512,6 +512,16 @@ func drainStream(stream iter.Seq2[[]byte, error]) {
 	for range stream {
 		break
 	}
+}
+
+// clientErrorResult is pluginErrorResult in the dialect the caller of req reads.
+// A native Bedrock body stays flat: the handler wraps it in the AWS envelope.
+func clientErrorResult(req *infracontext.RequestContext, pe *appplugins.PluginError) *ForwardResult {
+	result := pluginErrorResult(pe)
+	if pe.ClientEnvelope && req != nil && !req.IsBedrockNative() {
+		result.Body = adapter.AddErrorEnvelope(sourceFormatFromRequest(req), result.StatusCode, pe.Message, result.ErrorCode, result.Body)
+	}
+	return applyPlanRateLimitDialect(req, result)
 }
 
 func pluginErrorResult(pe *appplugins.PluginError) *ForwardResult {

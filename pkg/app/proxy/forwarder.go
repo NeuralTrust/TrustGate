@@ -1116,7 +1116,7 @@ func (f *forwarder) memberPriceRefusal(
 
 func memberPriceRejection(dto *forwardRequestDTO, err error) failoverState {
 	if pe, ok := appplugins.AsPluginError(err); ok {
-		return keptRejection(dto, nil, applyPlanRateLimitDialect(dto.request, pluginErrorResult(pe)))
+		return keptRejection(dto, nil, clientErrorResult(dto.request, pe))
 	}
 	return keptAttempt(dto, nil, nil, err)
 }
@@ -1484,7 +1484,7 @@ func (f *forwarder) finalizeStream(
 	outcome, pe := f.runPreResponseGated(ctx, dto.policies, dto.plan, dto.request, pluginResp)
 	if pe != nil {
 		f.drainAsync(providerResp.Stream)
-		return applyPlanRateLimitDialect(dto.request, pluginErrorResult(pe))
+		return clientErrorResult(dto.request, pe)
 	}
 	if outcome != nil && outcome.ShortCircuit {
 		f.drainAsync(providerResp.Stream)
@@ -1500,7 +1500,7 @@ func (f *forwarder) finalizeStream(
 		if pe != nil {
 			f.drainAsync(remaining)
 			retimeSpanAtHeadRefusal(span, startedAt)
-			return applyPlanRateLimitDialect(dto.request, pluginErrorResult(pe))
+			return clientErrorResult(dto.request, pe)
 		}
 		stream = remaining
 		cutBarrier = guard.cutBarrier
@@ -1733,7 +1733,7 @@ func (f *forwarder) finalizeBodyGated(
 	mergeBufferedResponse(pluginResp, providerResp)
 	outcome, pe := f.runPreResponseGated(ctx, dto.policies, dto.plan, dto.request, pluginResp)
 	if pe != nil {
-		return applyPlanRateLimitDialect(dto.request, pluginErrorResult(pe)), pe
+		return clientErrorResult(dto.request, pe), pe
 	}
 	native := dto.request.IsBedrockNative()
 	// A native Bedrock answer is relayed as AWS sent it: a plugin that changed

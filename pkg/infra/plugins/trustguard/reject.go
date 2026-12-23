@@ -36,13 +36,47 @@ var signalCodes = map[string]errcode.Code{
 	"toxicity":         errcode.ToxicContent,
 }
 
-// blockErrorCode is the code of a block: the one the primary finding's signal
-// names, the same finding the body's reason comes from.
-func blockErrorCode(resp *GuardResponse) errcode.Code {
-	if resp == nil {
-		return errcode.PolicyBlocked
+const evidenceReason = "reason"
+
+// clientReasonPlugins are the controls whose evidence reason is written for the
+// caller and becomes the block's message. It is a list and not every control
+// because the others put asset names and internal codes there, and an LLM route
+// answers the end user of an application.
+var clientReasonPlugins = map[string]struct{}{
+	"runaway_execution": {},
+}
+
+// clientReason returns the reason finding gives the caller when its control ran,
+// took the action status and is in clientReasonPlugins; otherwise "".
+func clientReason(finding *GuardFinding, status string) string {
+	if finding.NotExecuted || finding.Source == nil || finding.Outcome == nil || finding.Outcome.Action != status {
+		return ""
 	}
-	finding := selectPrimaryFinding(resp.Findings)
+	if _, ok := clientReasonPlugins[finding.Source.Plugin]; !ok {
+		return ""
+	}
+	text, _ := finding.Evidence[evidenceReason].(string)
+	return strings.TrimSpace(text)
+}
+
+// blockFinding is the finding a block's message, reason and code come from: the
+// first that carries a reason for the caller, returned with it, else the
+// primary one.
+func blockFinding(resp *GuardResponse) (finding *GuardFinding, reason string) {
+	if resp == nil {
+		return nil, ""
+	}
+	for i := range resp.Findings {
+		if text := clientReason(&resp.Findings[i], resp.Status); text != "" {
+			return &resp.Findings[i], text
+		}
+	}
+	return selectPrimaryFinding(resp.Findings, resp.Status), ""
+}
+
+// blockErrorCode is the code of a block explained by finding: the one its
+// signal names.
+func blockErrorCode(finding *GuardFinding) errcode.Code {
 	if finding == nil || finding.Signal == nil {
 		return errcode.PolicyBlocked
 	}
@@ -62,13 +96,15 @@ const rateLimitMessage = "rate limit exceeded"
 // which leg of the exchange was blocked; it travels in the body so an
 // integrator can tell a blocked prompt from a blocked completion.
 func blockError(resp *GuardResponse, direction string) *appplugins.PluginError {
-	message := clientBlockMessage(resp)
+	finding, callerReason := blockFinding(resp)
+	message := clientBlockMessage(finding, callerReason)
 	return &appplugins.PluginError{
-		StatusCode: http.StatusForbidden,
-		Type:       typeBlocked,
-		Message:    message,
-		Body:       blockBody(resp, message, direction),
-		ErrorCode:  blockErrorCode(resp),
+		StatusCode:     http.StatusForbidden,
+		Type:           typeBlocked,
+		Message:        message,
+		Body:           blockBody(resp, finding, message, direction),
+		ErrorCode:      blockErrorCode(finding),
+		ClientEnvelope: callerReason != "",
 	}
 }
 
@@ -102,10 +138,7 @@ func rateLimitBody(raw []byte) []byte {
 	return body
 }
 
-func blockBody(resp *GuardResponse, message, direction string) []byte {
-	if message == "" {
-		message = blockMessage
-	}
+func blockBody(resp *GuardResponse, finding *GuardFinding, message, direction string) []byte {
 	body := struct {
 		Status       string `json:"status"`
 		Message      string `json:"message"`
@@ -131,15 +164,15 @@ func blockBody(resp *GuardResponse, message, direction string) []byte {
 		}
 		body.TraceID = resp.TraceID
 		body.RequestID = resp.RequestID
-		if finding := selectPrimaryFinding(resp.Findings); finding != nil {
-			if finding.Signal != nil {
-				body.Reason = finding.Signal.Type
-			}
-			if finding.Source != nil {
-				body.Plugin = finding.Source.Plugin
-				body.DetectorName = finding.Source.DetectorName
-				body.GateName = finding.Source.GateName
-			}
+	}
+	if finding != nil {
+		if finding.Signal != nil {
+			body.Reason = finding.Signal.Type
+		}
+		if finding.Source != nil {
+			body.Plugin = finding.Source.Plugin
+			body.DetectorName = finding.Source.DetectorName
+			body.GateName = finding.Source.GateName
 		}
 	}
 	raw, err := json.Marshal(body)
@@ -149,11 +182,10 @@ func blockBody(resp *GuardResponse, message, direction string) []byte {
 	return raw
 }
 
-func clientBlockMessage(resp *GuardResponse) string {
-	if resp == nil {
-		return blockMessage
+func clientBlockMessage(finding *GuardFinding, callerReason string) string {
+	if callerReason != "" {
+		return callerReason
 	}
-	finding := selectPrimaryFinding(resp.Findings)
 	if finding == nil {
 		return blockMessage
 	}

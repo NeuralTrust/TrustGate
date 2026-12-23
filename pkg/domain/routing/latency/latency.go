@@ -49,12 +49,20 @@ const (
 // Config tunes the lowest-latency strategy. Window is the half-life of the
 // moving average; TolerancePct is how far behind the fastest route a route may
 // be and still share traffic; ExplorationPct is the share of requests sent to
-// routes outside that band or with stale data so they are measured again.
+// routes outside that band or with stale data so they are measured again. A
+// route outside the band also takes one request whenever it has gone
+// RemeasureAfter without a measurement, however little traffic the pool gets.
 type Config struct {
 	Metric         Metric
 	Window         time.Duration
 	TolerancePct   float64
 	ExplorationPct float64
+}
+
+// RemeasureAfter is how long a route outside the band goes without a
+// measurement before it takes the next request: a tenth of Window.
+func (c Config) RemeasureAfter() time.Duration {
+	return c.Window / 10
 }
 
 // DefaultConfig is the configuration used when an Application sets none.

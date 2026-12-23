@@ -69,8 +69,8 @@ func transformedInput(payload map[string]any) (string, bool) {
 
 // requestParts returns the ordered text segments TrustGate sends to TrustGuard:
 // the system prompt (when non-empty) followed by each non-empty message content.
-// joinRequestText and applyMaskedRequest must build this list identically so the
-// masked result maps back to the exact segments that were inspected.
+// applyMaskedRequest must walk them identically so the masked result maps back
+// to the exact segments that were inspected.
 func requestParts(creq *adapter.CanonicalRequest) []string {
 	parts := make([]string, 0, len(creq.Messages)+1)
 	if strings.TrimSpace(creq.System) != "" {
@@ -82,10 +82,6 @@ func requestParts(creq *adapter.CanonicalRequest) []string {
 		}
 	}
 	return parts
-}
-
-func joinRequestText(creq *adapter.CanonicalRequest) string {
-	return strings.Join(requestParts(creq), "\n")
 }
 
 // rewriteRequest re-encodes the request in full once the mask changes its
@@ -198,7 +194,7 @@ func rewriteResponseFromPayload(reg *adapter.Registry, format adapter.Format, cr
 }
 
 // applyMaskedRequest writes the masked text back into the same segments that
-// joinRequestText concatenated, for a guard that answers with the legacy
+// requestParts lists, for a guard that answers with the legacy
 // "input" string. It relies on the mask keeping the original line count, which
 // a multi-line secret breaks; applyTransformedMessages is the primary path. A
 // line-count mismatch means the mapping is ambiguous, so it fails rather than
