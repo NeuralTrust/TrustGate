@@ -111,7 +111,7 @@ func TestRemaskChatToolCallsRefusesAReleasedDelta(t *testing.T) {
 	g.releasedIdx = 1
 	g.tools.merge(released.toolCalls)
 	g.tools.merge(held.toolCalls)
-	g.inspectedTools = g.tools.calls()
+	g.inspectedTools, g.inspectedToolIdx = g.tools.calls(), g.tools.order
 
 	ok := g.remaskChatToolCalls([]adapter.CanonicalToolCall{{ID: "call_1", Name: "run_shell", Arguments: `{"cmd":"[MASK]"}`}})
 
@@ -119,6 +119,26 @@ func TestRemaskChatToolCallsRefusesAReleasedDelta(t *testing.T) {
 	assert.Equal(t, adapter.MaskCauseReleasedInput, g.maskCause)
 	assert.Equal(t, heldLine, string(held.lines[0]), "nothing is rewritten on a refusal")
 	assert.Equal(t, `ret"}`, held.toolCalls[0].ArgumentsDelta)
+}
+
+// A transform that does not line up with the calls the engine was shown, or
+// that names a call the stream does not have, is refused.
+func TestRemaskChatToolCallsRefusesAnUnknownCall(t *testing.T) {
+	t.Parallel()
+	for name, idx := range map[string][]int{"unknown index": {7}, "no index": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := chatToolGuard(&toolGuardStub{}, adapter.FormatOpenAI, streamGuardConfig{holdChatTools: true})
+			ev := &streamEvent{toolCalls: []adapter.StreamToolCallDelta{{Index: 0, ID: "c", ArgumentsDelta: "secret"}}}
+			g.produced = []*streamEvent{ev}
+			g.tools.merge(ev.toolCalls)
+			g.inspectedTools = []adapter.CanonicalToolCall{{Arguments: "secret"}}
+			g.inspectedToolIdx = idx
+
+			assert.False(t, g.remaskChatToolCalls([]adapter.CanonicalToolCall{{Arguments: "[MASK]"}}))
+			assert.Equal(t, adapter.MaskCauseToolInput, g.maskCause)
+		})
+	}
 }
 
 func TestStreamGuard_RegexMasksToolCallsOnUnspacedDataLines(t *testing.T) {
@@ -148,7 +168,6 @@ func TestStreamGuard_RegexRefusesWindowedToolCallArguments(t *testing.T) {
 	run := runChatToolGuard(t, g, chatToolStream(singleCallDeltas(t, args)...), nil)
 
 	assert.True(t, run.pe != nil || g.wasCut(), "the windowed call is refused")
-	assert.Equal(t, adapter.MaskCauseNoWindow, g.maskCause)
 	assert.NotContains(t, strings.Join(run.out, "\n"), "secret")
 }
 

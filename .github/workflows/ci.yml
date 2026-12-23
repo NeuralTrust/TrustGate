@@ -12,6 +12,21 @@ permissions:
   contents: read
 
 jobs:
+  # A PR that only touches k8s/ or pipeline files runs no tests or builds:
+  # see the code-changed action in the shared workflows repository.
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.changed.outputs.code }}
+    steps:
+      - name: Code changed
+        id: changed
+        uses: NeuralTrust/workflows-oss/.github/actions/code-changed@v1.1.0
+
   license-check:
     name: License Headers
     runs-on: ubuntu-latest
@@ -27,7 +42,7 @@ jobs:
         run: make license-check
 
   unit-tests:
-    uses: NeuralTrust/workflows-oss/.github/workflows/tests.yml@v1.0.0
+    uses: NeuralTrust/workflows-oss/.github/workflows/tests.yml@v1.1.0
     # tests.yml's lint and test jobs both request contents: read + id-token: write.
     permissions:
       contents: read
@@ -46,6 +61,8 @@ jobs:
   # instead: shards balanced by scripts/ci/test-weights.txt, all of them
   # restoring the one GOCACHE that warm-go-cache.yml saves on develop.
   unit-tests-shards:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Test (go) ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -90,8 +107,9 @@ jobs:
           retention-days: 7
 
   coverage:
+    if: needs.changes.outputs.code == 'true'
     name: Coverage
-    needs: unit-tests-shards
+    needs: [changes, unit-tests-shards]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,6 +140,8 @@ jobs:
           retention-days: 7
 
   metrics-module:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Metrics Schema Module
     runs-on: ubuntu-latest
     steps:
@@ -154,6 +174,8 @@ jobs:
   # (scripts/ci/shard-tests.py, balanced by functional-weights.txt). Every shard
   # boots its own planes against its own Postgres and Redis.
   functional-tests-shards:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Functional Tests ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -258,6 +280,8 @@ jobs:
   # The Postgres-backed packages outside tests/functional itself. They share
   # one database, hence -p 1.
   functional-integration-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Functional Integration Tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -361,8 +385,8 @@ jobs:
   # Stable name for branch protection and the tools that look for it: the jobs above carry the work.
   functional-tests:
     name: Functional Tests
-    needs: [functional-tests-shards, functional-integration-tests]
-    if: always()
+    needs: [changes, functional-tests-shards, functional-integration-tests]
+    if: ${{ (always()) && needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Require every functional job
@@ -371,6 +395,8 @@ jobs:
           test "${{ needs.functional-integration-tests.result }}" = "success"
 
   openapi-drift:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: OpenAPI Drift
     runs-on: ubuntu-latest
     steps:
@@ -406,7 +432,7 @@ jobs:
         run: bash .github/scripts/next-metrics-version.test.sh
 
   security:
-    uses: NeuralTrust/workflows-oss/.github/workflows/sast.yml@v1.0.0
+    uses: NeuralTrust/workflows-oss/.github/workflows/sast.yml@v1.1.0
     # sast.yml's trivy job inherits these and posts the findings PR comment.
     permissions:
       contents: read
@@ -440,7 +466,7 @@ jobs:
             --tag agentgateway:scan .
 
       - name: Install Trivy
-        uses: NeuralTrust/workflows-oss/.github/actions/install-trivy@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/install-trivy@v1.1.0
 
       - name: Scan
         run: |

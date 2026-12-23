@@ -199,20 +199,23 @@ func (g *streamGuard) remaskChatToolCalls(transformed []adapter.CanonicalToolCal
 	if !g.chatTools() {
 		return g.cannotMask(adapter.MaskCauseToolInput)
 	}
-	current := g.tools.calls()
 	inspected := g.inspectedTools
-	if len(transformed) != len(inspected) || len(current) != len(inspected) {
+	if len(transformed) != len(inspected) || len(g.inspectedToolIdx) != len(inspected) {
 		return g.cannotMask(adapter.MaskCauseToolInput)
 	}
 	replacements := make(map[int]string)
 	for i := range inspected {
+		call := g.tools.byIdx[g.inspectedToolIdx[i]]
+		if call == nil {
+			return g.cannotMask(adapter.MaskCauseToolInput)
+		}
 		if transformed[i].Arguments == inspected[i].Arguments {
 			continue
 		}
-		if inspected[i].Arguments != current[i].Arguments {
+		if inspected[i].Arguments != call.Arguments {
 			return g.cannotMask(adapter.MaskCauseNoWindow)
 		}
-		replacements[g.tools.order[i]] = transformed[i].Arguments
+		replacements[g.inspectedToolIdx[i]] = transformed[i].Arguments
 	}
 	if len(replacements) == 0 {
 		return true
@@ -267,7 +270,7 @@ func (g *streamGuard) remaskChatToolCalls(transformed []adapter.CanonicalToolCal
 	for _, ev := range g.produced {
 		g.tools.merge(ev.toolCalls)
 	}
-	g.inspectedTools = nil
+	g.inspectedTools, g.inspectedToolIdx = nil, nil
 	return true
 }
 
