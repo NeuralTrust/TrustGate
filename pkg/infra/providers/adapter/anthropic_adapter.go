@@ -350,7 +350,7 @@ func decodeAnthropicMessageContent(role string, content json.RawMessage) []Canon
 			case "tool_result":
 				content := anthropicToolResultText(b.Content)
 				if b.IsError && content != "" {
-					content = "error: " + content
+					content = toolErrorPrefix + content
 				}
 				cache := anthropicCacheBreakpoint(b.CacheControl)
 				if cache != nil {
@@ -359,6 +359,7 @@ func decodeAnthropicMessageContent(role string, content json.RawMessage) []Canon
 				toolMessages = append(toolMessages, CanonicalMessage{
 					Role:       "tool",
 					ToolCallID: b.ToolUseID,
+					ToolError:  b.IsError,
 					Content:    content,
 					Cache:      cache,
 				})

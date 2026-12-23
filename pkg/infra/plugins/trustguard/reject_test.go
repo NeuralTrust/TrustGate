@@ -42,7 +42,7 @@ func TestBlockBodyOmitsFindingsFromClientResponse(t *testing.T) {
 		RequestID: "req-1",
 	}
 	wantMessage := "Request blocked by security policy: jailbreak (Jailbreak detector)."
-	raw := blockBody(resp, clientBlockMessage(resp), directionInput)
+	raw := blockError(resp, directionInput).Body
 
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil {
@@ -114,7 +114,7 @@ func TestBlockBodyIncludesGateName(t *testing.T) {
 			Outcome: &GuardFindingOutcome{Action: "block"},
 		}},
 	}
-	raw := blockBody(resp, clientBlockMessage(resp), directionInput)
+	raw := blockError(resp, directionInput).Body
 
 	var body struct {
 		Type     string `json:"type"`
@@ -150,7 +150,7 @@ func TestBlockBodyCopiesOnlyBlockOrAsk(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			raw := blockBody(&GuardResponse{Status: tc.status}, blockMessage, directionInput)
+			raw := blockError(&GuardResponse{Status: tc.status}, directionInput).Body
 			var body struct {
 				Status string `json:"status"`
 			}
@@ -167,10 +167,7 @@ func TestBlockBodyCopiesOnlyBlockOrAsk(t *testing.T) {
 func TestClientBlockMessageFallsBackWithoutFindings(t *testing.T) {
 	t.Parallel()
 
-	if got := clientBlockMessage(nil); got != blockMessage {
-		t.Fatalf("nil resp message = %q, want %q", got, blockMessage)
-	}
-	if got := clientBlockMessage(&GuardResponse{Status: statusBlock}); got != blockMessage {
+	if got := blockError(&GuardResponse{Status: statusBlock}, directionInput).Message; got != blockMessage {
 		t.Fatalf("empty findings message = %q, want %q", got, blockMessage)
 	}
 }
@@ -240,7 +237,7 @@ func TestBlockBodyCarriesDirection(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			raw := blockBody(resp, clientBlockMessage(resp), tt.direction)
+			raw := blockError(resp, tt.direction).Body
 			if got := blockDirectionOf(t, raw); got != tt.want {
 				t.Fatalf("direction = %q, want %q in %s", got, tt.want, raw)
 			}

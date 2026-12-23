@@ -477,12 +477,14 @@ func converseMessageToCanonical(m ConverseMessage) []CanonicalMessage {
 		switch {
 		case b.ToolResult != nil:
 			content := converseToolResultText(b.ToolResult.Content)
-			if b.ToolResult.Status == "error" && content != "" {
-				content = "error: " + content
+			failed := b.ToolResult.Status == "error"
+			if failed && content != "" {
+				content = toolErrorPrefix + content
 			}
 			out = append(out, CanonicalMessage{
 				Role:       "tool",
 				ToolCallID: b.ToolResult.ToolUseID,
+				ToolError:  failed,
 				Content:    content,
 			})
 			at := len(out) - 1

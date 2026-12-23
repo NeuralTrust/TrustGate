@@ -37,6 +37,7 @@ const (
 const (
 	roleUser      = "user"
 	roleAssistant = "assistant"
+	roleTool      = "tool"
 
 	invocationMetricsKey = "amazon-bedrock-invocationMetrics"
 )

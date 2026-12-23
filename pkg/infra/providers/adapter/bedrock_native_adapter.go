@@ -601,9 +601,63 @@ func (a *BedrockNativeAdapter) DecodeRequest(body []byte) (*CanonicalRequest, er
 		cr.Messages[i].Thinking = nil
 	}
 	if extra := leftoverText(body, requestParts(cr)); extra != "" {
-		cr.Messages = append(cr.Messages, CanonicalMessage{Role: roleUser, Content: extra})
+		cr.Messages = append(cr.Messages, CanonicalMessage{Role: roleUser, Content: extra, AddedByGateway: !mayHoldAnswer(body)})
 	}
 	return cr, nil
+}
+
+// mayHoldAnswer reports whether the client's turns after the last assistant one
+// hold a block other than text, tool results and cache points, such as a
+// guardContent. The strings of that block are in the leftover text and may be
+// what the user answered, so the message that carries them is not marked as the
+// gateway's.
+func mayHoldAnswer(body []byte) bool {
+	var req struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content unmodelledBlock `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return true
+	}
+	for _, m := range slices.Backward(req.Messages) {
+		if m.Role == roleAssistant {
+			return false
+		}
+		if m.Role != roleTool && bool(m.Content) {
+			return true
+		}
+	}
+	return false
+}
+
+// unmodelledBlock is whether a message's content has a block other than text,
+// tool results, in Converse's or Anthropic's shape, and cache points. It keeps
+// none of the content.
+type unmodelledBlock bool
+
+// UnmarshalJSON never fails: a string is text, and content that is neither a
+// string nor a list of blocks is true.
+func (u *unmodelledBlock) UnmarshalJSON(content []byte) error {
+	var blocks []struct {
+		Type       string           `json:"type"`
+		Text       *json.RawMessage `json:"text"`
+		ToolResult *struct{}        `json:"toolResult"`
+		CachePoint *struct{}        `json:"cachePoint"`
+	}
+	if json.Unmarshal(content, &blocks) != nil {
+		*u = content[0] != '"'
+		return nil
+	}
+	*u = false
+	for _, b := range blocks {
+		text := b.Text != nil && (b.Type == "" || b.Type == "text")
+		if !text && b.Type != "tool_result" && b.ToolResult == nil && b.CachePoint == nil {
+			*u = true
+		}
+	}
+	return nil
 }
 
 // modelledRequest is the request as the family decoders read it, without the
@@ -748,10 +802,17 @@ func argumentStrings(arguments string) []string {
 	return out
 }
 
+// requestText is the text a plugin reads in cr. It skips a message with neither
+// text nor calls, such as an image alone: re-encoding drops it or merges it into
+// the next user turn, and the two views a mask is derived from have to line up.
+// An empty tool result stays a message of its own, so it keeps its line.
 func requestText(cr *CanonicalRequest) string {
 	var sb strings.Builder
 	sb.WriteString(cr.System)
 	for _, m := range cr.Messages {
+		if m.Content == "" && m.Role != roleTool && len(m.ToolCalls) == 0 {
+			continue
+		}
 		sb.WriteByte('\n')
 		sb.WriteString(m.Content)
 		for _, tc := range m.ToolCalls {

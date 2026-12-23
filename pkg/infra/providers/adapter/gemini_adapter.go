@@ -219,6 +219,22 @@ type geminiFuncResponse struct {
 	Response map[string]interface{} `json:"response,omitempty"`
 }
 
+// failed reports whether the result carries error details: Gemini has no flag
+// and defines the response's "error" key for them. Tools that always fill the
+// key leave it empty on success.
+func (r *geminiFuncResponse) failed() bool {
+	details := r.Response["error"]
+	switch v := details.(type) {
+	case string:
+		return strings.TrimSpace(v) != ""
+	case map[string]any:
+		return len(v) > 0
+	case []any:
+		return len(v) > 0
+	}
+	return details != nil && details != false && details != 0.0
+}
+
 // Gemini bypass for replayed functionCalls lacking canonical thoughtSignature support (ENG-1627).
 const geminiSkipThoughtSignature = "skip_thought_signature_validator"
 
@@ -528,6 +544,7 @@ func (a *GeminiAdapter) DecodeRequest(body []byte) (*CanonicalRequest, error) {
 				toolResults = append(toolResults, CanonicalMessage{
 					Role:       "tool",
 					ToolCallID: pending.resolve(p.FunctionResponse),
+					ToolError:  p.FunctionResponse.failed(),
 					Content:    string(resp),
 				})
 			}
@@ -539,7 +556,11 @@ func (a *GeminiAdapter) DecodeRequest(body []byte) (*CanonicalRequest, error) {
 				ToolCalls: toolCalls,
 				Images:    images,
 			})
-		} else if len(textParts) > 0 || len(images) > 0 || len(documents) > 0 {
+			cr.Messages = append(cr.Messages, toolResults...)
+			continue
+		}
+		cr.Messages = append(cr.Messages, toolResults...)
+		if len(textParts) > 0 || len(images) > 0 || len(documents) > 0 {
 			// An image-only turn (no text part at all) must still produce a
 			// message, or its inlineData/fileData parts vanish entirely (RUN-1678).
 			cr.Messages = append(cr.Messages, CanonicalMessage{
@@ -550,7 +571,6 @@ func (a *GeminiAdapter) DecodeRequest(body []byte) (*CanonicalRequest, error) {
 				DocumentsFirst: documentsFirst,
 			})
 		}
-		cr.Messages = append(cr.Messages, toolResults...)
 	}
 
 	if gc := req.GenerationConfig; gc != nil {

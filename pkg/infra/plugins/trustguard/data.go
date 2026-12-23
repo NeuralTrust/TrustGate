@@ -217,6 +217,9 @@ type GuardFinding struct {
 	Signal   *GuardFindingSignal  `json:"signal,omitempty"`
 	Outcome  *GuardFindingOutcome `json:"outcome,omitempty"`
 	Evidence map[string]any       `json:"evidence,omitempty"`
+	// NotExecuted marks a control that did not run. Its evidence reason is then
+	// an internal code.
+	NotExecuted bool `json:"not_executed,omitempty"`
 }
 
 type guardData struct {
@@ -439,12 +442,13 @@ func primaryFinding(findings []GuardFinding) (label string, score float64, ok bo
 }
 
 // selectPrimaryFinding returns the enforced finding with the highest
-// confidence, or the highest-confidence signal when nothing was enforced.
+// confidence, or the highest-confidence signal when nothing was enforced. A
+// control that did not run detected nothing, so it is never the primary one.
 func selectPrimaryFinding(findings []GuardFinding) *GuardFinding {
 	var enforced, any *GuardFinding
 	for i := range findings {
 		f := &findings[i]
-		if f.Signal == nil || f.Signal.Type == "" {
+		if f.NotExecuted || f.Signal == nil || f.Signal.Type == "" {
 			continue
 		}
 		if any == nil || f.Signal.Confidence > any.Signal.Confidence {
