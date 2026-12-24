@@ -106,6 +106,7 @@ type trustGuardGuardCapture struct {
 	Direction  string                  `json:"direction"`
 	Protocol   string                  `json:"protocol"`
 	GatewayID  string                  `json:"gateway_id"`
+	SessionID  string                  `json:"session_id"`
 	ConsumerID string                  `json:"consumer_id"`
 	Attributes trustGuardAttributesCap `json:"attributes"`
 }
@@ -331,6 +332,19 @@ func (s *trustGuardStub) lastToken() trustGuardTokenCapture {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lastTokenReq
+}
+
+// GuardsForGateway returns every capture whose gateway_id matches, in order.
+func (s *trustGuardStub) GuardsForGateway(gatewayID string) []trustGuardGuardCapture {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []trustGuardGuardCapture
+	for _, c := range s.guardCaptures {
+		if c.GatewayID == gatewayID {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // LastGuardForGateway returns the last capture whose gateway_id matches, so an

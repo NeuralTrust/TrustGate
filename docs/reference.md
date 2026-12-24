@@ -105,8 +105,21 @@ ingress-nginx, `session_id` is dropped unless `enable-underscores-in-headers` is
 `"true"`. On APIs other than OpenAI Responses a generated id stands for one
 stateless request: it is echoed but hidden from telemetry and the session store.
 
-MCP tool calls carry no session id to TrustGuard, and `X-Session-Id` is ignored
-on MCP. `Mcp-Session-Id` is recorded in telemetry only.
+An MCP `tools/call` carries to TrustGuard, on the request and the response, the
+conversation id its client sends. The first valid value wins: `params._meta`
+`ai.neuraltrust/sessionId`; the `X-Session-Id` header; then the `_meta` keys MCP
+clients already send: `openai/session` (ChatGPT), `session_id` inside
+`x-codex-turn-metadata` (Codex), `antigravity.google/root_conversation_id` and
+`antigravity.google/conversation_id` (Antigravity). A subagent's calls belong to
+the conversation that started it. An id is at most 256 letters, digits and
+`._:-/+=`; any other value is ignored and the call goes on. The calls of a Code
+Mode program carry the id of the request that ran it.
+
+A client that sends none of these has no session: the gateway never generates one
+on MCP. Claude Code and Cursor send none today. `session_config.enabled: false`
+turns this off too; the rest of `session_config` does not apply to MCP.
+TrustGate's own telemetry does not record this id. `Mcp-Session-Id` names a
+connection, not a conversation: it is recorded in telemetry only.
 
 ## Pricing and cost
 
