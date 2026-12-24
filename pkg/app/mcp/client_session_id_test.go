@@ -15,6 +15,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -26,14 +27,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	appgateway "github.com/NeuralTrust/TrustGate/pkg/app/gateway"
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
+	ratelimitapp "github.com/NeuralTrust/TrustGate/pkg/app/ratelimit"
+	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	gatewaydomain "github.com/NeuralTrust/TrustGate/pkg/domain/gateway"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics/events"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/trustguard"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/trace"
 )
 
 const (
@@ -348,6 +354,93 @@ func TestToolsCall_TellsTrustGuardTheClientsSession(t *testing.T) {
 			}
 		}
 	}
+}
+
+// refusingLimiter refuses every call as over the gateway's limit.
+type refusingLimiter struct{}
+
+func (refusingLimiter) Check(context.Context, ids.GatewayID) error { return &ratelimitapp.Exceeded{} }
+
+// The gateway records the session of every call it takes, whoever answers it
+// and even when a policy blocks it, but not of one the rate limit refuses.
+func TestToolsCall_RecordsTheSessionWhateverTheOutcome(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		blocked   bool
+		limiter   ratelimitapp.Checker
+		tool      func(w codeWorld) string
+		arguments string
+		wantCode  int64
+		want      string
+	}{
+		"blocked by a policy": {
+			blocked:   true,
+			tool:      func(w codeWorld) string { return w.n("list_issues") },
+			arguments: `{"q":"open"}`,
+			wantCode:  CodePolicyBlocked,
+			want:      testSession,
+		},
+		"the gateway's own tool": {
+			tool:      func(codeWorld) string { return SearchToolName },
+			arguments: `{"query":"issues"}`,
+			want:      testSession,
+		},
+		"refused by the rate limit": {
+			limiter:   refusingLimiter{},
+			tool:      func(w codeWorld) string { return w.n("list_issues") },
+			arguments: `{"q":"open"}`,
+			wantCode:  CodeRateLimited,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newCodeWorld(t, stageExecutor{block: tt.blocked})
+			if tt.limiter != nil {
+				w.d.limiter = tt.limiter
+			}
+
+			_, err := w.d.Dispatch(w.ctx(gatewaydomain.MCPCodeModeOn), w.rc, "", "tools/call", sessionCall(tt.tool(w), tt.arguments))
+
+			if tt.wantCode == 0 {
+				require.NoError(t, err)
+			} else {
+				var rpcErr *RPCError
+				require.ErrorAs(t, err, &rpcErr)
+				require.Equal(t, tt.wantCode, rpcErr.Code)
+			}
+			assert.Equal(t, tt.want, w.rt.Metadata().SessionID)
+		})
+	}
+}
+
+func TestToolsCall_RecordsTheSessionOfACallToAnAgent(t *testing.T) {
+	t.Parallel()
+	w := newAgentWorld(t)
+	composer := newTestComposer(&fakeDialer{})
+	inventory, err := NewInventoryTool(composer.(SurfaceInventory), nil)
+	require.NoError(t, err)
+	d := NewRPCDispatcher(composer, NewPluginRunner(nil, nil), nil, nil, nil).
+		WithInventoryTool(inventory).
+		WithAgentTools(w.tools(t, stageExecutor{}, 0))
+	store := &appconsumer.RoutableConsumer{Consumer: consumerdomain.BuildStoreConsumer(w.gw)}
+
+	for _, tool := range []string{CallAgentToolName, GatewayCallToolName} {
+		t.Run(tool, func(t *testing.T) {
+			rt := trace.New("agent-call", trace.Metadata{Kind: events.KindMCP})
+
+			result, err := d.Dispatch(trace.NewContext(w.ctx("ana"), rt), store, "", "tools/call",
+				sessionCall(tool, `{"agent":"Research","message":"hi"}`))
+
+			require.NoError(t, err)
+			require.Contains(t, string(result.(json.RawMessage)), "Hello from the agent")
+			assert.Equal(t, testSession, rt.Metadata().SessionID)
+		})
+	}
+}
+
+func sessionCall(tool, arguments string) json.RawMessage {
+	return json.RawMessage(`{"name":"` + tool + `","arguments":` + arguments + `,"_meta":{"ai.neuraltrust/sessionId":"` + testSession + `"}}`)
 }
 
 func dispatchToolsCall(t *testing.T, w codeWorld, headers map[string][]string, params map[string]any) {

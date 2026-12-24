@@ -176,14 +176,14 @@ func (t *RequestTrace) SetConsumer(id, name string) {
 	t.mu.Unlock()
 }
 
-// SetSessionID records the conversation the client named. The id is cloned:
-// the trace is read after the request that carried it is over.
+// SetSessionID records the conversation the client named. The trace keeps id,
+// so it must not alias a request buffer.
 func (t *RequestTrace) SetSessionID(id string) {
 	if id == "" {
 		return
 	}
 	t.mu.Lock()
-	t.meta.SessionID = strings.Clone(id)
+	t.meta.SessionID = id
 	t.mu.Unlock()
 }
 
