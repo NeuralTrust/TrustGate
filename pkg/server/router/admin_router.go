@@ -405,8 +405,8 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 		configSync.Post("/revocations", interactiveOrService, r.deps.RevokeConfigSyncTokens.Handle)
 	}
 
-	// Routes that carry no gateway scope are console-only: a machine credential
-	// is bound to one gateway and has no business reading platform-wide data.
+	// Routes that carry no gateway scope refuse gateway-bound machine credentials;
+	// a tenant service token passes only where interactiveOrService is used.
 	interactive := r.deps.AdminAuthz.RequireInteractiveIdentity()
 	app.Get(ProvidersCatalog, r.deps.AdminAuth.Middleware(), interactiveOrService, r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyLLMStore), r.deps.ListProvidersCatalog.Handle)
 	app.Get(ModelsCatalogPath, r.deps.AdminAuth.Middleware(), interactiveOrService, r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyLLMStore), r.deps.AdminAuthz.RequireCatalogRegistryAccess(), r.deps.ListModelsCatalog.Handle)
