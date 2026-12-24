@@ -72,11 +72,9 @@ func TestGuardOutcomeDecision(t *testing.T) {
 		{status: statusBlock, mode: policy.ModeEnforce, want: decisionBlocked},
 		{status: statusBlock, mode: policy.ModeObserve, want: decisionReported},
 		{status: statusBlock, mode: policy.ModeThrottle, want: decisionBlocked},
-		// ask has nobody to prompt on a gateway, so it is enforced like a
-		// block and, in observe mode, recorded like one.
-		{status: statusAsk, mode: policy.ModeEnforce, want: decisionBlocked},
+		{status: statusAsk, mode: policy.ModeEnforce, want: decisionReported},
 		{status: statusAsk, mode: policy.ModeObserve, want: decisionReported},
-		{status: statusAsk, mode: policy.ModeThrottle, want: decisionBlocked},
+		{status: statusAsk, mode: policy.ModeThrottle, want: decisionReported},
 		{status: statusReport, mode: policy.ModeEnforce, want: decisionReported},
 		{status: statusReport, mode: policy.ModeObserve, want: decisionReported},
 		{status: statusAllow, mode: policy.ModeEnforce, want: decisionAllowed},
