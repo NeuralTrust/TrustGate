@@ -1196,3 +1196,34 @@ func TestAdaptRequest_SameWireCacheFieldsPassThroughUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, responses, out)
 }
+
+func TestAdaptResponse_ChatCompletionKeepsOrSynthesizesID(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+	converse := []byte(`{"output":{"message":{"role":"assistant","content":[{"text":"hi"}]}},"stopReason":"end_turn"}`)
+	ids := make(map[string]struct{})
+	for range 2 {
+		out, err := reg.AdaptResponseWithModel(converse, FormatOpenAI, FormatBedrock, "anthropic.claude-sonnet-4-6")
+		require.NoError(t, err)
+		var completion struct {
+			ID    string `json:"id"`
+			Model string `json:"model"`
+		}
+		require.NoError(t, json.Unmarshal(out, &completion))
+		require.True(t, strings.HasPrefix(completion.ID, "chatcmpl-"), completion.ID)
+		assert.Greater(t, len(completion.ID), len("chatcmpl-"))
+		assert.Equal(t, "anthropic.claude-sonnet-4-6", completion.Model)
+		ids[completion.ID] = struct{}{}
+	}
+	assert.Len(t, ids, 2)
+
+	anthropic := []byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn"}`)
+	out, err := reg.AdaptResponse(anthropic, FormatOpenAI, FormatAnthropic)
+	require.NoError(t, err)
+	var completion struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(out, &completion))
+	assert.Equal(t, "msg_1", completion.ID)
+}

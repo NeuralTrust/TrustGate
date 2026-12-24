@@ -29,6 +29,9 @@ func (fx storeFixture) storeModelsInput() appproxy.StoreModelsInput {
 	return appproxy.StoreModelsInput{Links: fx.data.StoreLinks(fx.authID), Data: fx.data}
 }
 
+var customGrant = storeGrant{name: "custom", level: levelGroup, priority: 1,
+	regs: []storeRegistry{{provider: "openai_compatible", def: "command-r7b-12-2024"}}}
+
 func newStoreModels() appproxy.StoreModels {
 	return appproxy.NewStoreModels(approuting.NewResolver(), workedCatalog)
 }
@@ -52,7 +55,9 @@ func TestStoreModels_ListIsTheUnionAfterSubstitution(t *testing.T) {
 		{name: "union with substitution", grants: []storeGrant{grantA, grantB, grantC, grantD},
 			want: []string{"gpt6", "opus-4.8", "opus-5.5"}},
 		{name: "union without a user link", grants: []storeGrant{grantA, grantB, grantC},
-			want: []string{"gpt-4.1", "gpt6", "opus-4.8", "opus-5.5"}},
+			want: []string{"gpt-4.1", "gpt-4o", "gpt6", "opus-4.8", "opus-5.5"}},
+		{name: "custom model default", grants: []storeGrant{customGrant},
+			want: []string{"command-r7b-12-2024"}},
 		{name: "no links", want: []string{}},
 	}
 	for _, tc := range cases {
@@ -90,7 +95,7 @@ func TestStoreModels_QueriesEachProviderListingOncePerRequest(t *testing.T) {
 
 	list, err := models.List(context.Background(), in)
 	require.NoError(t, err)
-	assert.Len(t, list.Data, 4)
+	assert.Len(t, list.Data, 5)
 	assert.Equal(t, map[string]int{"openai": 1, "anthropic": 1}, catalog.calls)
 
 	catalog.calls = map[string]int{}

@@ -139,3 +139,31 @@ func TestStripModel(t *testing.T) {
 		}
 	})
 }
+
+func TestStripBlankModel(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "empty model is removed", body: `{"model":"","messages":[]}`, want: `{"messages":[]}`},
+		{name: "blank model is removed", body: `{"model":" \t","messages":[]}`, want: `{"messages":[]}`},
+		{name: "named model is kept", body: `{"model":"gpt-4o","messages":[]}`, want: `{"model":"gpt-4o","messages":[]}`},
+		{name: "omitted model is untouched", body: `{"messages":[]}`, want: `{"messages":[]}`},
+		{name: "null model is kept", body: `{"model":null,"messages":[]}`, want: `{"model":null,"messages":[]}`},
+		{name: "non-string model is kept", body: `{"model":5,"messages":[]}`, want: `{"model":5,"messages":[]}`},
+		{name: "other spelling is untouched", body: `{"Model":"","messages":[]}`, want: `{"Model":"","messages":[]}`},
+		{name: "modelId is untouched", body: `{"model":"","modelId":"x"}`, want: `{"modelId":"x"}`},
+		{name: "not an object", body: `[]`, want: `[]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := string(StripBlankModel([]byte(tt.body))); got != tt.want {
+				t.Fatalf("StripBlankModel(%s) = %s, want %s", tt.body, got, tt.want)
+			}
+		})
+	}
+}

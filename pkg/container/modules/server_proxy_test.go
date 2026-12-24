@@ -55,6 +55,19 @@ func TestProxyTransport_ReadsALargeBodyOnceTheRequestIsAuthenticated(t *testing.
 	require.Less(t, index(m.Auth), deferred)
 }
 
+func TestProxyTransport_GivesTheTraceIDBeforeAuthenticating(t *testing.T) {
+	m := proxyMiddlewares{
+		TraceID: &middleware.TraceIDMiddleware{},
+		Auth:    &middleware.AuthMiddleware{},
+		Metrics: &middleware.MetricsMiddleware{},
+	}
+	got := proxyTransport(m).Middlewares
+	traceID := slices.Index(got, middleware.Middleware(m.TraceID))
+	require.GreaterOrEqual(t, traceID, 0, "the trace id middleware is in the proxy transport")
+	require.Less(t, traceID, slices.Index(got, middleware.Middleware(m.Auth)))
+	require.Less(t, traceID, slices.Index(got, middleware.Middleware(m.Metrics)))
+}
+
 func TestBodyTenant_IsTheGatewaysTenantOrTheGatewayItself(t *testing.T) {
 	id := ids.From[ids.GatewayKind](uuid.MustParse("01a27e95-2d1e-7000-8000-000000000001"))
 	app := fiber.New()

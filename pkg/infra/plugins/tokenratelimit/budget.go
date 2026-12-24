@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"time"
 
 	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
@@ -175,6 +176,20 @@ func primaryWindowIndex(windows []budgetWindow) int {
 	return 0
 }
 
+// governingWindowIndex is the window with the least left, the one that refuses
+// the request first, so the limit a client reads on a 200 is the one a 429
+// would name. On a tie the smaller limit wins.
+func governingWindowIndex(windows []budgetWindow, consumed []int64) int {
+	best := 0
+	for i := 1; i < len(windows); i++ {
+		left, bestLeft := windows[i].max-float64(consumed[i]), windows[best].max-float64(consumed[best])
+		if left < bestLeft || (left == bestLeft && windows[i].max < windows[best].max) {
+			best = i
+		}
+	}
+	return best
+}
+
 func exceeds(consumed int64, max float64) bool {
 	return float64(consumed) >= max
 }
@@ -205,8 +220,11 @@ func countedTokens(cfg *config, usage *adapter.CanonicalUsage) int {
 // client's (a group member), that model, and what it resolves to, are priced
 // through every tier (custom pricing, registry override, catalog) first; the
 // request's other names (the client's, the served one) are tried only when it
-// has no price. memberUnpriced reports that the member's own model had no
-// price at charge time, including an ARN whose lookup had not resolved yet.
+// has no price, and the model the attempt sent comes last, for an answer that
+// names no model (a stream, a Bedrock Converse answer) to a client that named
+// none either ("auto", a pool). memberUnpriced reports that the member's own
+// model had no price at charge time, including an ARN whose lookup had not
+// resolved yet.
 func resolveRates(
 	ctx context.Context,
 	resolver appcatalog.PricingResolver,
@@ -221,6 +239,9 @@ func resolveRates(
 			return rates, true, false
 		}
 		memberUnpriced = true
+	}
+	if req != nil && req.SentModel != "" {
+		models = append(slices.Clip(models), req.SentModel)
 	}
 	rates, found = llmcost.Resolve(ctx, resolver, custom, overlay, provider, models...)
 	return rates, found, memberUnpriced
@@ -356,15 +377,29 @@ func (p *Plugin) budgetGate(
 		}
 	}
 
+	usedByWindow := consumedByWindow
+	if breachedIdx == -1 && cfg.Unit == unitTokens {
+		used, refused, err := p.admit(ctx, cfg, base.policyID, windows, consumedByWindow, req, mode)
+		if err != nil {
+			failData := TokenRateLimiterData{Provider: provider, Model: model, Unpriced: unpriced}
+			applyCostCapTelemetry(&failData, capTel)
+			if failsClosed && ctx.Err() == nil {
+				return nil, failClosed(ctx, mode, event, failData, "reserve_tokens", err)
+			}
+			return p.counterUnavailable(ctx, policy.StagePreRequest, mode, event, failData, "reserve_tokens", err)
+		}
+		usedByWindow, breachedIdx = used, refused
+	}
+
 	exceeded := breachedIdx != -1
 	reportIdx := breachedIdx
 	if !exceeded {
-		reportIdx = primaryWindowIndex(windows)
+		reportIdx = governingWindowIndex(windows, usedByWindow)
 	}
 	reportWindow := windows[reportIdx]
-	reportConsumed := consumedByWindow[reportIdx]
+	reportUsed := usedByWindow[reportIdx]
 
-	headers := p.budgetHeaders(ctx, cfg, reportWindow, reportConsumed, scope)
+	headers := p.budgetHeaders(ctx, cfg, reportWindow, reportUsed, scope)
 
 	data := TokenRateLimiterData{
 		Stage:           string(policy.StagePreRequest),
@@ -372,8 +407,8 @@ func (p *Plugin) budgetGate(
 		Provider:        provider,
 		WindowUnit:      cfg.Window.Unit,
 		WindowMax:       displayLimit(reportWindow.max),
-		TokensConsumed:  int(reportConsumed),
-		TokensRemaining: tokensRemaining(reportWindow.max, reportConsumed),
+		TokensConsumed:  int(consumedByWindow[reportIdx]),
+		TokensRemaining: tokensRemaining(reportWindow.max, reportUsed),
 		Model:           model,
 		Unit:            cfg.Unit,
 		Unpriced:        unpriced,
@@ -396,16 +431,17 @@ func (p *Plugin) budgetGate(
 	retryAfter := func() int {
 		longest := 1
 		for i := range windows {
-			if exceeds(consumedByWindow[i], windows[i].max) {
+			if i == breachedIdx || exceeds(usedByWindow[i], windows[i].max) {
 				longest = max(longest, p.windowReset(ctx, windows[i], clock.now))
 			}
 		}
 		return longest
 	}
-	return p.handleExceeded(cfg, reportWindow, scope, model, req, mode, headers, retryAfter)
+	return p.handleExceeded(ctx, cfg, reportWindow, scope, model, req, mode, headers, retryAfter)
 }
 
 func (p *Plugin) handleExceeded(
+	ctx context.Context,
 	cfg *config,
 	w budgetWindow,
 	scope, model string,
@@ -420,7 +456,7 @@ func (p *Plugin) handleExceeded(
 
 	switch cfg.BehaviorOnExceeded {
 	case behaviorDowngradeModel:
-		if _, body, hdr, ok := llmcost.ApplyDowngrade(req, model, cfg.DowngradeTo); ok {
+		if _, body, hdr, ok := llmcost.ApplyDowngrade(ctx, p.catalog, req, model, cfg.DowngradeTo); ok {
 			return &appplugins.Result{StatusCode: http.StatusOK, RequestBody: body, Headers: mergeHeaderValues(headers, hdr)}, nil
 		}
 		return nil, budgetExceededError(cfg.Unit, scope, w.label, withBudgetMeta(headers, cfg.Unit, scope, w.label), retryAfter())
@@ -684,6 +720,9 @@ func (p *Plugin) extractUsage(req *infracontext.RequestContext, resp *infraconte
 func (p *Plugin) extractUsageAndModel(req *infracontext.RequestContext, resp *infracontext.ResponseContext) (*adapter.CanonicalUsage, string) {
 	if resp == nil {
 		return nil, ""
+	}
+	if resp.StreamAborted {
+		return p.abortedStreamUsage(req, resp), ""
 	}
 	// The usage the provider invoker observed wins on both legs. A native
 	// Bedrock InvokeModel answer reports it in headers, and its model-native

@@ -166,9 +166,10 @@ func (l *modelsLister) candidateModelSources(
 	listed map[string][]catalogdomain.Model,
 ) ([]string, map[string]catalogdomain.Model, error) {
 	catalogBySlug := map[string]catalogdomain.Model{}
+	configured := configuredModels(rc, candidate)
 	if candidate.Allowed != nil {
 		literals, patterns := partitionAllowList(candidate.Allowed)
-		explicit := unionModelIDs(literals, poolMemberModels(rc, candidate.Registry.ID))
+		explicit := unionModelIDs(literals, configured)
 		if len(patterns) == 0 {
 			return explicit, catalogBySlug, nil
 		}
@@ -182,7 +183,7 @@ func (l *modelsLister) candidateModelSources(
 		return unionModelIDs(explicit, expanded), catalogBySlug, nil
 	}
 	if l.catalog == nil {
-		return nil, catalogBySlug, nil
+		return configured, catalogBySlug, nil
 	}
 	models, err := l.providerModels(ctx, provider, listed)
 	if err != nil {
@@ -193,7 +194,18 @@ func (l *modelsLister) candidateModelSources(
 		modelIDs = append(modelIDs, model.Slug)
 		catalogBySlug[model.Slug] = model
 	}
-	return modelIDs, catalogBySlug, nil
+	return unionModelIDs(modelIDs, configured), catalogBySlug, nil
+}
+
+// configuredModels are the models the consumer itself names for a candidate's
+// registry: its default and the models of its pool routes. A registry whose
+// provider has no catalog, such as a Custom Model, is known only by them.
+func configuredModels(rc *appconsumer.RoutableConsumer, candidate routingdomain.Candidate) []string {
+	members := poolMemberModels(rc, candidate.Registry.ID)
+	if candidate.Default == "" {
+		return members
+	}
+	return unionModelIDs([]string{candidate.Default}, members)
 }
 
 func (l *modelsLister) providerModels(
@@ -253,8 +265,12 @@ func poolMemberModels(rc *appconsumer.RoutableConsumer, registryID ids.RegistryI
 	}
 	var out []string
 	for _, member := range rc.Consumer.LBConfig.Members {
-		if member.RegistryID == registryID && len(member.Models) > 0 {
-			out = append(out, member.Models...)
+		if member.RegistryID != registryID {
+			continue
+		}
+		out = append(out, member.Models...)
+		if model := member.RouteModel(); model != "" {
+			out = append(out, model)
 		}
 	}
 	return out

@@ -791,11 +791,7 @@ func (p *providerInvoker) adaptResponseBody(body []byte, prep *preparedInvocatio
 		}
 		return adapter.AdaptRerankResponse(reg, body, prep.sourceFormat, prep.targetFormat)
 	default:
-		var fallbackModel string
-		if prep.targetFormat == adapter.FormatCohere {
-			fallbackModel = prep.sentModel
-		}
-		return p.registry.AdaptResponseWithModel(body, prep.sourceFormat, prep.targetFormat, fallbackModel)
+		return p.registry.AdaptResponseWithModel(body, prep.sourceFormat, prep.targetFormat, prep.sentModel)
 	}
 }
 

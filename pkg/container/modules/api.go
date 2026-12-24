@@ -236,6 +236,9 @@ func API(c *container.Container) error {
 	if err := c.Provide(middleware.NewSecurityHeadersMiddleware); err != nil {
 		return err
 	}
+	if err := c.Provide(middleware.NewTraceIDMiddleware); err != nil {
+		return err
+	}
 	if err := c.Provide(middleware.NewMetricsMiddleware); err != nil {
 		return err
 	}

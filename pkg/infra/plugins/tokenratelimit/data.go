@@ -43,8 +43,9 @@ type TokenRateLimiterData struct {
 	// failed_open or failed_closed decision: the counter store (Redis) could
 	// not be read or written. FailureReason is always
 	// appplugins.FailureCounterUnavailable; FailureDetail names which call
-	// failed ("read_counter", "record_tokens" or "record_cost");
-	// FailureErrorClass is appplugins.CounterErrorClass of the error.
+	// failed ("read_counter", "reserve_tokens", "record_tokens" or
+	// "record_cost"); FailureErrorClass is appplugins.CounterErrorClass of the
+	// error.
 	FailureReason     string `json:"failure_reason,omitempty"`
 	FailureDetail     string `json:"failure_detail,omitempty"`
 	FailureErrorClass string `json:"failure_error_class,omitempty"`

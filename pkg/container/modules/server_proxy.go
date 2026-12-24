@@ -36,6 +36,7 @@ type proxyMiddlewares struct {
 	dig.In
 	PanicRecover       *middleware.PanicRecoverMiddleware
 	AccessLog          *middleware.AccessLogMiddleware
+	TraceID            *middleware.TraceIDMiddleware
 	SecurityHeaders    *middleware.SecurityHeadersMiddleware
 	Session            *middleware.SessionMiddleware
 	Auth               *middleware.AuthMiddleware
@@ -52,6 +53,7 @@ func proxyTransport(m proxyMiddlewares) *middleware.Transport {
 		m.SecurityHeaders,
 		m.PanicRecover,
 		m.AccessLog,
+		m.TraceID,
 		m.Auth,
 		m.HybridGatewayGuard,
 		server.NewDeferredBodyMiddleware(bodyTenant),
