@@ -6539,8 +6539,9 @@ paths:
         within one refresh interval. Only tokens bound to an instance through the
         instance_id claim can be revoked; the shared config-sync token cannot. Revoked
         tokens are refused only when the control plane runs with CONFIG_SYNC_TOKEN_REVOCATION_MODE=enforce;
-        in shadow mode they are logged and counted. Authentication is a console JWT,
-        and a service credential is refused.'
+        in shadow mode they are logged and counted. Authentication is a console JWT
+        or a tenant service token with the gateways write scope; a gateway-bound service
+        credential is refused.'
       parameters:
       - description: Gateway id
         format: uuid
