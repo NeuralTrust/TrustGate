@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
@@ -136,7 +137,8 @@ func TestMCPPluginChain_DirectionRequestSkipsResponseLeg(t *testing.T) {
 }
 
 // TestMCPPluginChain_ToolsCallCarriesTheClientsSession covers what the unit
-// tests cannot: the header and the _meta of a real HTTP request reach both legs.
+// tests cannot: the header and the _meta of a real HTTP request reach both legs
+// and the gateway's own event.
 func TestMCPPluginChain_ToolsCallCarriesTheClientsSession(t *testing.T) {
 	require.NotNil(t, TrustGuardFunctionalStub, "TrustGuard stub must be started in TestMain")
 	const session = "00000000-0000-4000-8000-000000000001"
@@ -158,7 +160,14 @@ func TestMCPPluginChain_ToolsCallCarriesTheClientsSession(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			TrustGuardFunctionalStub.Reset()
-			gateway := map[string]any{"slug": uniqueName("mcp-gw")}
+			receiver := newOTLPReceiver(t)
+			gateway := map[string]any{
+				"slug": uniqueName("mcp-gw"),
+				"telemetry": map[string]any{"exporters": []map[string]any{{
+					"name": "session-collector", "type": "otlp",
+					"settings": map[string]any{"endpoint": receiver.server.URL, "protocol": "http/protobuf", "insecure": true, "compression": "none"},
+				}}},
+			}
 			if tt.sessionConfig != nil {
 				gateway["session_config"] = tt.sessionConfig
 			}
@@ -180,6 +189,16 @@ func TestMCPPluginChain_ToolsCallCarriesTheClientsSession(t *testing.T) {
 			for i, direction := range []string{"input", "output"} {
 				require.Equal(t, direction, guards[i].Direction)
 				require.Equal(t, tt.want, guards[i].SessionID, "the %s leg", direction)
+			}
+
+			event := [][]byte{otlpStringAttr("trustgate.gateway_id", gatewayID)}
+			if tt.want != "" {
+				event = append(event, otlpStringAttr("trustgate.session_id", tt.want))
+			}
+			require.Eventually(t, func() bool { return otlpRecordWith(receiver, event...) }, 30*time.Second, 100*time.Millisecond,
+				"the gateway's event of the call never arrived with its session")
+			if tt.want == "" {
+				require.False(t, receiver.contains("trustgate.session_id"), "a call without a session records none")
 			}
 		})
 	}

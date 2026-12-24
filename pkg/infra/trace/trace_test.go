@@ -46,6 +46,14 @@ func TestSetConsumer_StampsMetadata(t *testing.T) {
 	assert.Equal(t, "gw", meta.GatewayID)
 }
 
+func TestSetSessionID_StampsMetadata(t *testing.T) {
+	rt := trace.New("t", trace.Metadata{GatewayID: "gw"})
+	rt.SetSessionID("conversation-1")
+	rt.SetSessionID("")
+	assert.Equal(t, "conversation-1", rt.Metadata().SessionID, "an empty id does not clear it")
+	assert.Equal(t, "gw", rt.Metadata().GatewayID)
+}
+
 func TestSetPrincipal_StampsMetadata(t *testing.T) {
 	rt := trace.New("t", trace.Metadata{GatewayID: "gw"})
 	rt.SetPrincipal("alice")

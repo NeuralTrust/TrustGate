@@ -78,7 +78,7 @@ there.
 | `trustgate.end_user.name` | `end_user.name` (same conditions) |
 | `trustgate.end_user.role` | `end_user.role` (same conditions) |
 | `trustgate.end_user.source` | `end_user.source`: the convention the values came from, `trustgate`, `open_webui`, `openai_user` or `neuraltrust` (the `X-NeuralTrust-End-User` header). Same conditions |
-| `trustgate.session_id` | `session_id`: conversation id (see [Sessions](../reference.md#sessions)). Omitted when the request belongs to no conversation (a non-Responses request whose id the gateway generated); count sessions on distinct non-empty values |
+| `trustgate.session_id` | `session_id`: conversation id (see [Sessions](../reference.md#sessions)). Omitted when the request belongs to no conversation (a non-Responses request whose id the gateway generated; an MCP request other than a `tools/call`; a `tools/call` whose client names none or that the rate limit refuses) and when `session_config.enabled` is `false`. Normally chosen by the client, not verified: it groups a conversation and never decides anything. Count sessions on distinct non-empty values |
 | `trustgate.turn_id` | `turn_id` |
 | `trustgate.ip` | `ip` |
 | `trustgate.requested_model` | `request.requested_model` |

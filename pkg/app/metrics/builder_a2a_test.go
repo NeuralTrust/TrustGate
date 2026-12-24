@@ -152,9 +152,10 @@ func TestBuilder_OtherKindsCarryNoA2A(t *testing.T) {
 
 // An agent called from an MCP client through the Store's trustgate_call_agent
 // is recorded as an agent call: kind a2a, the agent as provider, and the
-// message sent to it as the preview.
+// message sent to it as the preview. It stays in the client's conversation.
 func TestBuilder_StoreCallAgentIsAnAgentCall(t *testing.T) {
 	rt := trace.New("trace-store", trace.Metadata{GatewayID: "gw-1", ConsumerID: "store", Kind: events.KindMCP})
+	rt.SetSessionID("conversation-1")
 	rt.StartSpan(trace.SpanMCP, "tools/call").SetMCPRequest("tools/call", "tool", "Vedar Kamchatka", "", "")
 	rt.StartSpan(trace.SpanA2A, "SendMessage").SetA2A(trace.A2AAttrs{
 		Method: "SendMessage", RegistryID: "reg-1", AgentName: "Vedar Kamchatka", Provider: "generic", ProtocolVersion: "1.0",
@@ -170,4 +171,5 @@ func TestBuilder_StoreCallAgentIsAnAgentCall(t *testing.T) {
 	require.NotNil(t, evt.A2A)
 	assert.Equal(t, "Vedar Kamchatka", evt.Request.Provider)
 	assert.Equal(t, "Volcano alerts this week?", evt.Request.Preview)
+	assert.Equal(t, "conversation-1", evt.SessionID)
 }
