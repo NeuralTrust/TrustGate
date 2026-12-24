@@ -55,6 +55,9 @@ type dispatchRequest struct {
 	consumer *appconsumer.RoutableConsumer
 	baseURL  string
 	params   json.RawMessage
+	// sessionID is the conversation the client named, "" when it named none. It
+	// is the same for every tool one tools/call reaches, a program's included.
+	sessionID string
 }
 
 type rpcHandler func(context.Context, dispatchRequest) (any, error)
@@ -334,6 +337,7 @@ func (d *RPCDispatcher) callTool(ctx context.Context, req dispatchRequest) (any,
 	if err := d.checkRateLimit(ctx, req.consumer); err != nil {
 		return nil, err
 	}
+	req.sessionID = clientSessionID(ctx, params.Meta)
 	switch params.Name {
 	case SearchToolName:
 		return d.search(ctx, req, params.Arguments)
@@ -490,6 +494,7 @@ func (d *RPCDispatcher) invokeResolved(
 		hints:      hints,
 		Arguments:  arguments,
 		Plan:       planFor(ctx, req.consumer, target),
+		SessionID:  req.sessionID,
 	}
 	call.ClientToolCallID, call.DerivedToolCallID = toolCallIDs(meta)
 	pre, err := d.plugins.PreRequest(ctx, req.consumer, call)

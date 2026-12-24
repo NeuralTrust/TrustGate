@@ -315,7 +315,7 @@ func (d *RPCDispatcher) programAnswer(
 	calls []programCall,
 	raw json.RawMessage,
 ) (any, error) {
-	call := ToolCall{Exposed: tool, Arguments: arguments, Plan: answerPlan(ctx, req.consumer, calls)}
+	call := ToolCall{Exposed: tool, Arguments: arguments, Plan: answerPlan(ctx, req.consumer, calls), SessionID: req.sessionID}
 	post, err := d.plugins.PreResponse(ctx, req.consumer, call, raw)
 	if err != nil {
 		return nil, err
