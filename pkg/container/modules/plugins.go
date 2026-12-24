@@ -55,6 +55,7 @@ type pluginParams struct {
 	Locator  embeddingfactory.EmbeddingServiceLocator
 	Logger   *slog.Logger
 	Pricing  appcatalog.PricingResolver
+	Listing  appcatalog.ModelListing
 	Cfg      *config.Config
 	DB       *database.Connection `optional:"true"`
 }
@@ -97,7 +98,7 @@ func newPluginRegistry(p pluginParams) (appplugins.Registry, error) {
 
 	catalog := []appplugins.Plugin{
 		ratelimit.New(redisClient),
-		tokenratelimit.New(redisClient, p.Adapters, p.Pricing),
+		tokenratelimit.New(redisClient, p.Adapters, p.Pricing, tokenratelimit.WithModelCatalog(p.Listing)),
 		pertoolratelimit.New(redisClient, p.Adapters),
 		requestsize.New(),
 		semanticcache.New(store, p.Locator, p.Adapters, semanticcache.WithPricing(p.Pricing)),

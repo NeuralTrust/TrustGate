@@ -42,12 +42,26 @@ type Plugin struct {
 	redis    redis.UniversalClient
 	registry *adapter.Registry
 	pricing  appcatalog.PricingResolver
+	catalog  llmcost.ModelCatalog
 	now      func() time.Time
 	unpriced *memberUnpricedLog
 }
 
-func New(redisClient redis.UniversalClient, registry *adapter.Registry, pricing appcatalog.PricingResolver) *Plugin {
-	return &Plugin{redis: redisClient, registry: registry, pricing: pricing, now: time.Now, unpriced: newMemberUnpricedLog()}
+// Option configures a Plugin.
+type Option func(*Plugin)
+
+// WithModelCatalog makes a downgrade refuse a target the request's provider
+// does not list, instead of sending that provider a model it cannot serve.
+func WithModelCatalog(catalog llmcost.ModelCatalog) Option {
+	return func(p *Plugin) { p.catalog = catalog }
+}
+
+func New(redisClient redis.UniversalClient, registry *adapter.Registry, pricing appcatalog.PricingResolver, opts ...Option) *Plugin {
+	p := &Plugin{redis: redisClient, registry: registry, pricing: pricing, now: time.Now, unpriced: newMemberUnpricedLog()}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p
 }
 
 func (p *Plugin) Name() string { return PluginName }
@@ -218,7 +232,7 @@ func (p *Plugin) preRequest(
 			appplugins.SetDecision(event, mode)
 			if appplugins.Blocks(mode) {
 				if cfg.CostCap.BehaviorOnViolation == llmcost.BehaviorDowngrade {
-					newModel, body, hdr, ok := llmcost.ApplyDowngrade(req, model, cfg.CostCap.DowngradeTo)
+					newModel, body, hdr, ok := llmcost.ApplyDowngrade(ctx, p.catalog, req, model, cfg.CostCap.DowngradeTo)
 					if !ok {
 						return nil, llmcost.CostCapError(dec)
 					}
