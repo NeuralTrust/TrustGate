@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/modelmatch"
 )
@@ -172,6 +173,34 @@ func CarryModel(src, dst []byte) []byte {
 		return dst
 	}
 	return OverrideModel(dst, model)
+}
+
+// StripBlankModel removes a model field whose value is an empty or blank
+// string. Such a field names no model, so the body then reads as one that
+// omits it, and the route's default model can take its place. A body with any
+// other model value, or that is not a JSON object, is returned unchanged.
+func StripBlankModel(body []byte) []byte {
+	var probe struct {
+		Model *string `json:"model"`
+	}
+	if json.Unmarshal(body, &probe) != nil || probe.Model == nil || strings.TrimSpace(*probe.Model) != "" {
+		return body
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return body
+	}
+	var model string
+	if value, ok := raw[modelKey]; !ok || !isJSONString(value) || json.Unmarshal(value, &model) != nil ||
+		strings.TrimSpace(model) != "" {
+		return body
+	}
+	delete(raw, modelKey)
+	out, err := json.Marshal(raw)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 func StripModel(body []byte) []byte {
