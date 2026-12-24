@@ -176,6 +176,20 @@ func primaryWindowIndex(windows []budgetWindow) int {
 	return 0
 }
 
+// governingWindowIndex is the window with the least left, the one that refuses
+// the request first, so the limit a client reads on a 200 is the one a 429
+// would name. On a tie the smaller limit wins.
+func governingWindowIndex(windows []budgetWindow, consumed []int64) int {
+	best := 0
+	for i := 1; i < len(windows); i++ {
+		left, bestLeft := windows[i].max-float64(consumed[i]), windows[best].max-float64(consumed[best])
+		if left < bestLeft || (left == bestLeft && windows[i].max < windows[best].max) {
+			best = i
+		}
+	}
+	return best
+}
+
 func exceeds(consumed int64, max float64) bool {
 	return float64(consumed) >= max
 }
@@ -366,7 +380,7 @@ func (p *Plugin) budgetGate(
 	exceeded := breachedIdx != -1
 	reportIdx := breachedIdx
 	if !exceeded {
-		reportIdx = primaryWindowIndex(windows)
+		reportIdx = governingWindowIndex(windows, consumedByWindow)
 	}
 	reportWindow := windows[reportIdx]
 	reportConsumed := consumedByWindow[reportIdx]
