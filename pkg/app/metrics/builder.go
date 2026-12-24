@@ -240,7 +240,7 @@ func (b *Builder) foldLLMSpans(requestTrace *trace.RequestTrace) (*trace.LLMAttr
 		if attrs.ReportsRouting {
 			sentModel = attrs.SentModel
 		}
-		attempts = append(attempts, events.Attempt{
+		attempt := events.Attempt{
 			RegistryID:     attrs.RegistryID,
 			Provider:       attrs.Provider,
 			Attempt:        attrs.Attempt,
@@ -256,13 +256,32 @@ func (b *Builder) foldLLMSpans(requestTrace *trace.RequestTrace) (*trace.LLMAttr
 			EstimateMetric: estimateMetric,
 			Served:         attrs.Served,
 			SentModel:      sentModel,
-		})
+		}
+		stampTier(&attempt, attrs.Tier)
+		attempts = append(attempts, attempt)
 	}
 	served, ok := requestTrace.ServedLLMAttrs()
 	if !ok {
 		return nil, attempts
 	}
 	return &served, attempts
+}
+
+// stampTier records on an attempt the smart routing tier its route was chosen
+// from. An attempt smart routing did not choose carries no tier field.
+func stampTier(attempt *events.Attempt, tier routingdomain.TierChoice) {
+	if !tier.Chosen() {
+		return
+	}
+	attempt.Tier = tier.Tier
+	attempt.TierCount = tier.Tiers
+	attempt.TierReason = string(tier.Reason)
+	attempt.TierRequested = tier.Requested
+	attempt.TierFallback = string(tier.Fallback)
+	if tier.Score != nil && !math.IsNaN(*tier.Score) && !math.IsInf(*tier.Score, 0) {
+		score := math.Round(*tier.Score*1000) / 1000
+		attempt.TierScore = &score
+	}
 }
 
 // Bounds on the latency estimate an attempt reports, in the metric's units:
@@ -401,6 +420,7 @@ func (b *Builder) foldPluginSpans(requestTrace *trace.RequestTrace) pluginFold {
 		chain = append(chain, events.PolicyEntry{
 			Name:       span.Name,
 			Stage:      attrs.Stage,
+			Mode:       attrs.Mode,
 			Decision:   attrs.Decision,
 			LatencyMs:  latencyMs,
 			StatusCode: statusCode,

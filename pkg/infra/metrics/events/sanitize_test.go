@@ -225,3 +225,18 @@ func TestRedactHeaders_RedactsTheUserToken(t *testing.T) {
 		assert.Equal(t, []string{"[REDACTED]"}, out[key])
 	}
 }
+
+func TestIsCredentialHeader(t *testing.T) {
+	credentials := []string{
+		"Authorization", "proxy-authorization", "Cookie", "X-Api-Key", "api-key", "X-Goog-Api-Key",
+		"X-Auth-Token", "X-Session-Token", "X-Client-Secret", "X-Upstream-Password", "X-Signature",
+		"X-Tenant-Key", "OAuth-Bearer", " Authorization ",
+	}
+	for _, name := range credentials {
+		assert.True(t, events.IsCredentialHeader(name), name)
+	}
+	plain := []string{"X-QA-Tenant", "X-User-Id", "X-Team", "X-Request-Id", "Content-Type"}
+	for _, name := range plain {
+		assert.False(t, events.IsCredentialHeader(name), name)
+	}
+}

@@ -36,7 +36,7 @@ const (
 	// silently cuts a body mid-JSON.
 	MaxSanitizedBodyBytes = 1 << 20
 
-	redactedValue = "[REDACTED]"
+	redactedValue = RedactedValue
 
 	// maxJSONStringNesting bounds how many levels of JSON carried in a string
 	// value the redaction parses. A prompt or tool-call arguments are one.
@@ -379,6 +379,36 @@ func isCredentialBodyKey(key string) bool {
 		return true
 	case strings.HasSuffix(lower, "_apikey"):
 		return true
+	}
+	return false
+}
+
+// RedactedValue replaces a credential wherever telemetry would carry it.
+const RedactedValue = "[REDACTED]"
+
+// credentialHeaderMarkers are name fragments that make a header a credential
+// beyond the ones RedactHeaders already replaces.
+var credentialHeaderMarkers = []string{
+	"auth", "cookie", "token", "secret", "password", "passwd",
+	"apikey", "api-key", "api_key", "credential", "signature",
+}
+
+// IsCredentialHeader reports whether a request header may carry a credential,
+// so telemetry can name it but must never record its value: every header
+// RedactHeaders replaces, and any whose name speaks of authentication, a
+// cookie, a token, a secret, a password, a signature or a key.
+func IsCredentialHeader(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if isSensitiveHeader(lower) {
+		return true
+	}
+	if strings.HasSuffix(lower, "-key") || strings.HasSuffix(lower, "_key") {
+		return true
+	}
+	for _, marker := range credentialHeaderMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
 	}
 	return false
 }

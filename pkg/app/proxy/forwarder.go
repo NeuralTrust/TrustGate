@@ -137,6 +137,7 @@ type forwardRequestDTO struct {
 	baseHeaders map[string][]string
 	baseline    *trace.RouteBaseline
 	tierRouted  bool
+	tier        routingdomain.TierChoice
 	routeSlug   string
 	selection   routingdomain.Selection
 	span        *trace.Span
@@ -613,7 +614,8 @@ func (f *forwarder) invokeWithFailover(
 				if dto.request.ResolvedModel == "" {
 					dto.request.ResolvedModel = memberResolved
 				}
-				dto.tierRouted = takeTierRouted(dto.request)
+				decision := takeRoutingDecision(dto.request)
+				dto.tierRouted, dto.tier = decision.TierApplied, decision.Tier
 			} else if cur.lastResort && call.probe != 0 {
 				call.admit(true)
 			}
@@ -872,6 +874,7 @@ type attemptStamp struct {
 	backend       *domain.Registry
 	routeSource   string
 	tierRouted    bool
+	tier          routingdomain.TierChoice
 	allowedModels []string
 	defaultModel  string
 	upstreamModel string
@@ -887,6 +890,7 @@ func stampOf(dto *forwardRequestDTO) attemptStamp {
 		backend:       dto.backend,
 		routeSource:   dto.routeSource,
 		tierRouted:    dto.tierRouted,
+		tier:          dto.tier,
 		allowedModels: req.AllowedModels,
 		defaultModel:  req.DefaultModel,
 		upstreamModel: req.UpstreamModel,
@@ -905,6 +909,7 @@ func (s attemptStamp) restore(dto *forwardRequestDTO) {
 	dto.backend = s.backend
 	dto.routeSource = s.routeSource
 	dto.tierRouted = s.tierRouted
+	dto.tier = s.tier
 	stampTarget(req, s.backend)
 	req.AllowedModels = s.allowedModels
 	req.DefaultModel = s.defaultModel
@@ -1321,6 +1326,7 @@ func (f *forwarder) recordSpan(
 			ServedPricing:     bk.Pricing(),
 			ServedModelLabels: bk.ModelLabels(),
 			TierApplied:       dto.tierRouted,
+			Tier:              dto.tier,
 			Selection:         string(dto.selection.Reason),
 			Estimate:          dto.selection.Estimate,
 			EstimateMetric:    string(dto.selection.Metric),
@@ -1434,13 +1440,13 @@ func (f *forwarder) invokeOnce(
 	return f.invoker.Invoke(ctx, bk, req)
 }
 
-func takeTierRouted(req *infracontext.RequestContext) bool {
+func takeRoutingDecision(req *infracontext.RequestContext) infracontext.RoutingDecision {
 	if req == nil || req.RoutingDecision == nil {
-		return false
+		return infracontext.RoutingDecision{}
 	}
-	tierRouted := req.RoutingDecision.TierApplied
+	decision := *req.RoutingDecision
 	req.RoutingDecision = nil
-	return tierRouted
+	return decision
 }
 
 func (f *forwarder) retarget(dto *forwardRequestDTO, bk *domain.Registry) {
