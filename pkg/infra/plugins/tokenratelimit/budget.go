@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"time"
 
 	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
@@ -205,8 +206,11 @@ func countedTokens(cfg *config, usage *adapter.CanonicalUsage) int {
 // client's (a group member), that model, and what it resolves to, are priced
 // through every tier (custom pricing, registry override, catalog) first; the
 // request's other names (the client's, the served one) are tried only when it
-// has no price. memberUnpriced reports that the member's own model had no
-// price at charge time, including an ARN whose lookup had not resolved yet.
+// has no price, and the model the attempt sent comes last, for an answer that
+// names no model (a stream, a Bedrock Converse answer) to a client that named
+// none either ("auto", a pool). memberUnpriced reports that the member's own
+// model had no price at charge time, including an ARN whose lookup had not
+// resolved yet.
 func resolveRates(
 	ctx context.Context,
 	resolver appcatalog.PricingResolver,
@@ -221,6 +225,9 @@ func resolveRates(
 			return rates, true, false
 		}
 		memberUnpriced = true
+	}
+	if req != nil && req.SentModel != "" {
+		models = append(slices.Clip(models), req.SentModel)
 	}
 	rates, found = llmcost.Resolve(ctx, resolver, custom, overlay, provider, models...)
 	return rates, found, memberUnpriced
