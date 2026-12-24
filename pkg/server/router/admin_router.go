@@ -398,11 +398,11 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 		}
 	}
 
-	// A service credential is refused on the revocation write, even when it is
-	// bound to this gateway: revoking a gateway's tokens is a console action.
+	// A gateway-bound machine credential is refused here, even for this gateway;
+	// a console user or tenant service token with the write scope may revoke.
 	if r.deps.RevokeConfigSyncTokens != nil {
 		configSync := gw.Group("/:gateway_id/config-sync", r.deps.AdminAuthz.RequireGatewayAccess(middleware.ResourceGateways))
-		configSync.Post("/revocations", r.deps.AdminAuthz.RequireInteractiveIdentity(), r.deps.RevokeConfigSyncTokens.Handle)
+		configSync.Post("/revocations", interactiveOrService, r.deps.RevokeConfigSyncTokens.Handle)
 	}
 
 	// Routes that carry no gateway scope are console-only: a machine credential
@@ -415,7 +415,7 @@ func (r *adminRouter) BuildRoutes(app *fiber.App) error {
 
 	app.Get(PlaygroundTracePath, r.deps.AdminAuth.Middleware(), interactive, r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyGateways), r.deps.GetTrace.Handle)
 
-	app.Get(ConfigSyncConnPath, r.deps.AdminAuth.Middleware(), interactive,
+	app.Get(ConfigSyncConnPath, r.deps.AdminAuth.Middleware(), interactiveOrService,
 		r.deps.AdminAuthz.RequireUserScope(middleware.ScopeFamilyGateways), r.deps.AdminAuthz.RequireConfigSyncScopeAccess(), r.deps.ListConfigSyncConnections.Handle)
 
 	return nil
