@@ -377,15 +377,29 @@ func (p *Plugin) budgetGate(
 		}
 	}
 
+	usedByWindow := consumedByWindow
+	if breachedIdx == -1 && cfg.Unit == unitTokens {
+		used, refused, err := p.admit(ctx, cfg, base.policyID, windows, consumedByWindow, req, mode)
+		if err != nil {
+			failData := TokenRateLimiterData{Provider: provider, Model: model, Unpriced: unpriced}
+			applyCostCapTelemetry(&failData, capTel)
+			if failsClosed && ctx.Err() == nil {
+				return nil, failClosed(ctx, mode, event, failData, "reserve_tokens", err)
+			}
+			return p.counterUnavailable(ctx, policy.StagePreRequest, mode, event, failData, "reserve_tokens", err)
+		}
+		usedByWindow, breachedIdx = used, refused
+	}
+
 	exceeded := breachedIdx != -1
 	reportIdx := breachedIdx
 	if !exceeded {
-		reportIdx = governingWindowIndex(windows, consumedByWindow)
+		reportIdx = governingWindowIndex(windows, usedByWindow)
 	}
 	reportWindow := windows[reportIdx]
-	reportConsumed := consumedByWindow[reportIdx]
+	reportUsed := usedByWindow[reportIdx]
 
-	headers := p.budgetHeaders(ctx, cfg, reportWindow, reportConsumed, scope)
+	headers := p.budgetHeaders(ctx, cfg, reportWindow, reportUsed, scope)
 
 	data := TokenRateLimiterData{
 		Stage:           string(policy.StagePreRequest),
@@ -393,8 +407,8 @@ func (p *Plugin) budgetGate(
 		Provider:        provider,
 		WindowUnit:      cfg.Window.Unit,
 		WindowMax:       displayLimit(reportWindow.max),
-		TokensConsumed:  int(reportConsumed),
-		TokensRemaining: tokensRemaining(reportWindow.max, reportConsumed),
+		TokensConsumed:  int(consumedByWindow[reportIdx]),
+		TokensRemaining: tokensRemaining(reportWindow.max, reportUsed),
 		Model:           model,
 		Unit:            cfg.Unit,
 		Unpriced:        unpriced,
@@ -417,7 +431,7 @@ func (p *Plugin) budgetGate(
 	retryAfter := func() int {
 		longest := 1
 		for i := range windows {
-			if exceeds(consumedByWindow[i], windows[i].max) {
+			if i == breachedIdx || exceeds(usedByWindow[i], windows[i].max) {
 				longest = max(longest, p.windowReset(ctx, windows[i], clock.now))
 			}
 		}

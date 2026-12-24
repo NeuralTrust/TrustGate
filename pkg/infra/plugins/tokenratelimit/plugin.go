@@ -31,6 +31,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/limitper"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/llmcost"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -45,6 +46,9 @@ type Plugin struct {
 	catalog  llmcost.ModelCatalog
 	now      func() time.Time
 	unpriced *memberUnpricedLog
+	newID    func() string
+	after    afterFunc
+	spawn    func(func())
 }
 
 // Option configures a Plugin.
@@ -57,7 +61,16 @@ func WithModelCatalog(catalog llmcost.ModelCatalog) Option {
 }
 
 func New(redisClient redis.UniversalClient, registry *adapter.Registry, pricing appcatalog.PricingResolver, opts ...Option) *Plugin {
-	p := &Plugin{redis: redisClient, registry: registry, pricing: pricing, now: time.Now, unpriced: newMemberUnpricedLog()}
+	p := &Plugin{
+		redis:    redisClient,
+		registry: registry,
+		pricing:  pricing,
+		now:      time.Now,
+		unpriced: newMemberUnpricedLog(),
+		newID:    uuid.NewString,
+		after:    defaultAfterFunc,
+		spawn:    func(f func()) { go f() },
+	}
 	for _, opt := range opts {
 		opt(p)
 	}
@@ -99,6 +112,9 @@ func (p *Plugin) ValidateConfig(settings map[string]any) error {
 }
 
 func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplugins.Result, error) {
+	if in.Stage == policy.StagePostResponse {
+		defer reservationFrom(in.Request, in.Config.ID).settle(ctx)
+	}
 	if in.Request == nil || in.Request.Provider == "" {
 		return &appplugins.Result{StatusCode: http.StatusOK}, nil
 	}
