@@ -16,6 +16,7 @@ package adapter
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"math"
 	"slices"
@@ -754,7 +755,7 @@ func encodeCompletionsResponse(resp *CanonicalResponse) ([]byte, error) {
 	}
 
 	out := openaiResponse{
-		ID:     resp.ID,
+		ID:     chatCompletionID(resp.ID),
 		Object: "chat.completion",
 		Model:  resp.Model,
 		Choices: []openaiChoice{{
@@ -783,6 +784,15 @@ func encodeCompletionsResponse(resp *CanonicalResponse) ([]byte, error) {
 	}
 
 	return json.Marshal(out)
+}
+
+// chatCompletionID is the id of an encoded Chat Completion: the upstream's, or
+// a synthesized one when the upstream reports none, as Bedrock Converse does.
+func chatCompletionID(upstream string) string {
+	if upstream != "" {
+		return upstream
+	}
+	return "chatcmpl-" + rand.Text()
 }
 
 // decodeCompletionsStreamChunk decodes a Chat Completions chunk. A payload
