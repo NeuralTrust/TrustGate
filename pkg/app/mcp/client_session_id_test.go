@@ -95,6 +95,7 @@ func TestClientSessionID(t *testing.T) {
 		{name: "a meta that is not an object leaves the header", meta: `7`, headers: header("header"), want: "header"},
 
 		{name: "the longest id", meta: `{"ai.neuraltrust/sessionId":"` + longest + `"}`, want: longest},
+		{name: "every accepted character", meta: `{"ai.neuraltrust/sessionId":"azAZ09._:-/+="}`, want: "azAZ09._:-/+="},
 		{name: "one character too long", meta: `{"ai.neuraltrust/sessionId":"` + longest + `x"}`},
 		{name: "empty id", meta: `{"ai.neuraltrust/sessionId":""}`},
 		{name: "null id", meta: `{"ai.neuraltrust/sessionId":null}`},
@@ -119,6 +120,37 @@ func TestClientSessionID(t *testing.T) {
 			t.Parallel()
 			ctx := infracontext.WithInboundHeaders(t.Context(), tt.headers)
 			assert.Equal(t, tt.want, clientSessionID(ctx, json.RawMessage(tt.meta)))
+		})
+	}
+}
+
+func TestResolveClientSessionID_NamesTheSourceItSkipped(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		meta        string
+		header      []string
+		id, refused string
+	}{
+		"nothing sent":            {meta: `{"claudecode/toolUseId":"toolu_1"}`},
+		"usable":                  {meta: `{"ai.neuraltrust/sessionId":"s-1"}`, id: "s-1"},
+		"the gateway's own key":   {meta: `{"ai.neuraltrust/sessionId":"{s-1}"}`, refused: "ai.neuraltrust/sessionId"},
+		"the header":              {header: []string{"{s-1}"}, refused: "X-Session-Id"},
+		"a repeated header":       {header: []string{"s-1", "s-2"}, refused: "X-Session-Id"},
+		"a client's key":          {meta: `{"openai/session":7}`, refused: "openai/session"},
+		"an object with no id":    {meta: `{"x-codex-turn-metadata":{}}`, refused: "x-codex-turn-metadata"},
+		"the first of several":    {meta: `{"ai.neuraltrust/sessionId":"","openai/session":""}`, header: []string{""}, refused: "ai.neuraltrust/sessionId"},
+		"skipped for the next":    {meta: `{"openai/session":"s-1"}`, header: []string{"{s-1}"}, id: "s-1", refused: "X-Session-Id"},
+		"not reached, not judged": {meta: `{"ai.neuraltrust/sessionId":"s-1","openai/session":""}`, id: "s-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			if tt.header != nil {
+				ctx = infracontext.WithInboundHeaders(ctx, map[string][]string{"X-Session-Id": tt.header})
+			}
+			id, refused := resolveClientSessionID(ctx, json.RawMessage(tt.meta))
+			assert.Equal(t, tt.id, id)
+			assert.Equal(t, tt.refused, refused)
 		})
 	}
 }

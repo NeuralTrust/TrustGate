@@ -334,10 +334,10 @@ func (d *RPCDispatcher) callTool(ctx context.Context, req dispatchRequest) (any,
 	if err := json.Unmarshal(req.params, &params); err != nil || params.Name == "" {
 		return nil, &InvalidParamsError{Reason: "tools/call requires params.name"}
 	}
-	req.sessionID = clientSessionID(ctx, params.Meta)
 	if err := d.checkRateLimit(ctx, req.consumer); err != nil {
 		return nil, err
 	}
+	req.sessionID = clientSessionID(ctx, params.Meta)
 	switch params.Name {
 	case SearchToolName:
 		return d.search(ctx, req, params.Arguments)

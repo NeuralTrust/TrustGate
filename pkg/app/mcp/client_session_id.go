@@ -17,6 +17,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 
 	appgateway "github.com/NeuralTrust/TrustGate/pkg/app/gateway"
@@ -24,9 +25,9 @@ import (
 )
 
 const (
-	gatewaySessionMetaKey         = "ai.neuraltrust/sessionId"
-	clientSessionHeader           = "X-Session-Id"
-	antigravityRootConversationID = "antigravity.google/root_conversation_id"
+	gatewaySessionMetaKey              = "ai.neuraltrust/sessionId"
+	clientSessionHeader                = "X-Session-Id"
+	antigravityRootConversationMetaKey = "antigravity.google/root_conversation_id"
 
 	maxClientSessionIDLen = 256
 )
@@ -43,54 +44,78 @@ type sessionMetaSource struct {
 var clientSessionMetaSources = []sessionMetaSource{
 	{key: "openai/session"},
 	{key: "x-codex-turn-metadata", field: "session_id"},
-	{key: antigravityRootConversationID},
+	{key: antigravityRootConversationMetaKey},
 	{key: antigravityConversationMetaKey},
 }
 
 // clientSessionID returns the conversation the client named, "" when it named
 // none. Mcp-Session-Id is not read: it names a connection, not a conversation.
 func clientSessionID(ctx context.Context, meta json.RawMessage) string {
+	id, refused := resolveClientSessionID(ctx, meta)
+	if refused != "" {
+		slog.DebugContext(ctx, "mcp: a client's session id is not usable and was skipped",
+			slog.String("source", refused), slog.Bool("other_source_used", id != ""))
+	}
+	return id
+}
+
+// resolveClientSessionID also names the first source whose id was sent but is
+// not usable, so that a skipped id does not look like one never sent.
+func resolveClientSessionID(ctx context.Context, meta json.RawMessage) (id, refused string) {
 	if gw, ok := appgateway.FromContext(ctx); ok && gw != nil && !gw.SessionConfig.IsEnabled() {
-		return ""
+		return "", ""
 	}
 	var fields map[string]json.RawMessage
 	if len(meta) > 0 && json.Unmarshal(meta, &fields) != nil {
 		fields = nil
 	}
-	if id := (sessionMetaSource{key: gatewaySessionMetaKey}).read(fields); id != "" {
-		return id
+	id, sent := (sessionMetaSource{key: gatewaySessionMetaKey}).read(fields)
+	if id != "" {
+		return id, ""
 	}
-	if id := sessionHeader(ctx); id != "" {
-		return id
+	if sent {
+		refused = gatewaySessionMetaKey
+	}
+	id, sent = sessionHeader(ctx)
+	if id != "" {
+		return id, refused
+	}
+	if sent && refused == "" {
+		refused = clientSessionHeader
 	}
 	for _, source := range clientSessionMetaSources {
-		if id := source.read(fields); id != "" {
-			return id
+		id, sent = source.read(fields)
+		if id != "" {
+			return id, refused
+		}
+		if sent && refused == "" {
+			refused = source.key
 		}
 	}
-	return ""
+	return "", refused
 }
 
-func (s sessionMetaSource) read(fields map[string]json.RawMessage) string {
-	raw, ok := fields[s.key]
-	if !ok {
-		return ""
+// read returns the id under the source's key, "" when there is no usable one,
+// and whether the client sent the key at all.
+func (s sessionMetaSource) read(fields map[string]json.RawMessage) (id string, sent bool) {
+	raw, sent := fields[s.key]
+	if !sent {
+		return "", false
 	}
 	if s.field != "" {
 		var object map[string]json.RawMessage
 		if json.Unmarshal(raw, &object) != nil {
-			return ""
+			return "", true
 		}
 		raw = object[s.field]
 	}
-	var id string
 	if json.Unmarshal(raw, &id) != nil || !isClientSessionID(id) {
-		return ""
+		return "", true
 	}
-	return id
+	return id, true
 }
 
-func sessionHeader(ctx context.Context) string {
+func sessionHeader(ctx context.Context) (id string, sent bool) {
 	var values []string
 	for name, sent := range infracontext.InboundHeadersFromContext(ctx) {
 		if strings.EqualFold(name, clientSessionHeader) {
@@ -98,13 +123,13 @@ func sessionHeader(ctx context.Context) string {
 		}
 	}
 	if len(values) != 1 {
-		return ""
+		return "", len(values) > 0
 	}
-	id := strings.TrimSpace(values[0])
+	id = strings.TrimSpace(values[0])
 	if !isClientSessionID(id) {
-		return ""
+		return "", true
 	}
-	return id
+	return id, true
 }
 
 func isClientSessionID(id string) bool {
