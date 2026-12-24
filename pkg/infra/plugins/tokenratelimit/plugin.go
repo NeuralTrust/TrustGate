@@ -90,6 +90,10 @@ func (p *Plugin) MutatesMetadata() bool { return false }
 // gateway.
 func (p *Plugin) RewritesLocally() bool { return true }
 
+// ChargesAbortedStreams opts into post_response on a stream the client left
+// or the upstream broke: its prompt and what was sent were spent.
+func (p *Plugin) ChargesAbortedStreams() bool { return true }
+
 func (p *Plugin) MandatoryStages() []policy.Stage {
 	return []policy.Stage{policy.StagePreRequest, policy.StagePostResponse}
 }

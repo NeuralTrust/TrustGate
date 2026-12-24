@@ -721,6 +721,9 @@ func (p *Plugin) extractUsageAndModel(req *infracontext.RequestContext, resp *in
 	if resp == nil {
 		return nil, ""
 	}
+	if resp.StreamAborted {
+		return p.abortedStreamUsage(req, resp), ""
+	}
 	// The usage the provider invoker observed wins on both legs. A native
 	// Bedrock InvokeModel answer reports it in headers, and its model-native
 	// body may carry none, so for a native call the body is never the source.

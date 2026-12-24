@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -667,7 +668,13 @@ func TestForward_PostResponseRunsAfterStreamDrained(t *testing.T) {
 	}
 }
 
-func TestForward_PostResponseSkippedOnStreamAbort(t *testing.T) {
+// abortChargingPlugin is a capturePlugin that charges a stream ended early.
+type abortChargingPlugin struct{ *capturePlugin }
+
+func (abortChargingPlugin) ChargesAbortedStreams() bool { return true }
+
+func forwardAbortedStream(t *testing.T, p appplugins.Plugin, upstreamErr error) {
+	t.Helper()
 	gatewayID := ids.New[ids.GatewayKind]()
 	bk := backendFor(gatewayID, "openai")
 	rc := routableConsumerWith(gatewayID, bk)
@@ -681,7 +688,11 @@ func TestForward_PostResponseSkippedOnStreamAbort(t *testing.T) {
 
 	stream := func(yield func([]byte, error) bool) {
 		for i := 0; i < 5; i++ {
-			if !yield([]byte("data: chunk"), nil) {
+			if upstreamErr != nil && i == 2 {
+				yield(nil, upstreamErr)
+				return
+			}
+			if !yield([]byte("data: chunk-"+strconv.Itoa(i)), nil) {
 				return
 			}
 		}
@@ -692,13 +703,6 @@ func TestForward_PostResponseSkippedOnStreamAbort(t *testing.T) {
 		InvokeStream(mock.Anything, mock.Anything, mock.Anything).
 		Return(&appproxy.ProviderResponse{StatusCode: 200, Stream: stream}, nil).
 		Once()
-
-	seen := make(chan appplugins.ExecInput, 1)
-	p := &capturePlugin{
-		name:   "token_rate_limiter",
-		stages: []policy.Stage{policy.StagePreRequest, policy.StagePostResponse},
-		seen:   seen,
-	}
 	fwd := forwarderWithPlugin(t, invoker, p)
 
 	req := &infracontext.RequestContext{Body: []byte(`{"stream":true}`)}
@@ -710,15 +714,101 @@ func TestForward_PostResponseSkippedOnStreamAbort(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, res.Stream)
 
-	// Consumer aborts after the first line (simulating a client disconnect).
-	for range res.Stream {
-		break
+	read := 0
+	for _, lineErr := range res.Stream {
+		if lineErr != nil {
+			break
+		}
+		read++
+		if upstreamErr == nil && read == 2 {
+			break
+		}
 	}
+}
+
+func TestForward_AbortedStreamSkipsPluginsThatDoNotChargeIt(t *testing.T) {
+	seen := make(chan appplugins.ExecInput, 1)
+	forwardAbortedStream(t, &capturePlugin{
+		name:   "token_rate_limiter",
+		stages: []policy.Stage{policy.StagePreRequest, policy.StagePostResponse},
+		seen:   seen,
+	}, nil)
 
 	select {
 	case <-seen:
-		t.Fatal("PostResponse must not run when the stream is aborted mid-flight")
+		t.Fatal("a plugin that does not charge an aborted stream must not read its partial body")
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestForward_AbortedStreamIsChargedWithWhatWasSent(t *testing.T) {
+	tests := []struct {
+		name        string
+		upstreamErr error
+	}{
+		{name: "the client leaves"},
+		{name: "the upstream fails mid-answer", upstreamErr: errors.New("upstream reset")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			seen := make(chan appplugins.ExecInput, 1)
+			forwardAbortedStream(t, abortChargingPlugin{&capturePlugin{
+				name:   "token_rate_limiter",
+				stages: []policy.Stage{policy.StagePreRequest, policy.StagePostResponse},
+				seen:   seen,
+			}}, tt.upstreamErr)
+
+			select {
+			case in := <-seen:
+				assert.True(t, in.Response.StreamAborted)
+				assert.Equal(t, []byte("data: chunk-0\ndata: chunk-1\n"), in.Response.Body,
+					"post_response reads the events the client was sent")
+			case <-time.After(2 * time.Second):
+				t.Fatal("post_response never charged the aborted stream")
+			}
+		})
+	}
+}
+
+func TestForward_CompletedStreamIsNotMarkedAborted(t *testing.T) {
+	gatewayID := ids.New[ids.GatewayKind]()
+	bk := backendFor(gatewayID, "openai")
+	rc := routableConsumerWith(gatewayID, bk)
+	rc.Policies = []*policy.Policy{{
+		ID:       ids.New[ids.PolicyKind](),
+		Name:     "pol",
+		Slug:     "token_rate_limiter",
+		Enabled:  true,
+		Priority: 1,
+	}}
+	stream := func(yield func([]byte, error) bool) {
+		yield([]byte("data: chunk"), nil)
+	}
+	invoker := proxymocks.NewProviderInvoker(t)
+	invoker.EXPECT().
+		InvokeStream(mock.Anything, mock.Anything, mock.Anything).
+		Return(&appproxy.ProviderResponse{StatusCode: 200, Stream: stream}, nil).
+		Once()
+	seen := make(chan appplugins.ExecInput, 1)
+	fwd := forwarderWithPlugin(t, invoker, abortChargingPlugin{&capturePlugin{
+		name:   "token_rate_limiter",
+		stages: []policy.Stage{policy.StagePreRequest, policy.StagePostResponse},
+		seen:   seen,
+	}})
+	res, err := fwd.Forward(context.Background(), appproxy.ForwardInput{
+		GatewayID: gatewayID,
+		Consumer:  rc,
+		Request:   &infracontext.RequestContext{Body: []byte(`{"stream":true}`)},
+	})
+	require.NoError(t, err)
+	for range res.Stream {
+	}
+
+	select {
+	case in := <-seen:
+		assert.False(t, in.Response.StreamAborted)
+	case <-time.After(2 * time.Second):
+		t.Fatal("post_response never ran")
 	}
 }
 
