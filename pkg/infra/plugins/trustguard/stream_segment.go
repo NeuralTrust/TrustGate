@@ -623,18 +623,18 @@ func (v streamVerdicts) detectionOf(decision string, cutAtEval int) (streamDetec
 
 // streamBlockDecision is the decision the buffered leg would record for this
 // status, with a mask that a mode that blocks applies counted as transformed.
-func streamBlockDecision(status string, mode policy.Mode) string {
-	if classifyGuardStatus(status) == guardStatusTransform && appplugins.Blocks(mode) {
+func streamBlockDecision(resp *GuardResponse, mode policy.Mode) string {
+	if resp.class() == guardStatusTransform && appplugins.Blocks(mode) {
 		return decisionTransformed
 	}
-	return guardOutcomeDecision(status, mode)
+	return guardOutcomeDecision(resp.Status, mode)
 }
 
 // noteStreamVerdict remembers what TrustGuard decided on one block, so the
 // closing segment can publish a finding that neither cut nor rewrote the
 // stream. The guard's report cannot carry it: the guard never sees it.
 func (p *Plugin) noteStreamVerdict(ctx context.Context, in appplugins.ExecInput, seg appplugins.StreamSegment, resp *GuardResponse) {
-	decision := streamBlockDecision(resp.Status, in.Mode)
+	decision := streamBlockDecision(resp, in.Mode)
 	if decision == decisionAllowed {
 		return
 	}
@@ -749,7 +749,7 @@ func (e *transformUnappliableError) Error() string { return errTransformUnapplia
 func (e *transformUnappliableError) Is(target error) bool { return target == errTransformUnappliable }
 
 func segmentVerdict(mode policy.Mode, seg appplugins.StreamSegment, resp *GuardResponse) (*appplugins.SegmentVerdict, error) {
-	switch classifyGuardStatus(resp.Status) {
+	switch resp.class() {
 	case guardStatusTransform:
 		// A transform replaces the whole accumulated buffer. With nothing
 		// accumulated the flagged content is a tool call or reasoning text,

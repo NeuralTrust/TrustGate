@@ -134,18 +134,17 @@ func TestBlockBodyIncludesGateName(t *testing.T) {
 	}
 }
 
-func TestBlockBodyCopiesOnlyBlockOrAsk(t *testing.T) {
+func TestBlockBodyAlwaysSaysBlock(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
 		name   string
 		status string
-		want   string
 	}{
-		{name: "block", status: statusBlock, want: statusBlock},
-		{name: "ask", status: statusAsk, want: statusAsk},
-		{name: "unknown", status: "blok", want: statusBlock},
-		{name: "empty", status: "", want: statusBlock},
+		{name: "block", status: statusBlock},
+		{name: "ask whose mask cannot be applied", status: statusAsk},
+		{name: "unknown", status: "blok"},
+		{name: "empty", status: ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,8 +156,8 @@ func TestBlockBodyCopiesOnlyBlockOrAsk(t *testing.T) {
 			if err := json.Unmarshal(raw, &body); err != nil {
 				t.Fatalf("unmarshal: %v", err)
 			}
-			if body.Status != tc.want {
-				t.Fatalf("status = %q, want %q", body.Status, tc.want)
+			if body.Status != statusBlock {
+				t.Fatalf("status = %q, want %q", body.Status, statusBlock)
 			}
 		})
 	}

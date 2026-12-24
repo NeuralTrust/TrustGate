@@ -479,7 +479,7 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 		recordEvaluateFailure(ctx, failureReasonVerdictIncomplete)
 	}
 
-	if resp.Status == statusTransform {
+	if resp.class() == guardStatusTransform {
 		if a2aMode && appplugins.Blocks(in.Mode) {
 			// The masks are written into the parts, and the gateway writes
 			// them into the call or the answer; a mask it cannot write blocks.
@@ -518,8 +518,8 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 // few in a row retire inspection for every plugin on the stream, so one broken
 // guard would switch off the others.
 //
-// A block or ask verdict is what the engine said; the executor downgrades it
-// to a report for an observe-mode entry, so mode is not applied to those.
+// A block verdict is what the engine said; the executor downgrades it to a
+// report for an observe-mode entry, so mode is not applied to it.
 // An unrecognized status is the exception: a mode that blocks fail-closes
 // the segment here, and any other mode lets it through.
 func (p *Plugin) InspectSegment(
@@ -914,14 +914,16 @@ const (
 	// class: a missing status was already a pass. skip is this class: a Skip
 	// gate continues the request and is recorded allowed.
 	guardStatusAllow guardStatusClass = iota
-	// guardStatusReport forwards and records reported. error is in this class
-	// because that is what the default branch did with it.
+	// guardStatusReport forwards and records reported. ask is in this class:
+	// the gateway has nobody to ask, and whoever set the control chose to ask
+	// and not to block. error is in it because that is what the default branch
+	// did with it.
 	guardStatusReport
 	// guardStatusTransform is applied by the caller. If guardOutcomeDecision
 	// is asked, it records reported, which is what the old default returned.
 	// The stream leg rewrites the buffer, or refuses a mask it cannot apply.
 	guardStatusTransform
-	// guardStatusBlock is an explicit block or ask.
+	// guardStatusBlock is an explicit block.
 	guardStatusBlock
 	// guardStatusUnknown is a status this plugin does not recognize.
 	guardStatusUnknown
@@ -931,15 +933,24 @@ func classifyGuardStatus(status string) guardStatusClass {
 	switch status {
 	case statusAllow, statusSkip, "":
 		return guardStatusAllow
-	case statusReport, statusError:
+	case statusReport, statusAsk, statusError:
 		return guardStatusReport
 	case statusTransform:
 		return guardStatusTransform
-	case statusBlock, statusAsk:
+	case statusBlock:
 		return guardStatusBlock
 	default:
 		return guardStatusUnknown
 	}
+}
+
+// class is the class of the response's status, except for an ask that carries
+// a mask: another control masks the call the ask lets go on.
+func (r *GuardResponse) class() guardStatusClass {
+	if r.Status == statusAsk && len(r.TransformedPayload) > 0 {
+		return guardStatusTransform
+	}
+	return classifyGuardStatus(r.Status)
 }
 
 func guardOutcomeDecision(status string, mode policy.Mode) string {
