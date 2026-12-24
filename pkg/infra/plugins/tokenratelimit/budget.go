@@ -323,7 +323,7 @@ func (p *Plugin) budgetGate(
 				Model:    model,
 			}
 			applyCostCapTelemetry(&data, capTel)
-			setTokenExtras(event, data)
+			setTokenExtras(event, cfg, data)
 		}
 		return &appplugins.Result{StatusCode: http.StatusOK}, nil
 	}
@@ -340,7 +340,7 @@ func (p *Plugin) budgetGate(
 				Unpriced: true,
 			}
 			applyCostCapTelemetry(&data, capTel)
-			setTokenExtras(event, data)
+			setTokenExtras(event, cfg, data)
 			return nil, modelUnpricedError(model)
 		}
 	}
@@ -367,9 +367,9 @@ func (p *Plugin) budgetGate(
 			}
 			applyCostCapTelemetry(&failData, capTel)
 			if failsClosed && ctx.Err() == nil {
-				return nil, failClosed(ctx, mode, event, failData, "read_counter", err)
+				return nil, failClosed(ctx, cfg, mode, event, failData, "read_counter", err)
 			}
-			return p.counterUnavailable(ctx, policy.StagePreRequest, mode, event, failData, "read_counter", err)
+			return p.counterUnavailable(ctx, cfg, policy.StagePreRequest, mode, event, failData, "read_counter", err)
 		}
 		consumedByWindow[i] = consumed
 		if breachedIdx == -1 && exceeds(consumed, windows[i].max) {
@@ -384,9 +384,9 @@ func (p *Plugin) budgetGate(
 			failData := TokenRateLimiterData{Provider: provider, Model: model, Unpriced: unpriced}
 			applyCostCapTelemetry(&failData, capTel)
 			if failsClosed && ctx.Err() == nil {
-				return nil, failClosed(ctx, mode, event, failData, "reserve_tokens", err)
+				return nil, failClosed(ctx, cfg, mode, event, failData, "reserve_tokens", err)
 			}
-			return p.counterUnavailable(ctx, policy.StagePreRequest, mode, event, failData, "reserve_tokens", err)
+			return p.counterUnavailable(ctx, cfg, policy.StagePreRequest, mode, event, failData, "reserve_tokens", err)
 		}
 		usedByWindow, breachedIdx = used, refused
 	}
@@ -419,12 +419,12 @@ func (p *Plugin) budgetGate(
 	applyCostCapTelemetry(&data, capTel)
 
 	if !exceeded {
-		setTokenExtras(event, data)
+		setTokenExtras(event, cfg, data)
 		return &appplugins.Result{StatusCode: http.StatusOK, Headers: headers}, nil
 	}
 
 	data.LimitExceeded = true
-	setTokenExtras(event, data)
+	setTokenExtras(event, cfg, data)
 	appplugins.SetDecision(event, mode)
 
 	// A client retrying after Retry-After must clear every breached window.
@@ -481,6 +481,7 @@ func (p *Plugin) handleExceeded(
 // counter_unavailable, no Warn: the caller stopped waiting, Redis did not fail.
 func (p *Plugin) counterUnavailable(
 	ctx context.Context,
+	cfg *config,
 	stage policy.Stage,
 	mode policy.Mode,
 	event *metrics.EventContext,
@@ -504,12 +505,13 @@ func (p *Plugin) counterUnavailable(
 	data.FailureReason = string(appplugins.FailureCounterUnavailable)
 	data.FailureDetail = detail
 	data.FailureErrorClass = appplugins.CounterErrorClass(err)
-	setTokenExtras(event, data)
+	setTokenExtras(event, cfg, data)
 	return result, nil
 }
 
 func failClosed(
 	ctx context.Context,
+	cfg *config,
 	mode policy.Mode,
 	event *metrics.EventContext,
 	data TokenRateLimiterData,
@@ -528,7 +530,7 @@ func failClosed(
 	data.FailureReason = string(appplugins.FailureCounterUnavailable)
 	data.FailureDetail = detail
 	data.FailureErrorClass = appplugins.CounterErrorClass(err)
-	setTokenExtras(event, data)
+	setTokenExtras(event, cfg, data)
 	appplugins.SetDecisionFromOutcome(event, decisionFailedClosed)
 	return budgetUnavailableError()
 }
@@ -594,7 +596,7 @@ func (p *Plugin) accrue(
 		total, err := recordScript.Run(ctx, p.redis, []string{w.key}, int64(tokens), w.windowSec).Int64()
 		if err != nil {
 			failData := TokenRateLimiterData{Provider: provider, Model: model, TokensActual: tokens}
-			return p.counterUnavailable(ctx, policy.StagePostResponse, mode, event, failData, "record_tokens", err)
+			return p.counterUnavailable(ctx, cfg, policy.StagePostResponse, mode, event, failData, "record_tokens", err)
 		}
 		total = p.carryOverFresh(ctx, w, total, int64(tokens))
 		if w.key == primary.key {
@@ -608,7 +610,7 @@ func (p *Plugin) accrue(
 		remaining = 0
 	}
 
-	setTokenExtras(event, TokenRateLimiterData{
+	setTokenExtras(event, cfg, TokenRateLimiterData{
 		Stage:           string(policy.StagePostResponse),
 		CounterKey:      primary.key,
 		Provider:        provider,
@@ -651,7 +653,7 @@ func (p *Plugin) accrueDollars(
 			slog.String("provider", provider),
 			slog.String("model", model),
 			slog.String("served_model", servedModel))
-		setTokenExtras(event, TokenRateLimiterData{
+		setTokenExtras(event, cfg, TokenRateLimiterData{
 			Stage:    string(policy.StagePostResponse),
 			Provider: provider,
 			Model:    model,
@@ -691,7 +693,7 @@ func (p *Plugin) accrueDollars(
 				CostMicroUSD:   micros,
 				MemberUnpriced: memberUnpriced,
 			}
-			return p.counterUnavailable(ctx, policy.StagePostResponse, mode, event, failData, "record_cost", err)
+			return p.counterUnavailable(ctx, cfg, policy.StagePostResponse, mode, event, failData, "record_cost", err)
 		}
 		total = p.carryOverFresh(ctx, w, total, micros)
 		if w.key == primary.key {
@@ -699,7 +701,7 @@ func (p *Plugin) accrueDollars(
 		}
 	}
 
-	setTokenExtras(event, TokenRateLimiterData{
+	setTokenExtras(event, cfg, TokenRateLimiterData{
 		Stage:            string(policy.StagePostResponse),
 		CounterKey:       primary.key,
 		Provider:         provider,

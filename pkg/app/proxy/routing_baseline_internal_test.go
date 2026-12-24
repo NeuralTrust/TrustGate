@@ -160,29 +160,36 @@ func TestSmartRoutingBaseline(t *testing.T) {
 	})
 }
 
-func TestTakeTierRouted(t *testing.T) {
+func TestTakeRoutingDecision(t *testing.T) {
 	t.Run("reports and drains a tier decision", func(t *testing.T) {
+		score := 0.62
+		tier := routingdomain.TierChoice{Tier: 2, Tiers: 3, Reason: routingdomain.TierByScore, Score: &score}
 		req := &infracontext.RequestContext{
-			RoutingDecision: &infracontext.RoutingDecision{TierApplied: true},
+			RoutingDecision: &infracontext.RoutingDecision{TierApplied: true, Tier: tier},
 		}
 
-		assert.True(t, takeTierRouted(req))
+		got := takeRoutingDecision(req)
+		assert.True(t, got.TierApplied)
+		assert.Equal(t, tier, got.Tier)
 		assert.Nil(t, req.RoutingDecision,
 			"a hop that never consults the strategy must not inherit this decision")
-		assert.False(t, takeTierRouted(req))
+		assert.Equal(t, infracontext.RoutingDecision{}, takeRoutingDecision(req))
 	})
 
-	t.Run("reports false for a fail-open decision", func(t *testing.T) {
+	t.Run("keeps the tier of a fail-open decision", func(t *testing.T) {
+		tier := routingdomain.TierChoice{Tier: 3, Tiers: 3, Reason: routingdomain.TierByFallback, Fallback: routingdomain.TierFallbackScorerUnavailable}
 		req := &infracontext.RequestContext{
-			RoutingDecision: &infracontext.RoutingDecision{TierApplied: false},
+			RoutingDecision: &infracontext.RoutingDecision{TierApplied: false, Tier: tier},
 		}
 
-		assert.False(t, takeTierRouted(req))
+		got := takeRoutingDecision(req)
+		assert.False(t, got.TierApplied)
+		assert.Equal(t, tier, got.Tier)
 		assert.Nil(t, req.RoutingDecision)
 	})
 
-	t.Run("reports false when no strategy decided", func(t *testing.T) {
-		assert.False(t, takeTierRouted(&infracontext.RequestContext{}))
-		assert.False(t, takeTierRouted(nil))
+	t.Run("reports nothing when no strategy decided", func(t *testing.T) {
+		assert.Equal(t, infracontext.RoutingDecision{}, takeRoutingDecision(&infracontext.RequestContext{}))
+		assert.Equal(t, infracontext.RoutingDecision{}, takeRoutingDecision(nil))
 	})
 }

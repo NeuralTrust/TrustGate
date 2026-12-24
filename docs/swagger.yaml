@@ -4230,6 +4230,27 @@ definitions:
         type: boolean
       status_code:
         type: integer
+      tier:
+        description: |-
+          Tier is the smart routing tier this attempt's route was chosen from,
+          counted from 1 for the tier with the lowest min_score, and TierCount the
+          number of tiers. They are set only on an attempt smart routing chose,
+          with TierReason: score, session, escalation or fallback. TierScore is
+          the difficulty score when this choice computed one, to three decimals.
+          TierRequested is the tier the decision asked for when none of its routes
+          was available and a higher tier served. TierFallback says why no tier
+          could be decided.
+        type: integer
+      tier_count:
+        type: integer
+      tier_fallback:
+        type: string
+      tier_reason:
+        type: string
+      tier_requested:
+        type: integer
+      tier_score:
+        type: number
     type: object
   github_com_NeuralTrust_TrustGate_pkg_infra_metrics_events.Consumer:
     properties:
@@ -4511,6 +4532,12 @@ definitions:
         type: boolean
       latency_ms:
         type: integer
+      mode:
+        description: |-
+          Mode is the mode the policy ran in: enforce, observe or throttle. An
+          observe policy only records what it would have done, so its decision
+          is observe whenever it found something and absent otherwise.
+        type: string
       name:
         type: string
       score:

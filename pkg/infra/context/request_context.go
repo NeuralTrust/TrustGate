@@ -26,6 +26,7 @@ import (
 	keygroupdomain "github.com/NeuralTrust/TrustGate/pkg/domain/keygroup"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
+	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 )
 
 // Metadata keys the MCP tools/call path sets on RequestContext once the tool
@@ -51,8 +52,11 @@ type Attachment struct {
 	Data        []byte
 }
 
+// RoutingDecision is what smart routing decided for the route it returned:
+// whether its tier table chose that route, and the tier it was chosen from.
 type RoutingDecision struct {
 	TierApplied bool
+	Tier        routingdomain.TierChoice
 }
 
 // BedrockNativeTarget is the Bedrock Runtime operation and model a native

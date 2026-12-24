@@ -147,6 +147,7 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 		cfg.ruleModel = admittedRuleModel(cfg, in.Request, "token_rate_limiter.rule_model."+in.Config.ID, in.Stage)
 		cfg.hasRuleModel = true
 	}
+	cfg.partition = cfg.groupBy.Telemetry(in.Request)
 	base := newCounterBase(cfg, in.Config.ID, dimension, subject, cfg.groupBy.KeySuffix(in.Request)+counter.Suffix)
 	if counter.Dimension != "" {
 		dimension = counter.Dimension
@@ -310,9 +311,19 @@ func (p *Plugin) postResponse(
 	return p.accrue(ctx, cfg, base, modelFor(cfg, req), req, resp, mode, event)
 }
 
-func setTokenExtras(event *metrics.EventContext, data TokenRateLimiterData) {
+// setTokenExtras records data on the event with the group_by counter the
+// request was counted in, a withheld header value kept out of its counter key.
+func setTokenExtras(event *metrics.EventContext, cfg *config, data TokenRateLimiterData) {
 	if event == nil {
 		return
+	}
+	if cfg != nil {
+		data.GroupBy = cfg.partition.GroupBy
+		data.GroupByHeader = cfg.partition.Header
+		data.GroupByClaim = cfg.partition.Claim
+		data.GroupByValue = cfg.partition.Value
+		data.GroupByValueWithheld = cfg.partition.ValueWithheld
+		data.CounterKey = cfg.partition.CounterKey(data.CounterKey)
 	}
 	event.SetExtras(data)
 }

@@ -1145,6 +1145,11 @@ func TestForward_SameBackendRetryKeepsTierDecision(t *testing.T) {
 
 	served := servedLLMAttrs(t, rt)
 	assert.True(t, served.TierApplied, "the retry span must keep the tier decision")
+	assert.Equal(t, 2, served.Tier.Tier, "the retry span must keep the tier the route was chosen from")
+	assert.Equal(t, 2, served.Tier.Tiers)
+	assert.Equal(t, routingdomain.TierByScore, served.Tier.Reason)
+	require.NotNil(t, served.Tier.Score)
+	assert.InDelta(t, 0.9, *served.Tier.Score, 1e-12)
 	require.NotNil(t, served.Baseline)
 	assert.Equal(t, "model-high", served.Baseline.Model)
 }

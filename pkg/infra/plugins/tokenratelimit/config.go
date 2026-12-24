@@ -98,6 +98,9 @@ type config struct {
 	// another model's rule.
 	ruleModel    string
 	hasRuleModel bool
+	// partition is what the request's extras say about the group_by counter
+	// it was counted in.
+	partition appplugins.PartitionTelemetry
 }
 
 var limitModes = []string{limitper.Shared, limitper.Application, limitper.APIKey, limitper.Model, limitper.Header}
