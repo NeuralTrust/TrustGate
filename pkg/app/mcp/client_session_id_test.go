@@ -220,7 +220,7 @@ func (g *guardServer) evaluations() []evaluation {
 }
 
 // A tools/call reaches TrustGuard with the client's conversation on both legs,
-// however it names the tool.
+// however it names the tool, and the gateway records the same one.
 func TestToolsCall_TellsTrustGuardTheClientsSession(t *testing.T) {
 	t.Parallel()
 	const (
@@ -343,6 +343,7 @@ func TestToolsCall_TellsTrustGuardTheClientsSession(t *testing.T) {
 						want = append(want, e)
 					}
 					assert.Equal(t, want, guard.evaluations())
+					assert.Equal(t, session.want, w.rt.Metadata().SessionID, "the request's trace")
 				})
 			}
 		}

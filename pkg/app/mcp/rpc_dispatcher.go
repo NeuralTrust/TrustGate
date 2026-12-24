@@ -325,6 +325,12 @@ func markMetaTool(ctx context.Context) {
 	}
 }
 
+func recordSession(ctx context.Context, id string) {
+	if rt := trace.FromContext(ctx); rt != nil {
+		rt.SetSessionID(id)
+	}
+}
+
 func (d *RPCDispatcher) callTool(ctx context.Context, req dispatchRequest) (any, error) {
 	var params struct {
 		Name      string          `json:"name"`
@@ -338,6 +344,7 @@ func (d *RPCDispatcher) callTool(ctx context.Context, req dispatchRequest) (any,
 		return nil, err
 	}
 	req.sessionID = clientSessionID(ctx, params.Meta)
+	recordSession(ctx, req.sessionID)
 	switch params.Name {
 	case SearchToolName:
 		return d.search(ctx, req, params.Arguments)

@@ -176,6 +176,17 @@ func (t *RequestTrace) SetConsumer(id, name string) {
 	t.mu.Unlock()
 }
 
+// SetSessionID records the conversation the client named. The id is cloned:
+// the trace is read after the request that carried it is over.
+func (t *RequestTrace) SetSessionID(id string) {
+	if id == "" {
+		return
+	}
+	t.mu.Lock()
+	t.meta.SessionID = strings.Clone(id)
+	t.mu.Unlock()
+}
+
 // AuthKindPersonal and AuthKindApplication are the kinds of api key a request
 // is attributed to: one a user owns (their personal key or a group key), and
 // one an application holds.
