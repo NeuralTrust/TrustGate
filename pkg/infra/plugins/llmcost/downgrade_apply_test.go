@@ -61,9 +61,57 @@ func TestApplyDowngrade(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			body := string(tt.req.Body)
-			model, rewritten, headers, ok := ApplyDowngrade(context.Background(), tt.catalog, tt.req, "orig", "gpt-4o-mini")
+			model, rewritten, headers, ok := ApplyDowngrade(context.Background(), tt.catalog, nil, tt.req, "orig", "gpt-4o-mini")
 			assert.Equal(t, tt.wantOK, ok)
 			assert.Equal(t, body, string(tt.req.Body), "the request body is never rewritten in place")
+			if !tt.wantOK {
+				assert.Empty(t, model)
+				assert.Nil(t, rewritten)
+				assert.Nil(t, headers)
+				return
+			}
+			assert.Equal(t, "gpt-4o-mini", model)
+			assert.JSONEq(t, `{"model":"gpt-4o-mini"}`, string(rewritten))
+			assert.Equal(t, []string{"orig→gpt-4o-mini"}, headers[DowngradeHeader])
+		})
+	}
+}
+
+type stubLiveDeployments struct {
+	listed bool
+	known  bool
+}
+
+func (s stubLiveDeployments) DeploymentListed(context.Context, string, string, string, string) (bool, bool) {
+	return s.listed, s.known
+}
+
+func TestApplyDowngrade_AzureLiveDeployments(t *testing.T) {
+	azureChat := func() *infracontext.RequestContext {
+		return &infracontext.RequestContext{
+			Provider:        "azure",
+			SourceFormat:    "openai",
+			ProxyCapability: "chat",
+			GatewayID:       "gw",
+			RegistryID:      "reg",
+			Body:            []byte(`{"model":"gpt-5.4-mini-std"}`),
+		}
+	}
+	tests := []struct {
+		name   string
+		live   LiveDeployments
+		wantOK bool
+	}{
+		{name: "target deployment is listed", live: stubLiveDeployments{listed: true, known: true}, wantOK: true},
+		{name: "target deployment is absent", live: stubLiveDeployments{known: true}},
+		{name: "live listing unavailable", live: stubLiveDeployments{}, wantOK: true},
+		{name: "no live listing", wantOK: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := azureChat()
+			model, rewritten, headers, ok := ApplyDowngrade(context.Background(), verdictCatalog(appcatalog.VerdictUnknown), tt.live, req, "orig", "gpt-4o-mini")
+			assert.Equal(t, tt.wantOK, ok)
 			if !tt.wantOK {
 				assert.Empty(t, model)
 				assert.Nil(t, rewritten)

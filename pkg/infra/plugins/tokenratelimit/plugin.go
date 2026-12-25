@@ -44,6 +44,7 @@ type Plugin struct {
 	registry *adapter.Registry
 	pricing  appcatalog.PricingResolver
 	catalog  llmcost.ModelCatalog
+	live     llmcost.LiveDeployments
 	now      func() time.Time
 	unpriced *memberUnpricedLog
 	newID    func() string
@@ -58,6 +59,12 @@ type Option func(*Plugin)
 // does not list, instead of sending that provider a model it cannot serve.
 func WithModelCatalog(catalog llmcost.ModelCatalog) Option {
 	return func(p *Plugin) { p.catalog = catalog }
+}
+
+// WithLiveDeployments makes an Azure downgrade refuse a target the registry's
+// live listing does not name as a deployment.
+func WithLiveDeployments(live llmcost.LiveDeployments) Option {
+	return func(p *Plugin) { p.live = live }
 }
 
 func New(redisClient redis.UniversalClient, registry *adapter.Registry, pricing appcatalog.PricingResolver, opts ...Option) *Plugin {
@@ -253,7 +260,7 @@ func (p *Plugin) preRequest(
 			appplugins.SetDecision(event, mode)
 			if appplugins.Blocks(mode) {
 				if cfg.CostCap.BehaviorOnViolation == llmcost.BehaviorDowngrade {
-					newModel, body, hdr, ok := llmcost.ApplyDowngrade(ctx, p.catalog, req, model, cfg.CostCap.DowngradeTo)
+					newModel, body, hdr, ok := llmcost.ApplyDowngrade(ctx, p.catalog, p.live, req, model, cfg.CostCap.DowngradeTo)
 					if !ok {
 						return nil, llmcost.CostCapError(dec)
 					}
