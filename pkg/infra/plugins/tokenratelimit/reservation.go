@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strconv"
 	"sync"
@@ -286,10 +287,16 @@ func (p *Plugin) dollarReservation(ctx context.Context, cfg *config, req *infrac
 }
 
 func holdMicroUSD(costUSD float64) int64 {
-	if costUSD <= 0 {
+	if math.IsNaN(costUSD) || costUSD <= 0 {
 		return 0
 	}
+	if math.IsInf(costUSD, 1) || costUSD >= float64(math.MaxInt64)/1e6 {
+		return math.MaxInt64
+	}
 	micros := llmcost.MicroUSD(costUSD)
+	if micros < 0 {
+		return math.MaxInt64
+	}
 	if micros < 1 {
 		return 1
 	}

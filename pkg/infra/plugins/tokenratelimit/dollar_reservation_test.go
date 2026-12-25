@@ -17,6 +17,7 @@ package tokenratelimit
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"sync"
 	"testing"
@@ -109,9 +110,14 @@ func TestHoldMicroUSD(t *testing.T) {
 	}{
 		{name: "zero", cost: 0, want: 0},
 		{name: "negative", cost: -1, want: 0},
+		{name: "nan", cost: math.NaN(), want: 0},
+		{name: "negative infinity", cost: math.Inf(-1), want: 0},
 		{name: "exact micro", cost: 0.000015, want: 15},
 		{name: "tiny positive never holds zero", cost: 0.0000004, want: 1},
 		{name: "one micro", cost: 0.000001, want: 1},
+		{name: "positive infinity", cost: math.Inf(1), want: math.MaxInt64},
+		{name: "overflowing micro-USD", cost: float64(math.MaxInt64)/1e6 + 1, want: math.MaxInt64},
+		{name: "huge declared output at a high rate", cost: float64(maxDeclaredOutput) * 10, want: math.MaxInt64},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -316,6 +322,26 @@ func TestPlugin_DollarHeartbeatKeepsALongRequestHeld(t *testing.T) {
 
 	next := admitRequest(t, p, settings, policy.ModeEnforce, promptBody(4, ""))
 	assert.Equal(t, "0.025000", remainingUSD(t, next), "the long request still holds its estimate")
+}
+
+func TestPlugin_DollarHugeMaxTokensIsRefused(t *testing.T) {
+	p, _, _ := newReservingPlugin(t)
+	settings := dollarReservationSettings(1, "5m", 0, 10)
+	cfg, err := parseConfig(settings)
+	require.NoError(t, err)
+	req := llmRequest(`{"model":"gpt-4o-mini","max_tokens":1e15}`, nil)
+
+	amount, firm := p.dollarReservation(context.Background(), cfg, req, "gpt-4o-mini", estimateRequest(req.Body))
+	assert.Equal(t, int64(math.MaxInt64), firm)
+	assert.Equal(t, int64(math.MaxInt64), amount)
+
+	got := admitRequest(t, p, settings, policy.ModeEnforce, `{"model":"gpt-4o-mini","max_tokens":1e15}`)
+	require.Equal(t, http.StatusTooManyRequests, got.status, "an overflowing output cap is refused, not held as $0.000001")
+	got.done.Run()
+
+	next := admitRequest(t, p, settings, policy.ModeEnforce, promptBody(4, ""))
+	assert.Equal(t, http.StatusOK, next.status)
+	assert.Equal(t, "1.000000", remainingUSD(t, next), "the refused request left nothing held")
 }
 
 func TestPlugin_DollarLargeMaxTokensMustFitTheRemainingBudget(t *testing.T) {
