@@ -30,6 +30,7 @@ import (
 	appregistry "github.com/NeuralTrust/TrustGate/pkg/app/registry"
 	commonerrors "github.com/NeuralTrust/TrustGate/pkg/common/errors"
 	domain "github.com/NeuralTrust/TrustGate/pkg/domain/catalog"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	providerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/provider"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"golang.org/x/sync/singleflight"
@@ -75,6 +76,12 @@ type LiveCatalogLister interface {
 	List(ctx context.Context, in ServerlessFilterInput) []domain.Model
 }
 
+// LiveDeploymentLookup reports whether a registry's live listing names a
+// deployment. known is false when the listing cannot be read.
+type LiveDeploymentLookup interface {
+	DeploymentListed(ctx context.Context, gatewayID, registryID, providerCode, deployment string) (listed, known bool)
+}
+
 type LiveModel struct {
 	ID          string
 	DisplayName string
@@ -109,6 +116,7 @@ type cachedLiveModels struct {
 var (
 	_ LiveAvailabilityFilter = (*liveAvailabilityFilter)(nil)
 	_ LiveCatalogLister      = (*liveAvailabilityFilter)(nil)
+	_ LiveDeploymentLookup   = (*liveAvailabilityFilter)(nil)
 )
 
 type liveAvailabilityFilter struct {
@@ -134,9 +142,9 @@ func NewLiveCatalog(
 	finder appregistry.Finder,
 	source LiveModelSource,
 	logger *slog.Logger,
-) (LiveAvailabilityFilter, LiveCatalogLister) {
+) (LiveAvailabilityFilter, LiveCatalogLister, LiveDeploymentLookup) {
 	live := newLiveCatalog(finder, source, logger)
-	return live, live
+	return live, live, live
 }
 
 func newLiveCatalog(
@@ -381,6 +389,42 @@ func deploymentModels(catalogModels []domain.Model, live []LiveModel) []domain.M
 		out = append(out, entry)
 	}
 	return out
+}
+
+func (f *liveAvailabilityFilter) DeploymentListed(
+	ctx context.Context,
+	gatewayID, registryID, providerCode, deployment string,
+) (bool, bool) {
+	if f == nil {
+		return false, false
+	}
+	gw, err := ids.Parse[ids.GatewayKind](strings.TrimSpace(gatewayID))
+	if err != nil || gw.IsNil() {
+		return false, false
+	}
+	regID, err := ids.Parse[ids.RegistryKind](strings.TrimSpace(registryID))
+	if err != nil || regID.IsNil() {
+		return false, false
+	}
+	providerCode = strings.ToLower(strings.TrimSpace(providerCode))
+	deployment = strings.TrimSpace(deployment)
+	if providerCode == "" || deployment == "" {
+		return false, false
+	}
+	live, err := f.registryModels(ctx, ServerlessFilterInput{
+		ProviderCode: providerCode,
+		GatewayID:    gw,
+		RegistryID:   regID,
+	})
+	if err != nil {
+		return false, false
+	}
+	for _, model := range servingModels(live) {
+		if strings.TrimSpace(model.ID) == deployment {
+			return true, true
+		}
+	}
+	return false, true
 }
 
 func (f *liveAvailabilityFilter) liveModels(

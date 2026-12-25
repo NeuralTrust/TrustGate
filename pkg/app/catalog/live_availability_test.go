@@ -503,7 +503,7 @@ func TestLiveCatalog_ListsARegistryTheCatalogDoesNotCarry(t *testing.T) {
 	finder.EXPECT().FindByID(mock.Anything, gatewayID, registryID).
 		Return(compatibleRegistry(apiKeyAuth("sk-local")), nil).Once()
 
-	_, lister := appcatalog.NewLiveCatalog(finder, source, discardLogger())
+	_, lister, _ := appcatalog.NewLiveCatalog(finder, source, discardLogger())
 	got := lister.List(context.Background(), appcatalog.ServerlessFilterInput{
 		ProviderCode: providers.ProviderOpenAICompatible,
 		GatewayID:    gatewayID,
@@ -524,7 +524,7 @@ func TestLiveCatalog_NeverWidensACatalogThatAnswered(t *testing.T) {
 	finder := regmocks.NewFinder(t)
 	source := &stubLiveModelSource{models: liveIDs("gpt-4o-mini", "gpt-5.6")}
 
-	_, lister := appcatalog.NewLiveCatalog(finder, source, discardLogger())
+	_, lister, _ := appcatalog.NewLiveCatalog(finder, source, discardLogger())
 	got := lister.List(context.Background(), appcatalog.ServerlessFilterInput{
 		ProviderCode: providers.ProviderOpenAI,
 		GatewayID:    ids.New[ids.GatewayKind](),
@@ -541,7 +541,7 @@ func TestLiveCatalog_StaysSilentWithoutARegistryToAsk(t *testing.T) {
 	finder := regmocks.NewFinder(t)
 	source := &stubLiveModelSource{models: liveIDs("whatever")}
 
-	_, lister := appcatalog.NewLiveCatalog(finder, source, discardLogger())
+	_, lister, _ := appcatalog.NewLiveCatalog(finder, source, discardLogger())
 
 	assert.Nil(t, lister.List(context.Background(), appcatalog.ServerlessFilterInput{
 		ProviderCode: providers.ProviderOpenAICompatible,
@@ -553,7 +553,7 @@ func TestLiveCatalog_LeavesBedrockAlone(t *testing.T) {
 	finder := regmocks.NewFinder(t)
 	source := &stubLiveModelSource{models: liveIDs("anthropic.claude")}
 
-	_, lister := appcatalog.NewLiveCatalog(finder, source, discardLogger())
+	_, lister, _ := appcatalog.NewLiveCatalog(finder, source, discardLogger())
 	got := lister.List(context.Background(), appcatalog.ServerlessFilterInput{
 		ProviderCode: providers.ProviderBedrock,
 		GatewayID:    ids.New[ids.GatewayKind](),
@@ -574,7 +574,7 @@ func TestLiveCatalog_ReportsNothingWhenTheProviderCannotBeAsked(t *testing.T) {
 	finder.EXPECT().FindByID(mock.Anything, gatewayID, registryID).
 		Return(compatibleRegistry(apiKeyAuth("sk-local")), nil).Once()
 
-	_, lister := appcatalog.NewLiveCatalog(finder, source, discardLogger())
+	_, lister, _ := appcatalog.NewLiveCatalog(finder, source, discardLogger())
 	got := lister.List(context.Background(), appcatalog.ServerlessFilterInput{
 		ProviderCode: providers.ProviderOpenAICompatible,
 		GatewayID:    gatewayID,
@@ -605,4 +605,69 @@ func TestLiveAvailabilityFilter_UnresolvedSecretNeverReachesTheProvider(t *testi
 
 	require.ErrorIs(t, err, registrydomain.ErrSecretUnavailable)
 	assert.Zero(t, source.calls, "a blank credential must never be sent to the provider")
+}
+
+func TestLiveDeploymentLookup_AzureMatchesDeploymentNameVerbatim(t *testing.T) {
+	t.Parallel()
+
+	finder := regmocks.NewFinder(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	registryID := ids.New[ids.RegistryKind]()
+	source := &stubLiveModelSource{models: []appcatalog.LiveModel{
+		{ID: "gpt-5.4-mini-std", ProviderModel: "gpt-4o-mini"},
+		{ID: "gpt-4o-mini-prod", ProviderModel: "gpt-4o-mini"},
+	}}
+	finder.EXPECT().FindByID(mock.Anything, gatewayID, registryID).
+		Return(azureRegistry(apiKeyAuth("azure-key")), nil).Times(2)
+
+	_, _, lookup := appcatalog.NewLiveCatalog(finder, source, discardLogger())
+
+	listed, known := lookup.DeploymentListed(context.Background(), gatewayID.String(), registryID.String(), providers.ProviderAzure, "gpt-4o-mini-prod")
+	assert.True(t, known)
+	assert.True(t, listed)
+
+	listed, known = lookup.DeploymentListed(context.Background(), gatewayID.String(), registryID.String(), providers.ProviderAzure, "gpt-4o-mini")
+	assert.True(t, known)
+	assert.False(t, listed, "a model family name is not a deployment name")
+}
+
+func TestLiveDeploymentLookup_AzureReportsAbsentWhenListingOmitsTheTarget(t *testing.T) {
+	t.Parallel()
+
+	finder := regmocks.NewFinder(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	registryID := ids.New[ids.RegistryKind]()
+	source := &stubLiveModelSource{models: liveIDs("gpt-5.4-mini-std")}
+	finder.EXPECT().FindByID(mock.Anything, gatewayID, registryID).
+		Return(azureRegistry(apiKeyAuth("azure-key")), nil).Once()
+
+	_, _, lookup := appcatalog.NewLiveCatalog(finder, source, discardLogger())
+	listed, known := lookup.DeploymentListed(context.Background(), gatewayID.String(), registryID.String(), providers.ProviderAzure, "gpt-4o-mini")
+	assert.True(t, known)
+	assert.False(t, listed)
+}
+
+func TestLiveDeploymentLookup_UnknownWhenListingFails(t *testing.T) {
+	t.Parallel()
+
+	finder := regmocks.NewFinder(t)
+	gatewayID := ids.New[ids.GatewayKind]()
+	registryID := ids.New[ids.RegistryKind]()
+	source := &stubLiveModelSource{err: errors.New("provider unavailable")}
+	finder.EXPECT().FindByID(mock.Anything, gatewayID, registryID).
+		Return(azureRegistry(apiKeyAuth("azure-key")), nil).Once()
+
+	_, _, lookup := appcatalog.NewLiveCatalog(finder, source, discardLogger())
+	listed, known := lookup.DeploymentListed(context.Background(), gatewayID.String(), registryID.String(), providers.ProviderAzure, "gpt-4o-mini")
+	assert.False(t, known)
+	assert.False(t, listed)
+}
+
+func TestLiveDeploymentLookup_UnknownWithoutRegistryID(t *testing.T) {
+	t.Parallel()
+
+	_, _, lookup := appcatalog.NewLiveCatalog(regmocks.NewFinder(t), &stubLiveModelSource{models: liveIDs("gpt-4o-mini")}, discardLogger())
+	listed, known := lookup.DeploymentListed(context.Background(), ids.New[ids.GatewayKind]().String(), "", providers.ProviderAzure, "gpt-4o-mini")
+	assert.False(t, known)
+	assert.False(t, listed)
 }

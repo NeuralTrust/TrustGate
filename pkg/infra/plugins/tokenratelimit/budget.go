@@ -456,7 +456,7 @@ func (p *Plugin) handleExceeded(
 
 	switch cfg.BehaviorOnExceeded {
 	case behaviorDowngradeModel:
-		if _, body, hdr, ok := llmcost.ApplyDowngrade(ctx, p.catalog, req, model, cfg.DowngradeTo); ok {
+		if _, body, hdr, ok := llmcost.ApplyDowngrade(ctx, p.catalog, p.live, req, model, cfg.DowngradeTo); ok {
 			return &appplugins.Result{StatusCode: http.StatusOK, RequestBody: body, Headers: mergeHeaderValues(headers, hdr)}, nil
 		}
 		return nil, budgetExceededError(cfg.Unit, scope, w.label, withBudgetMeta(headers, cfg.Unit, scope, w.label), retryAfter())

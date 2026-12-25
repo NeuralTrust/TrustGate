@@ -56,10 +56,31 @@ var qaCatalog = providerCatalog{
 
 func newCatalogPlugin(t *testing.T, catalog llmcost.ModelCatalog) *Plugin {
 	t.Helper()
+	return newCatalogPluginWithLive(t, catalog, nil)
+}
+
+func newCatalogPluginWithLive(t *testing.T, catalog llmcost.ModelCatalog, live llmcost.LiveDeployments) *Plugin {
+	t.Helper()
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
-	return New(rdb, adapter.NewRegistry(), nil, WithModelCatalog(catalog))
+	opts := []Option{WithModelCatalog(catalog)}
+	if live != nil {
+		opts = append(opts, WithLiveDeployments(live))
+	}
+	return New(rdb, adapter.NewRegistry(), nil, opts...)
+}
+
+type stubLiveDeployments struct {
+	deployments []string
+	unavailable bool
+}
+
+func (s stubLiveDeployments) DeploymentListed(_ context.Context, _, _, _, deployment string) (bool, bool) {
+	if s.unavailable {
+		return false, false
+	}
+	return slices.Contains(s.deployments, deployment), true
 }
 
 func downgradeBudgetSettings() map[string]any {
@@ -143,6 +164,54 @@ func TestPlugin_Budget_DowngradeAppliesWhenTheProviderMayServeTheTarget(t *testi
 	}
 }
 
+func azureDowngradeRequest() *infracontext.RequestContext {
+	return &infracontext.RequestContext{
+		Provider:        "azure",
+		SourceFormat:    "openai",
+		ProxyCapability: "chat",
+		GatewayID:       "gw",
+		RegistryID:      "reg",
+		Body:            []byte(`{"model":"gpt-5.4-mini-std"}`),
+	}
+}
+
+func TestPlugin_Budget_AzureDowngradeAppliesWhenTheLiveListingNamesTheTarget(t *testing.T) {
+	p := newCatalogPluginWithLive(t, qaCatalog, stubLiveDeployments{deployments: []string{"gpt-4o-mini"}})
+	settings := downgradeBudgetSettings()
+	exhaustBudget(t, p, settings)
+
+	req := azureDowngradeRequest()
+	res, err := p.Execute(context.Background(), input(policy.StagePreRequest, settings, req, &infracontext.ResponseContext{}))
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.Equal(t, []string{"gpt-5.4-mini-std→gpt-4o-mini"}, res.Headers[llmcost.DowngradeHeader])
+	assert.Contains(t, string(res.RequestBody), `"model":"gpt-4o-mini"`)
+}
+
+func TestPlugin_Budget_AzureDowngradeRefusedWhenTheLiveListingOmitsTheTarget(t *testing.T) {
+	p := newCatalogPluginWithLive(t, qaCatalog, stubLiveDeployments{deployments: []string{"gpt-5.4-mini-std"}})
+	settings := downgradeBudgetSettings()
+	exhaustBudget(t, p, settings)
+
+	req := azureDowngradeRequest()
+	body := string(req.Body)
+	res, err := p.Execute(context.Background(), input(policy.StagePreRequest, settings, req, &infracontext.ResponseContext{}))
+	requireBudgetRefusal(t, res, err, req, body)
+}
+
+func TestPlugin_Budget_AzureDowngradeAppliesWhenTheLiveListingIsUnavailable(t *testing.T) {
+	p := newCatalogPluginWithLive(t, qaCatalog, stubLiveDeployments{unavailable: true})
+	settings := downgradeBudgetSettings()
+	exhaustBudget(t, p, settings)
+
+	req := azureDowngradeRequest()
+	res, err := p.Execute(context.Background(), input(policy.StagePreRequest, settings, req, &infracontext.ResponseContext{}))
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.Equal(t, []string{"gpt-5.4-mini-std→gpt-4o-mini"}, res.Headers[llmcost.DowngradeHeader])
+	assert.Contains(t, string(res.RequestBody), `"model":"gpt-4o-mini"`)
+}
+
 func TestPlugin_CostCap_DowngradeRefusedWhenTheProviderDoesNotListTheTarget(t *testing.T) {
 	p := newCatalogPlugin(t, qaCatalog)
 	settings := map[string]any{
@@ -164,4 +233,52 @@ func TestPlugin_CostCap_DowngradeRefusedWhenTheProviderDoesNotListTheTarget(t *t
 	require.True(t, ok)
 	assert.Equal(t, 403, pe.StatusCode)
 	assert.Equal(t, body, string(req.Body))
+}
+
+func azureCostCapDowngradeSettings() map[string]any {
+	return map[string]any{
+		"pricing_table":  "custom",
+		"custom_pricing": map[string]any{"gpt-5.4-mini-std": map[string]any{"input": 0.001, "output": 0.002}},
+		"cost_cap": map[string]any{
+			"enabled":                      true,
+			"max_input_cost_per_1k_tokens": 0.5,
+			"behavior_on_violation":        "downgrade",
+			"downgrade_to":                 "gpt-4o-mini",
+		},
+	}
+}
+
+func TestPlugin_CostCap_AzureDowngradeAppliesWhenTheLiveListingNamesTheTarget(t *testing.T) {
+	p := newCatalogPluginWithLive(t, qaCatalog, stubLiveDeployments{deployments: []string{"gpt-4o-mini"}})
+	req := azureDowngradeRequest()
+
+	res, err := p.Execute(context.Background(), input(policy.StagePreRequest, azureCostCapDowngradeSettings(), req, &infracontext.ResponseContext{}))
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.Equal(t, []string{"gpt-5.4-mini-std→gpt-4o-mini"}, res.Headers[llmcost.DowngradeHeader])
+	assert.Contains(t, string(res.RequestBody), `"model":"gpt-4o-mini"`)
+}
+
+func TestPlugin_CostCap_AzureDowngradeRefusedWhenTheLiveListingOmitsTheTarget(t *testing.T) {
+	p := newCatalogPluginWithLive(t, qaCatalog, stubLiveDeployments{deployments: []string{"gpt-5.4-mini-std"}})
+	req := azureDowngradeRequest()
+	body := string(req.Body)
+
+	_, err := p.Execute(context.Background(), input(policy.StagePreRequest, azureCostCapDowngradeSettings(), req, &infracontext.ResponseContext{}))
+	require.Error(t, err)
+	pe, ok := appplugins.AsPluginError(err)
+	require.True(t, ok)
+	assert.Equal(t, 403, pe.StatusCode)
+	assert.Equal(t, body, string(req.Body))
+}
+
+func TestPlugin_CostCap_AzureDowngradeAppliesWhenTheLiveListingIsUnavailable(t *testing.T) {
+	p := newCatalogPluginWithLive(t, qaCatalog, stubLiveDeployments{unavailable: true})
+	req := azureDowngradeRequest()
+
+	res, err := p.Execute(context.Background(), input(policy.StagePreRequest, azureCostCapDowngradeSettings(), req, &infracontext.ResponseContext{}))
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.Equal(t, []string{"gpt-5.4-mini-std→gpt-4o-mini"}, res.Headers[llmcost.DowngradeHeader])
+	assert.Contains(t, string(res.RequestBody), `"model":"gpt-4o-mini"`)
 }
