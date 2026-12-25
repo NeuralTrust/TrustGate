@@ -529,21 +529,27 @@ func protocolKeysUnique(body []byte) bool {
 		return false
 	}
 	o, _ := decodeObject(body)
-	params, ok := decodeObject(o["params"])
+	rawParams, found := foldedValue(o, "params")
+	if !found {
+		return true
+	}
+	params, ok := decodeObject(rawParams)
 	if !ok {
 		return true
 	}
-	if !uniqueKeys(o["params"]) {
+	if !uniqueKeys(rawParams) {
 		return false
 	}
 	for _, key := range []string{"message", "configuration"} {
-		if raw, ok := params[key]; ok && !uniqueKeys(raw) {
+		if raw, ok := foldedValue(params, key); ok && !uniqueKeys(raw) {
 			return false
 		}
 	}
-	message, _ := decodeObject(params["message"])
+	rawMessage, _ := foldedValue(params, "message")
+	message, _ := decodeObject(rawMessage)
+	rawParts, _ := foldedValue(message, "parts")
 	var items []json.RawMessage
-	if json.Unmarshal(message["parts"], &items) != nil {
+	if json.Unmarshal(rawParts, &items) != nil {
 		return true
 	}
 	for _, item := range items {
@@ -551,11 +557,25 @@ func protocolKeysUnique(body []byte) bool {
 			return false
 		}
 		part, _ := decodeObject(item)
-		if raw, ok := part["file"]; ok && !uniqueKeys(raw) {
+		if raw, ok := foldedValue(part, "file"); ok && !uniqueKeys(raw) {
 			return false
 		}
 	}
 	return true
+}
+
+func foldedValue(o object, key string) (json.RawMessage, bool) {
+	want := foldKey(key)
+	for k, raw := range o {
+		if foldKey(k) == want {
+			return raw, true
+		}
+	}
+	return nil, false
+}
+
+func foldKey(key string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.ToUpper(key)), "_", "")
 }
 
 // uniqueKeys reports whether a JSON object names every key once, ignoring
@@ -576,7 +596,7 @@ func uniqueKeys(raw []byte) bool {
 			return false
 		}
 		key, _ := tok.(string)
-		folded := strings.ReplaceAll(strings.ToLower(strings.ToUpper(key)), "_", "")
+		folded := foldKey(key)
 		if _, dup := seen[folded]; dup {
 			return false
 		}
