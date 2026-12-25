@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strconv"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	appplugins "github.com/NeuralTrust/TrustGate/pkg/app/plugins"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/policy"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/llmcost"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -188,10 +190,11 @@ func (p *Plugin) admit(
 	policyID string,
 	windows []budgetWindow,
 	consumed []int64,
+	model string,
 	req *infracontext.RequestContext,
 	mode policy.Mode,
 ) ([]int64, int, error) {
-	amount, firm := reservationFor(cfg.Counting, estimateRequest(req.Body))
+	amount, firm := p.reservationAmounts(ctx, cfg, req, model)
 	force := !appplugins.Blocks(mode)
 	var r *reservation
 	if amount > 0 {
@@ -248,12 +251,56 @@ func (p *Plugin) admitWindow(ctx context.Context, r *reservation, w budgetWindow
 	res, err := admitScript.Run(ctx, p.redis, []string{held, leases},
 		p.now().UnixMilli(), reservationLeaseTTL.Milliseconds(), member, amount, consumed, int64(w.max), firm, flag).Int64Slice()
 	if err != nil {
-		return windowAdmission{}, fmt.Errorf("reserve tokens: %w", err)
+		return windowAdmission{}, fmt.Errorf("reserve budget: %w", err)
 	}
 	if len(res) != 3 {
-		return windowAdmission{}, fmt.Errorf("reserve tokens: unexpected reply %v", res)
+		return windowAdmission{}, fmt.Errorf("reserve budget: unexpected reply %v", res)
 	}
 	return windowAdmission{granted: res[0] == 1, held: res[1], fits: res[2] == 1}, nil
+}
+
+func (p *Plugin) reservationAmounts(ctx context.Context, cfg *config, req *infracontext.RequestContext, model string) (amount, firm int64) {
+	if req == nil {
+		return 0, 0
+	}
+	est := estimateRequest(req.Body)
+	if cfg.Unit != unitDollars {
+		return reservationFor(cfg.Counting, est)
+	}
+	return p.dollarReservation(ctx, cfg, req, model, est)
+}
+
+func (p *Plugin) dollarReservation(ctx context.Context, cfg *config, req *infracontext.RequestContext, model string, est requestEstimate) (amount, firm int64) {
+	rates, found, _ := resolveRates(ctx, p.pricing, cfg.CustomPricing, llmcost.RatesFromDomain(req.RegistryPricing), req.Provider, req,
+		model, req.RequestedModel, resolvedModel(req))
+	if !found {
+		return 0, 0
+	}
+	inputCost := float64(est.input) * rates.Input
+	firm = holdMicroUSD(inputCost + float64(est.maxOutput)*rates.Output)
+	holdOutput := est.maxOutput
+	if holdOutput == 0 {
+		holdOutput = undeclaredOutputHold
+	}
+	amount = holdMicroUSD(inputCost + float64(holdOutput)*rates.Output)
+	return amount, firm
+}
+
+func holdMicroUSD(costUSD float64) int64 {
+	if math.IsNaN(costUSD) || costUSD <= 0 {
+		return 0
+	}
+	if math.IsInf(costUSD, 1) || costUSD >= float64(math.MaxInt64)/1e6 {
+		return math.MaxInt64
+	}
+	micros := llmcost.MicroUSD(costUSD)
+	if micros < 0 {
+		return math.MaxInt64
+	}
+	if micros < 1 {
+		return 1
+	}
+	return micros
 }
 
 func reservationFrom(req *infracontext.RequestContext, policyID string) *reservation {

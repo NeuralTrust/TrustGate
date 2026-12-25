@@ -378,15 +378,19 @@ func (p *Plugin) budgetGate(
 	}
 
 	usedByWindow := consumedByWindow
-	if breachedIdx == -1 && cfg.Unit == unitTokens {
-		used, refused, err := p.admit(ctx, cfg, base.policyID, windows, consumedByWindow, req, mode)
+	if breachedIdx == -1 {
+		used, refused, err := p.admit(ctx, cfg, base.policyID, windows, consumedByWindow, model, req, mode)
 		if err != nil {
 			failData := TokenRateLimiterData{Provider: provider, Model: model, Unpriced: unpriced}
 			applyCostCapTelemetry(&failData, capTel)
-			if failsClosed && ctx.Err() == nil {
-				return nil, failClosed(ctx, cfg, mode, event, failData, "reserve_tokens", err)
+			detail := "reserve_tokens"
+			if cfg.Unit == unitDollars {
+				detail = "reserve_cost"
 			}
-			return p.counterUnavailable(ctx, cfg, policy.StagePreRequest, mode, event, failData, "reserve_tokens", err)
+			if failsClosed && ctx.Err() == nil {
+				return nil, failClosed(ctx, cfg, mode, event, failData, detail, err)
+			}
+			return p.counterUnavailable(ctx, cfg, policy.StagePreRequest, mode, event, failData, detail, err)
 		}
 		usedByWindow, breachedIdx = used, refused
 	}
