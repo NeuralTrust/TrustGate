@@ -149,6 +149,40 @@ func TestDecode(t *testing.T) {
 	assert.JSONEq(t, `{"id":"t-1"}`, string(req.Params))
 }
 
+func TestDecode_MixedCaseProtocolKeys(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		body string
+		code int64
+	}{
+		{name: "Params with duplicate folded keys", body: `{"jsonrpc":"2.0","id":1,"method":"tasks/get","Params":{"id":"a","ID":"b"}}`, code: a2a.CodeInvalidRequest},
+		{name: "Message with duplicate folded keys", body: `{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"Message":{"taskId":"a","task_id":"b"}}}`, code: a2a.CodeInvalidRequest},
+		{name: "Configuration with duplicate folded keys", body: `{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{},"Configuration":{"blocking":true,"Blocking":false}}}`, code: a2a.CodeInvalidRequest},
+		{name: "Parts with duplicate folded keys", body: `{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"Parts":[{"kind":"text","text":"a","TEXT":"b"}]}}}`, code: a2a.CodeInvalidRequest},
+		{name: "File with duplicate folded keys", body: `{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"parts":[{"kind":"file","File":{"uri":"a","URI":"b"}}]}}}`, code: a2a.CodeInvalidRequest},
+		{name: "mixed-case nested keys with duplicates", body: `{"jsonrpc":"2.0","id":1,"method":"message/send","Params":{"Message":{"Parts":[{"kind":"file","File":{"uri":"a","URI":"b"}}]},"Configuration":{"blocking":true}}}`, code: a2a.CodeInvalidRequest},
+		{name: "underscore variant of params with duplicate folded keys", body: `{"jsonrpc":"2.0","id":1,"method":"tasks/get","par_ams":{"id":"a","ID":"b"}}`, code: a2a.CodeInvalidRequest},
+	} {
+		req, err := a2a.Decode([]byte(tc.body))
+		assert.Equal(t, tc.code, rpcCode(t, err), tc.name)
+		require.NotNil(t, req, tc.name)
+		assert.Equal(t, `1`, string(req.ID), tc.name)
+	}
+
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tasks/get","Params":{"id":"t-1"}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"Message":{"taskId":"t-1","parts":[{"kind":"text","text":"hi"}]}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{},"Configuration":{"blocking":true}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"Parts":[{"kind":"text","text":"hi"}]}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"parts":[{"kind":"file","File":{"uri":"https://x/a.pdf"}}]}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"message/send","Params":{"Message":{"Parts":[{"kind":"file","File":{"uri":"https://x/a.pdf"}}]},"Configuration":{"blocking":true}}}`,
+	} {
+		_, err := a2a.Decode([]byte(body))
+		require.Nil(t, err, body)
+	}
+}
+
 func TestRequestContent_SendParts(t *testing.T) {
 	t.Parallel()
 	want := []a2a.Part{
