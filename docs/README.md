@@ -10,7 +10,7 @@ The files here are the engineering docs maintained with the code. Back to the [R
 
 | File | What it covers |
 |---|---|
-| [overview.md](overview.md) | What TrustGate does, the three planes, its main capabilities and its safe defaults. |
+| [overview.md](overview.md) | What TrustGate does, the LLM, MCP and agent traffic it handles, its main capabilities and its safe defaults. |
 | [reference.md](reference.md) | Endpoints and API dialects, supported model types, providers, the policy catalog, sessions, pricing and MCP policy scope. |
 | [configuration.md](configuration.md) | Environment variables and OTLP export. |
 | [admin-api-walkthrough.md](admin-api-walkthrough.md) | Create a gateway, a provider and an application with `curl`, and mint an admin token. |

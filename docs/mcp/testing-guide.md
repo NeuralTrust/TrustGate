@@ -137,7 +137,7 @@ persists the resolved base). Validate first:
 curl -s -X POST "$ADMIN/v1/gateways/$GW_ID/registries/validate-openapi" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{
-    "spec_url": "http://127.0.0.1:8080/openapi.json",
+    "spec_url": "http://127.0.0.1:8080/docs/openapi.json",
     "base_url": "http://127.0.0.1:8080"
   }' | jq '{ok, stage, tool_count, title, warnings}'
 ```
@@ -154,7 +154,7 @@ REG=$(curl -s -X POST "$ADMIN/v1/gateways/$GW_ID/registries" \
     "mcp_target": {
       "source": "openapi",
       "url": "http://127.0.0.1:8080",
-      "openapi": { "spec_url": "http://127.0.0.1:8080/openapi.json" },
+      "openapi": { "spec_url": "http://127.0.0.1:8080/docs/openapi.json" },
       "auth": {
         "mode": "static",
         "header": "Authorization",

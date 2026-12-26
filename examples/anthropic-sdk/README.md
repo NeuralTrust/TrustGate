@@ -21,7 +21,7 @@ Set your consumer credentials and run:
 
 ```bash
 export CONSUMER_API_KEY="your-consumer-api-key"
-export CONSUMER_SLUG="my-app"
+export CONSUMER_SLUG="your-consumer-slug"   # generated; first-request.sh prints it
 export GATEWAY_SLUG="demo"
 
 python chat.py
@@ -44,7 +44,7 @@ client = Anthropic(
 )
 
 response = client.messages.create(
-    model="claude-3-5-haiku-latest",
+    model="claude-haiku-4-5",
     max_tokens=256,
     messages=[{"role": "user", "content": "Hello!"}],
 )

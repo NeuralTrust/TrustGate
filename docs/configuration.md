@@ -13,6 +13,9 @@ All configuration is environment variables ([`.env.example`](../.env.example) do
 | `SERVER_ADMIN_HOST` | every interface | Bind the admin API to one address, such as `127.0.0.1`. |
 | `SERVER_ADMIN_TLS_CERT_FILE`, `SERVER_ADMIN_TLS_KEY_FILE` | unset | Serve the admin API over HTTPS. |
 | `DB_*`, `REDIS_*` | localhost | Postgres and Redis. |
+| `SERVER_PROXY_BODY_LIMIT_MIB` | `128` | Largest request body the LLM proxy accepts, 8 to 128 MiB; the other planes keep 8 MiB. It shares a per-pod memory budget: [error codes](error-codes.md). |
+| `SECRET_STORES_FILE` | unset | Store file that lets a self-hosted plane resolve credentials written as `secret://store/path` from Vault, AWS Secrets Manager, Google Secret Manager, Azure Key Vault, CyberArk Conjur, mounted files or environment variables. See [`secret-stores.example.yaml`](../downloads/secret-stores.example.yaml). |
+| `SECRET_STORES_GATEWAYS` | `hybrid` | Which gateways may hold those references: `hybrid`, or `all` when you run every plane yourself. |
 | `PROVIDER_REQUEST_TIMEOUT` | `60s` (`.env.example` sets `300s`) | Upper bound on a provider call. |
 | `PROVIDER_MAX_RETRIES` | `0` | Extra attempts on the same backend after a transport error, 5xx, 429 or 408. Timeouts are never retried. |
 | `OUTBOUND_ALLOW_PRIVATE_NETWORKS` | `true` | Set to `false` on multi-tenant deployments so that gateway configuration cannot target private or internal network addresses. |
