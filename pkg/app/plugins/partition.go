@@ -22,8 +22,10 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
+	"github.com/NeuralTrust/TrustGate/pkg/infra/metrics/events"
 )
 
 // The ways a limiter can split its counter within the policy's scope (the
@@ -128,24 +130,95 @@ func (g GroupBy) Partitioned() bool {
 // escaped so it cannot forge another key's segments, and a long one is keyed
 // by its digest.
 func (g GroupBy) KeySuffix(req *infracontext.RequestContext) string {
-	if req == nil {
+	v, ok := g.requestValue(req)
+	if !ok {
 		return ""
 	}
 	switch g.Mode {
 	case GroupByHeader:
-		if v := req.HeaderValue(g.Header); v != "" {
-			return ":hdr:" + v
-		}
+		return ":hdr:" + v
 	case GroupBySubject:
-		if v := strings.TrimSpace(req.CallerSubject); v != "" {
-			return ":sub:" + PartitionValue(v)
-		}
+		return ":sub:" + PartitionValue(v)
 	case GroupByClaim:
-		if v, ok := claimPartitionValue(req.CallerClaims[g.Claim]); ok {
-			return ":clm:" + url.QueryEscape(g.Claim) + ":" + PartitionValue(v)
-		}
+		return ":clm:" + url.QueryEscape(g.Claim) + ":" + PartitionValue(v)
 	}
 	return ""
+}
+
+// requestValue is the value of the partition this request carries, false when
+// it carries none.
+func (g GroupBy) requestValue(req *infracontext.RequestContext) (string, bool) {
+	if req == nil {
+		return "", false
+	}
+	switch g.Mode {
+	case GroupByHeader:
+		v := req.HeaderValue(g.Header)
+		return v, v != ""
+	case GroupBySubject:
+		v := strings.TrimSpace(req.CallerSubject)
+		return v, v != ""
+	case GroupByClaim:
+		return claimPartitionValue(req.CallerClaims[g.Claim])
+	}
+	return "", false
+}
+
+// PartitionTelemetry is what a limiter records about the counter its group_by
+// setting put a request in: the mode, the header or claim it reads, and the
+// value the request was counted under, cut at MaxPartitionTelemetryValueLength
+// characters. The value of a credential header (events.IsCredentialHeader) is
+// never recorded: ValueWithheld says the request carried one. Value is empty
+// when the request carried none and counted against the shared counter.
+type PartitionTelemetry struct {
+	GroupBy       string
+	Header        string
+	Claim         string
+	Value         string
+	ValueWithheld bool
+	withheld      string
+}
+
+// MaxPartitionTelemetryValueLength bounds, in characters, the partition value
+// a limiter records in telemetry.
+const MaxPartitionTelemetryValueLength = 256
+
+const withheldPartitionSuffix = ":hdr:" + events.RedactedValue
+
+// Telemetry is the PartitionTelemetry of a request, zero when the setting does
+// not split the counter.
+func (g GroupBy) Telemetry(req *infracontext.RequestContext) PartitionTelemetry {
+	if !g.Partitioned() {
+		return PartitionTelemetry{}
+	}
+	out := PartitionTelemetry{GroupBy: g.Mode, Header: g.Header, Claim: g.Claim}
+	v, ok := g.requestValue(req)
+	if !ok {
+		return out
+	}
+	if g.Mode == GroupByHeader && events.IsCredentialHeader(g.Header) {
+		out.ValueWithheld = true
+		out.withheld = g.KeySuffix(req)
+		return out
+	}
+	out.Value = capTelemetryValue(v)
+	return out
+}
+
+// CounterKey is a counter key built with the request's KeySuffix as telemetry
+// may record it: a withheld header value is replaced by events.RedactedValue.
+func (p PartitionTelemetry) CounterKey(key string) string {
+	if p.withheld == "" {
+		return key
+	}
+	return strings.Replace(key, p.withheld, withheldPartitionSuffix, 1)
+}
+
+func capTelemetryValue(v string) string {
+	if utf8.RuneCountInString(v) <= MaxPartitionTelemetryValueLength {
+		return v
+	}
+	return string([]rune(v)[:MaxPartitionTelemetryValueLength]) + "…"
 }
 
 // PartitionValue is a caller-supplied value as one counter key segment:

@@ -115,6 +115,22 @@ func RewritesLocally(d PluginDescriptor) bool {
 	return ok && r.RewritesLocally()
 }
 
+// AbortedStreamCharger is the opt-in a plugin declares to run post_response
+// on a stream that ended before its last event (ResponseContext.StreamAborted):
+// the client went away, or the upstream failed mid-answer, after the prompt was
+// sent and part of the answer delivered. Such a body stops mid-answer, so every
+// other plugin is left out of that run: a cache would store half an answer and
+// a guardrail would judge one. Budgets opt in, since those tokens were spent.
+type AbortedStreamCharger interface {
+	ChargesAbortedStreams() bool
+}
+
+// ChargesAbortedStreams reports whether the descriptor opted in.
+func ChargesAbortedStreams(d PluginDescriptor) bool {
+	c, ok := d.(AbortedStreamCharger)
+	return ok && c.ChargesAbortedStreams()
+}
+
 // SettingsWriteValidator is implemented by plugins with rules that apply only
 // when settings are written, never when a stored policy is loaded. It can
 // reject a shape ValidateConfig must still accept, such as one saved before

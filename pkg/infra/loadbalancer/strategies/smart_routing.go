@@ -94,9 +94,9 @@ func (s *SmartRouting) Next(
 	return s.nextSR1(ctx, req, candidates)
 }
 
-func (s *SmartRouting) record(req *infracontext.RequestContext, tierApplied bool) {
+func (s *SmartRouting) record(req *infracontext.RequestContext, tierApplied bool, tier routingdomain.TierChoice) {
 	if req == nil {
 		return
 	}
-	req.RoutingDecision = &infracontext.RoutingDecision{TierApplied: tierApplied}
+	req.RoutingDecision = &infracontext.RoutingDecision{TierApplied: tierApplied, Tier: tier}
 }

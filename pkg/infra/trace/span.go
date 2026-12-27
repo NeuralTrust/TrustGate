@@ -20,6 +20,7 @@ import (
 
 	"github.com/NeuralTrust/TrustGate/pkg/common/valuecopy"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
+	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/logredact"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/google/uuid"
@@ -65,8 +66,11 @@ type LLMAttrs struct {
 	Outcome        string
 	Usage          *adapter.CanonicalUsage
 	TierApplied    bool
-	Baseline       *RouteBaseline
-	ServedPricing  *registrydomain.Pricing
+	// Tier is the smart routing tier this attempt's route was chosen from,
+	// zero when smart routing chose none.
+	Tier          routingdomain.TierChoice
+	Baseline      *RouteBaseline
+	ServedPricing *registrydomain.Pricing
 	// ServedModelLabels are the model display names of the registry that served
 	// this attempt.
 	ServedModelLabels map[string]string

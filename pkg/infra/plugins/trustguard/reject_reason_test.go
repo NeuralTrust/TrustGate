@@ -70,8 +70,6 @@ func TestBlockMessageFromTheControlsReason(t *testing.T) {
 	}{
 		{name: "block", status: statusBlock, message: runawayText, reason: "runaway_execution", explains: true,
 			findings: []GuardFinding{controlFinding("runaway_execution", statusBlock, " "+runawayText+"\n")}},
-		{name: "ask", status: statusAsk, message: runawayText, reason: "runaway_execution", explains: true,
-			findings: []GuardFinding{controlFinding("runaway_execution", statusAsk, runawayText)}},
 		{name: "after a finding that did not block", status: statusBlock, message: runawayText, reason: "runaway_execution", explains: true,
 			findings: []GuardFinding{controlFinding("jailbreak", statusReport, ""), controlFinding("runaway_execution", statusBlock, runawayText)}},
 		{name: "blocked by another control", status: statusBlock, message: "Request blocked by security policy: jailbreak.", reason: "jailbreak", code: errcode.PromptInjection,

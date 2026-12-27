@@ -146,6 +146,10 @@ func TestStreamDecisionIsTheStrongestActionOfTheStream(t *testing.T) {
 	clean := streamBlock{resp: GuardResponse{Status: statusAllow}}
 	reported := streamBlock{resp: reportAnswer()}
 	masked := streamBlock{resp: maskAnswer()}
+	asked := streamBlock{resp: reportAnswer()}
+	asked.resp.Status, asked.resp.Findings[0].Outcome.Action = statusAsk, statusAsk
+	askedMasked := streamBlock{resp: maskAnswer()}
+	askedMasked.resp.Status = statusAsk
 	blocked := streamBlock{resp: blockAnswer()}
 	failed := streamBlock{httpStatus: http.StatusServiceUnavailable}
 	limited := streamBlock{httpStatus: http.StatusTooManyRequests}
@@ -173,6 +177,10 @@ func TestStreamDecisionIsTheStrongestActionOfTheStream(t *testing.T) {
 			wantDecision: "reported", wantLabel: "pii", wantFindings: 1},
 		{name: "a control in Monitor whose finding is gone by the last block", mode: policy.ModeEnforce,
 			blocks: []streamBlock{reported, clean}, wantDecision: "reported", wantLabel: "pii", wantFindings: 1},
+		{name: "a control that asks", mode: policy.ModeEnforce, blocks: []streamBlock{clean, asked, clean},
+			wantDecision: "reported", wantLabel: "pii", wantFindings: 1},
+		{name: "a control that asks beside a mask", mode: policy.ModeEnforce, blocks: []streamBlock{clean, askedMasked},
+			wantDecision: "transformed", wantLabel: "secret"},
 		{name: "a block", mode: policy.ModeEnforce, blocks: []streamBlock{clean, blocked},
 			wantDecision: "block", wantLabel: "prompt_injection"},
 		{name: "Monitor, then a block", mode: policy.ModeEnforce, blocks: []streamBlock{reported, blocked},

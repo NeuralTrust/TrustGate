@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
@@ -39,11 +40,16 @@ func attachTrustGuardMCPPolicyWithSettings(t *testing.T, gatewayID, consumerID s
 
 func setupNotionFetchChain(t *testing.T, settings map[string]any) (gatewayID, consumerID, fetchTool string, headers map[string]string, calls *int64) {
 	t.Helper()
+	return setupNotionFetchChainOn(t, map[string]any{"slug": uniqueName("mcp-gw")}, settings)
+}
+
+func setupNotionFetchChainOn(t *testing.T, gateway, settings map[string]any) (gatewayID, consumerID, fetchTool string, headers map[string]string, calls *int64) {
+	t.Helper()
 	calls = new(int64)
 	upstream := startMCPUpstream(t, func(s *sdk.Server) {
 		addCountingFixedTool(s, "notion-fetch", notionShapedResult, calls)
 	})
-	gatewayID = CreateGateway(t, map[string]any{"slug": uniqueName("mcp-gw")})
+	gatewayID = CreateGateway(t, gateway)
 	registryID := CreateRegistry(t, gatewayID, mcpRegistryPayload(uniqueName("mcp-reg"), upstream.URL))
 	consumerID, key := createMCPConsumer(t, gatewayID, []string{registryID}, nil, "")
 	attachTrustGuardMCPPolicyWithSettings(t, gatewayID, consumerID, settings)
@@ -128,4 +134,72 @@ func TestMCPPluginChain_DirectionRequestSkipsResponseLeg(t *testing.T) {
 	guard, ok := TrustGuardFunctionalStub.LastGuardForGateway(gatewayID)
 	require.True(t, ok, "expected a captured call for this test's gateway")
 	require.Equal(t, "input", guard.Direction)
+}
+
+// TestMCPPluginChain_ToolsCallCarriesTheClientsSession covers what the unit
+// tests cannot: the header and the _meta of a real HTTP request reach both legs
+// and the gateway's own event.
+func TestMCPPluginChain_ToolsCallCarriesTheClientsSession(t *testing.T) {
+	require.NotNil(t, TrustGuardFunctionalStub, "TrustGuard stub must be started in TestMain")
+	const session = "00000000-0000-4000-8000-000000000001"
+
+	for name, tt := range map[string]struct {
+		header, value string
+		meta          map[string]any
+		sessionConfig map[string]any
+		want          string
+	}{
+		"in the header": {header: "X-Session-Id", value: session, want: session},
+		"in _meta":      {meta: map[string]any{"ai.neuraltrust/sessionId": session}, want: session},
+		"not named":     {header: "Mcp-Session-Id", value: session},
+		"turned off for the gateway": {
+			header: "X-Session-Id", value: session,
+			meta:          map[string]any{"ai.neuraltrust/sessionId": session},
+			sessionConfig: map[string]any{"enabled": false},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			TrustGuardFunctionalStub.Reset()
+			receiver := newOTLPReceiver(t)
+			gateway := map[string]any{
+				"slug": uniqueName("mcp-gw"),
+				"telemetry": map[string]any{"exporters": []map[string]any{{
+					"name": "session-collector", "type": "otlp",
+					"settings": map[string]any{"endpoint": receiver.server.URL, "protocol": "http/protobuf", "insecure": true, "compression": "none"},
+				}}},
+			}
+			if tt.sessionConfig != nil {
+				gateway["session_config"] = tt.sessionConfig
+			}
+			gatewayID, consumerID, fetchTool, headers, _ := setupNotionFetchChainOn(t, gateway,
+				map[string]any{"direction": "request_response"})
+			if tt.header != "" {
+				headers[tt.header] = tt.value
+			}
+			params := map[string]any{"name": fetchTool, "arguments": map[string]any{"id": "page-id"}}
+			if tt.meta != nil {
+				params["_meta"] = tt.meta
+			}
+
+			status, body := mcpRPC(t, gatewayID, consumerID, headers, "tools/call", params)
+
+			require.Equal(t, http.StatusOK, status, "tools/call must succeed: %v", body)
+			guards := TrustGuardFunctionalStub.GuardsForGateway(gatewayID)
+			require.Len(t, guards, 2)
+			for i, direction := range []string{"input", "output"} {
+				require.Equal(t, direction, guards[i].Direction)
+				require.Equal(t, tt.want, guards[i].SessionID, "the %s leg", direction)
+			}
+
+			event := [][]byte{otlpStringAttr("trustgate.gateway_id", gatewayID)}
+			if tt.want != "" {
+				event = append(event, otlpStringAttr("trustgate.session_id", tt.want))
+			}
+			require.Eventually(t, func() bool { return otlpRecordWith(receiver, event...) }, 30*time.Second, 100*time.Millisecond,
+				"the gateway's event of the call never arrived with its session")
+			if tt.want == "" {
+				require.False(t, receiver.contains("trustgate.session_id"), "a call without a session records none")
+			}
+		})
+	}
 }

@@ -262,7 +262,7 @@ func TestV2PluginEnforcementByMode(t *testing.T) {
 	}{
 		"block enforce":  {status: statusBlock, mode: policy.ModeEnforce, block: true},
 		"block observe":  {status: statusBlock, mode: policy.ModeObserve},
-		"ask enforce":    {status: statusAsk, mode: policy.ModeEnforce, block: true},
+		"ask enforce":    {status: statusAsk, mode: policy.ModeEnforce},
 		"ask observe":    {status: statusAsk, mode: policy.ModeObserve},
 		"report enforce": {status: statusReport, mode: policy.ModeEnforce},
 		"skip enforce":   {status: statusSkip, mode: policy.ModeEnforce},

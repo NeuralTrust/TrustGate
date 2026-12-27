@@ -64,7 +64,8 @@ func TestKnownVerdictsUnchangedInBlockingMode(t *testing.T) {
 			{name: "skip", status: statusSkip, wantDecision: decisionAllowed},
 			{name: "error", status: statusError, wantDecision: decisionReported},
 			{name: "transform", status: statusTransform, transform: true, wantDecision: decisionTransformed},
-			{name: "ask", status: statusAsk, wantDecision: decisionBlocked, wantBlock: true},
+			{name: "ask", status: statusAsk, wantDecision: decisionReported},
+			{name: "ask with a mask", status: statusAsk, transform: true, wantDecision: decisionTransformed},
 			{name: "block", status: statusBlock, wantDecision: decisionBlocked, wantBlock: true},
 		}
 		for _, tc := range cases {
@@ -74,6 +75,7 @@ func TestKnownVerdictsUnchangedInBlockingMode(t *testing.T) {
 				req := requestWithPayloadMarker()
 				if tc.transform {
 					resp = transformResponse("be safe\nhello [MASKED_PII]")
+					resp.Status = tc.status
 					req = requestContext()
 				}
 				logs, res, decision, err := executeVerdict(t, policy.ModeEnforce, req, resp)
@@ -118,7 +120,14 @@ func TestKnownVerdictsUnchangedInBlockingMode(t *testing.T) {
 				want:   appplugins.SegmentVerdict{HasTransform: true, Transformed: "Hello [MASKED]"},
 				secret: "Hello world",
 			},
-			{name: "ask", resp: GuardResponse{Status: statusAsk}, want: wantPolicyBlock(GuardResponse{Status: statusAsk}), secret: payloadMarker},
+			{name: "ask", resp: GuardResponse{Status: statusAsk}, want: appplugins.SegmentVerdict{}, secret: payloadMarker},
+			{
+				name:   "ask with a mask",
+				resp:   GuardResponse{Status: statusAsk, TransformedPayload: map[string]any{"input": "Hello [MASKED]"}},
+				seg:    appplugins.StreamSegment{Seq: 3, Accumulated: "Hello world"},
+				want:   appplugins.SegmentVerdict{HasTransform: true, Transformed: "Hello [MASKED]"},
+				secret: "Hello world",
+			},
 			{name: "block", resp: GuardResponse{Status: statusBlock}, want: wantPolicyBlock(GuardResponse{Status: statusBlock}), secret: payloadMarker},
 		}
 		for _, tc := range cases {

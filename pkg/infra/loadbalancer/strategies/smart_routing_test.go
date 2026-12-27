@@ -368,3 +368,100 @@ func thresholdsFor(n int) []float64 {
 	}
 	return []float64{0, 0.187, 0.45}
 }
+
+func TestSmartRouting_RecordsTierChoice(t *testing.T) {
+	t.Parallel()
+	score := func(v float64) *float64 { return &v }
+	cases := []struct {
+		name     string
+		scorer   *fakeScorer
+		req      *infracontext.RequestContext
+		excluded int
+		want     routingdomain.TierChoice
+	}{
+		{
+			name:     "score maps to a tier",
+			scorer:   &fakeScorer{score: 0.25, configured: true},
+			excluded: -1,
+			want:     routingdomain.TierChoice{Tier: 2, Tiers: 3, Reason: routingdomain.TierByScore, Score: score(0.25)},
+		},
+		{
+			name:     "unavailable tier promotes to the next one",
+			scorer:   &fakeScorer{score: 0.1, configured: true},
+			excluded: 0,
+			want:     routingdomain.TierChoice{Tier: 2, Tiers: 3, Requested: 1, Reason: routingdomain.TierByScore, Score: score(0.1)},
+		},
+		{
+			name:     "unconfigured scorer falls back to the strongest tier",
+			scorer:   &fakeScorer{score: 0.9, configured: false},
+			excluded: -1,
+			want:     routingdomain.TierChoice{Tier: 3, Tiers: 3, Reason: routingdomain.TierByFallback, Fallback: routingdomain.TierFallbackScorerUnavailable},
+		},
+		{
+			name:     "score error falls back to the strongest tier",
+			scorer:   &fakeScorer{err: errors.New("boom"), configured: true},
+			excluded: -1,
+			want:     routingdomain.TierChoice{Tier: 3, Tiers: 3, Reason: routingdomain.TierByFallback, Fallback: routingdomain.TierFallbackScoreUnavailable},
+		},
+		{
+			name:     "no input falls back to the strongest tier",
+			scorer:   &fakeScorer{score: 0.9, configured: true},
+			req:      &infracontext.RequestContext{},
+			excluded: -1,
+			want:     routingdomain.TierChoice{Tier: 3, Tiers: 3, Reason: routingdomain.TierByFallback, Fallback: routingdomain.TierFallbackInputUnavailable},
+		},
+		{
+			name:     "a conversation without a state store falls back",
+			scorer:   &fakeScorer{score: 0.1, configured: true},
+			req:      &infracontext.RequestContext{Body: []byte(`{"prompt":"hi"}`), SessionID: "conversation"},
+			excluded: -1,
+			want:     routingdomain.TierChoice{Tier: 3, Tiers: 3, Reason: routingdomain.TierByFallback, Fallback: routingdomain.TierFallbackStateUnavailable},
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			routes := makeRoutes("a", "b", "c")
+			s := NewSmartRouting(routes, tiersFor(routes, 0, 0.187, 0.45), tc.scorer, nil, nil)
+			req := tc.req
+			if req == nil {
+				req = promptReq()
+			}
+			var excluded map[routingdomain.RouteKey]struct{}
+			if tc.excluded >= 0 {
+				excluded = excludeRoutes(routes[tc.excluded])
+			}
+
+			if got := s.Next(context.Background(), req, excluded); got == nil {
+				t.Fatal("expected a route")
+			}
+
+			if req.RoutingDecision == nil {
+				t.Fatal("expected a routing decision")
+			}
+			got := req.RoutingDecision.Tier
+			if (got.Score == nil) != (tc.want.Score == nil) || (got.Score != nil && *got.Score != *tc.want.Score) {
+				t.Fatalf("score = %v, want %v", got.Score, tc.want.Score)
+			}
+			got.Score, tc.want.Score = nil, nil
+			if got != tc.want {
+				t.Fatalf("tier = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSmartRouting_NoRouteRecordsNoTier(t *testing.T) {
+	t.Parallel()
+	routes := modelRoutes("gpt-4o-mini", "gpt-5")
+	s := NewSmartRouting(routes, tiersFor(routes, 0, 0.45), &fakeScorer{score: 0.9, configured: true}, nil, nil)
+	req := promptReq()
+
+	if got := s.Next(context.Background(), req, excludeRoutes(routes[1])); got != nil {
+		t.Fatalf("expected no route, got %+v", got)
+	}
+	if req.RoutingDecision == nil || req.RoutingDecision.Tier.Chosen() {
+		t.Fatalf("a request with no route must record no tier, got %+v", req.RoutingDecision)
+	}
+}

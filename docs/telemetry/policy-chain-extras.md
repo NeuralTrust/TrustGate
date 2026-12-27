@@ -217,6 +217,18 @@ A call to a native Bedrock Runtime route (`/{slug}/model/{modelId}/converse`, `c
 
 A blocked entry is written once per kind of cause per request or stream; observe never produces one. `on_mask_failure` is not a setting: a mask that cannot be applied always blocks in a mode that blocks, and a policy still storing the key keeps loading with it ignored.
 
+## Budget partition (`token_rate_limiter`)
+
+An LLM Budget whose `group_by` splits its counter (by request header, caller subject or token claim, including `limit_per: header`) says on every entry which counter the request was counted in. Absent on a budget without `group_by`.
+
+| Key | Meaning |
+|-----|---------|
+| `group_by` | `header`, `subject` or `claim` |
+| `group_by_header` | The configured header name, as configured (`header` only). No other request header is ever recorded |
+| `group_by_claim` | The configured claim name (`claim` only) |
+| `group_by_value` | The value the request was counted under: the header's value, the caller subject or the claim's value, cut at 256 characters with a trailing `…`. Absent when the request carried none and counted against the policy's shared counter |
+| `group_by_value_withheld` | `true` when the configured header is a credential header and the request sent it: `authorization`, `proxy-authorization`, `cookie`, `x-api-key` and every header the body redaction replaces, plus any name containing `auth`, `cookie`, `token`, `secret`, `password`, `passwd`, `apikey`, `api-key`, `api_key`, `credential` or `signature`, or ending in `-key` / `_key`. Its value is never recorded, and `counter_key` shows `:hdr:[REDACTED]` in its place |
+
 ## Counter-store (rate-limit / budget) failures
 
 `rate_limiter`, `per_tool_rate_limiter` and `token_rate_limiter` read and write a Redis counter on every call. An outage is **TrustGate's own infrastructure**, which fails open in every mode, enforce included: `decision: failed_open`, forwarded, chain carries on (enforce, throttle or observe). This covers a failed read and a failed record/accrue; a read that succeeded but failed to persist never becomes a refusal.

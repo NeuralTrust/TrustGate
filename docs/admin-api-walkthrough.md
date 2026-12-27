@@ -56,7 +56,8 @@ The gateway can also be selected by host instead of the header:
 The admin API takes a JWT (HS256) signed with `SERVER_SECRET_KEY`. A token with
 a `tenant_id` claim manages that tenant's gateways. A `"platform_admin": true`
 token works across tenants and must send `tenant_id` and `entitlements` when it
-creates a gateway.
+creates a gateway. A token needs an `exp` at most `ADMIN_TOKEN_MAX_TTL` away
+(default `1h`, at most `24h`).
 
 ```bash
 export SERVER_SECRET_KEY="$(grep ^SERVER_SECRET_KEY .env | cut -d= -f2-)"

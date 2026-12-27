@@ -157,11 +157,6 @@ func blockBody(resp *GuardResponse, finding *GuardFinding, message, direction st
 		Direction: direction,
 	}
 	if resp != nil {
-		// An unrecognized status is fail-closed as a block. The client body
-		// keeps "block" or "ask"; the raw token stays in the warn log.
-		if resp.Status == statusBlock || resp.Status == statusAsk {
-			body.Status = resp.Status
-		}
 		body.TraceID = resp.TraceID
 		body.RequestID = resp.RequestID
 	}

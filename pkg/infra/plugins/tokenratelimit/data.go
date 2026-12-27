@@ -43,9 +43,20 @@ type TokenRateLimiterData struct {
 	// failed_open or failed_closed decision: the counter store (Redis) could
 	// not be read or written. FailureReason is always
 	// appplugins.FailureCounterUnavailable; FailureDetail names which call
-	// failed ("read_counter", "record_tokens" or "record_cost");
-	// FailureErrorClass is appplugins.CounterErrorClass of the error.
+	// failed ("read_counter", "reserve_tokens", "record_tokens" or
+	// "record_cost"); FailureErrorClass is appplugins.CounterErrorClass of the
+	// error.
 	FailureReason     string `json:"failure_reason,omitempty"`
 	FailureDetail     string `json:"failure_detail,omitempty"`
 	FailureErrorClass string `json:"failure_error_class,omitempty"`
+	// GroupBy, GroupByHeader, GroupByClaim and GroupByValue name the group_by
+	// counter the request was counted in (appplugins.PartitionTelemetry):
+	// header, subject or claim, what it reads, and the value counted under.
+	// GroupByValueWithheld marks a credential header, whose value is never
+	// recorded, here or in CounterKey.
+	GroupBy              string `json:"group_by,omitempty"`
+	GroupByHeader        string `json:"group_by_header,omitempty"`
+	GroupByClaim         string `json:"group_by_claim,omitempty"`
+	GroupByValue         string `json:"group_by_value,omitempty"`
+	GroupByValueWithheld bool   `json:"group_by_value_withheld,omitempty"`
 }

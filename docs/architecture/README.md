@@ -30,6 +30,9 @@ guardrails, and every plane exports to OTLP collectors. What each plane fronts:
 
 A **data plane** (proxy, MCP or agent) can run without Postgres: it gets its
 configuration from the admin plane over Config Sync and keeps a last-known-good copy.
+Turn it on with `CONFIG_SYNC_DATA_PLANE_ENABLED=true`, `CONFIG_SYNC_GRPC_ENDPOINT`
+(`host:port` of the admin plane), `CONFIG_SYNC_TOKEN` and `CONFIG_SYNC_LKG_KEY`
+(32 bytes, base64: `openssl rand -base64 32`).
 
 ## Config Sync listeners
 
@@ -98,5 +101,6 @@ tools/                development tools, including the git hook checks
 tests/functional/     end-to-end tests against the real binary
 frontend/             a standalone admin dashboard
 examples/             runnable client examples
+downloads/            Docker Compose files of a data plane without the admin plane
 docs/                 guides and API specs
 ```

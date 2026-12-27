@@ -67,8 +67,7 @@ func (m *MetricsMiddleware) Middleware() fiber.Handler {
 		gw := gatewayFromContext(c)
 		exporters := gatewayExporters(gw)
 
-		traceID := newTraceID()
-		c.Set(HeaderTraceID, traceID)
+		traceID := responseTraceID(c)
 		requestTrace := trace.New(traceID, m.buildTraceMetadata(c, gatewayID, gw))
 		startTime := requestTrace.StartedAt()
 		// Gating is set once here, before the trace is shared with any

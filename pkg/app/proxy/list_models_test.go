@@ -27,6 +27,7 @@ import (
 	catalogdomain "github.com/NeuralTrust/TrustGate/pkg/domain/catalog"
 	domainconsumer "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/algorithm"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -116,6 +117,46 @@ func TestListModels_PoolMemberModelsAreIncluded(t *testing.T) {
 
 	list := listModels(t, rc, catalogmocks.NewService(t))
 	assertModelIDs(t, list, "gpt-4o-mini", "o1-mini")
+}
+
+func TestListModels_ListsTheModelsTheConsumerRoutesTo(t *testing.T) {
+	for _, algo := range []string{algorithm.SmartRouting, algorithm.LowestLatency} {
+		t.Run(algo, func(t *testing.T) {
+			gatewayID := ids.New[ids.GatewayKind]()
+			openai := backendFor(gatewayID, "openai")
+			custom := backendFor(gatewayID, "openai_compatible")
+			rc := routableConsumerWith(gatewayID, openai, custom)
+			rc.Consumer.ModelPolicies = domainconsumer.ModelPolicies{
+				openai.ID: {Default: "gpt-4o"},
+				custom.ID: {Default: "command-r7b-12-2024"},
+			}
+			rc.Consumer.LBConfig = &domainconsumer.LBConfig{Enabled: true, Algorithm: algo, Members: []domainconsumer.LBPoolMember{
+				{RegistryID: openai.ID, Model: "gpt-4o"},
+				{RegistryID: custom.ID, Model: "command-r7b-12-2024"},
+				{RegistryID: custom.ID, Model: "command-a-03-2025"},
+			}}
+
+			cat := catalogmocks.NewService(t)
+			cat.EXPECT().ListModels(mock.Anything, "openai").Return([]catalogdomain.Model{{Slug: "gpt-4o"}, {Slug: "gpt-4o-mini"}}, nil).Once()
+			cat.EXPECT().ListModels(mock.Anything, "openai_compatible").Return(nil, nil).Once()
+
+			list := listModels(t, rc, cat)
+			assertModelIDs(t, list, "command-a-03-2025", "command-r7b-12-2024", "gpt-4o", "gpt-4o-mini")
+			assertOwnedBy(t, list, "command-r7b-12-2024", "openai_compatible")
+		})
+	}
+}
+
+func TestListModels_ListsTheDefaultOfARegistryWithoutCatalog(t *testing.T) {
+	gatewayID := ids.New[ids.GatewayKind]()
+	custom := backendFor(gatewayID, "openai_compatible")
+	rc := routableConsumerWith(gatewayID, custom)
+	rc.Consumer.ModelPolicies = domainconsumer.ModelPolicies{custom.ID: {Default: "command-r7b-12-2024"}}
+
+	cat := catalogmocks.NewService(t)
+	cat.EXPECT().ListModels(mock.Anything, "openai_compatible").Return(nil, nil).Once()
+
+	assertModelIDs(t, listModels(t, rc, cat), "command-r7b-12-2024")
 }
 
 func TestListModels_GetFoundAndMissing(t *testing.T) {

@@ -63,13 +63,14 @@ func TestAttemptStamp_RestoresEveryPerAttemptField(t *testing.T) {
 	f := &forwarder{}
 	f.retarget(dto, west)
 	dto.routeSource, dto.tierRouted = "pool", true
+	dto.tier = routingdomain.TierChoice{Tier: 1, Tiers: 2, Reason: routingdomain.TierBySession}
 	dto.request.AllowedModels, dto.request.DefaultModel = []string{"model-west"}, "model-west"
 	dto.request.ResolvedModel, dto.request.SentModel, dto.request.FallbackLeg = "resolved-west", "sent-west", true
 	want := *dto.request
 	stamp := stampOf(dto)
 
 	f.retarget(dto, central)
-	dto.routeSource, dto.tierRouted = "chain", false
+	dto.routeSource, dto.tierRouted, dto.tier = "chain", false, routingdomain.TierChoice{}
 	dto.request.AllowedModels, dto.request.DefaultModel = []string{"model-central"}, "model-central"
 	dto.request.UpstreamModel, dto.request.SentModel, dto.request.FallbackLeg = "model-central", "sent-central", false
 
@@ -81,6 +82,7 @@ func TestAttemptStamp_RestoresEveryPerAttemptField(t *testing.T) {
 	assert.Same(t, west, dto.backend)
 	assert.Equal(t, "pool", dto.routeSource)
 	assert.True(t, dto.tierRouted)
+	assert.Equal(t, routingdomain.TierChoice{Tier: 1, Tiers: 2, Reason: routingdomain.TierBySession}, dto.tier)
 	assert.Equal(t, west.ID.String(), dto.response.RegistryID)
 	assert.Equal(t, want, *dto.request)
 }

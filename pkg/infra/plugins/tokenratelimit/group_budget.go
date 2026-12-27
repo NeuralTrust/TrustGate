@@ -99,6 +99,10 @@ func (g *GroupBudget) MutatesResponseBody() bool { return false }
 
 func (g *GroupBudget) MutatesMetadata() bool { return false }
 
+// ChargesAbortedStreams opts into post_response on a stream the client left
+// or the upstream broke: its prompt and what was sent were spent.
+func (g *GroupBudget) ChargesAbortedStreams() bool { return true }
+
 func (g *GroupBudget) MandatoryStages() []policy.Stage {
 	return []policy.Stage{policy.StagePreRequest, policy.StagePostResponse}
 }

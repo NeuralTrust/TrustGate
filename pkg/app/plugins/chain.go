@@ -33,6 +33,8 @@ type chainEntry struct {
 	mutatesMeta  bool
 	readsContent bool
 	local        bool
+	// chargesAborted is the plugin's AbortedStreamCharger opt-in.
+	chargesAborted bool
 	// streamWindow is the entry's own streaming.max_accumulated_bytes. The
 	// stream-wide window belongs to one entry (StreamPlan), so without it a
 	// policy could not bound what its own provider receives.
@@ -116,16 +118,17 @@ func buildStageChain(reg Registry, policies []*policy.Policy, stage policy.Stage
 				Name:     pol.Name,
 				Settings: withoutSecretReferences(plugin, pol.Settings),
 			},
-			mode:         pol.Mode.Normalize(),
-			priority:     pol.Priority,
-			specificity:  entrySpecificity(pol.MCPScope, flatSpecificity),
-			parallel:     pol.Parallel,
-			global:       pol.GatewayWide(),
-			mutatesReq:   plugin.MutatesRequestBody(),
-			mutatesResp:  plugin.MutatesResponseBody(),
-			mutatesMeta:  plugin.MutatesMetadata(),
-			readsContent: IsContentReader(plugin),
-			local:        RewritesLocally(plugin),
+			mode:           pol.Mode.Normalize(),
+			priority:       pol.Priority,
+			specificity:    entrySpecificity(pol.MCPScope, flatSpecificity),
+			parallel:       pol.Parallel,
+			global:         pol.GatewayWide(),
+			mutatesReq:     plugin.MutatesRequestBody(),
+			mutatesResp:    plugin.MutatesResponseBody(),
+			mutatesMeta:    plugin.MutatesMetadata(),
+			readsContent:   IsContentReader(plugin),
+			local:          RewritesLocally(plugin),
+			chargesAborted: ChargesAbortedStreams(plugin),
 		})
 	}
 

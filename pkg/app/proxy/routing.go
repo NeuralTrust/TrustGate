@@ -405,6 +405,7 @@ func applyIntentToBody(req *infracontext.RequestContext, intent routingdomain.In
 		return
 	}
 	if intent.IsZero() {
+		req.Body = adapter.StripBlankModel(req.Body)
 		return
 	}
 	if intent.IsPool() {

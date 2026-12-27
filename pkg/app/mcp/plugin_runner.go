@@ -125,6 +125,8 @@ type ToolCall struct {
 	ClientToolCallID string
 	// DerivedToolCallID is built from host metadata when the caller supplies no usable call ID.
 	DerivedToolCallID string
+	// SessionID is the conversation the client named, "" when it named none.
+	SessionID string
 }
 
 // PreRequest runs StagePreRequest over a resolved tools/call. The returned
@@ -401,7 +403,7 @@ func (r *PluginRunner) buildRequestContext(
 		ConsumerType:      string(rc.Consumer.Type),
 		ConsumerAudience:  string(rc.Consumer.AudienceName()),
 		ConsumerSynthetic: consumerdomain.IsStoreConsumer(rc.Consumer),
-		SessionID:         "",
+		SessionID:         call.SessionID,
 		Provider:          "",
 		SourceFormat:      "",
 		RequestedModel:    "",

@@ -162,6 +162,7 @@ func TestStreamFingerprintsOnlyWhatLeavesTheTextAsItWas(t *testing.T) {
 		{name: "enforce masks a transform away", mode: policy.ModeEnforce, status: statusTransform},
 		{name: "throttle blocks too", mode: policy.ModeThrottle, status: statusBlock},
 		{name: "enforce keeps streaming over a report", mode: policy.ModeEnforce, status: statusReport, want: 2},
+		{name: "enforce keeps streaming over an ask", mode: policy.ModeEnforce, status: statusAsk, want: 2},
 		{name: "throttle keeps streaming over a report", mode: policy.ModeThrottle, status: statusReport, want: 2},
 		{name: "observe keeps calling over a cumulative payload", mode: policy.ModeObserve, status: statusBlock, want: 2},
 	}

@@ -974,6 +974,44 @@ func TestProviderInvoke_LeavesMaxTokensWithinLimit(t *testing.T) {
 	assert.NotContains(t, string(sent), `"max_completion_tokens"`)
 }
 
+func TestProviderInvoke_BedrockChatCompletionNamesIDAndModel(t *testing.T) {
+	const model = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "client model", body: `{"model":"` + model + `","messages":[{"role":"user","content":"hi"}]}`},
+		{name: "routed default", body: `{"messages":[{"role":"user","content":"hi"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := providermocks.NewClient(t)
+			client.EXPECT().
+				Completions(mock.Anything, mock.Anything, mock.Anything).
+				Return([]byte(`{"output":{"message":{"role":"assistant","content":[{"text":"hi"}]}},"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1,"totalTokens":2}}`), nil).
+				Once()
+			locator := factorymocks.NewProviderLocator(t)
+			locator.EXPECT().Get("bedrock").Return(client, nil).Once()
+			inv := appproxy.NewProviderInvoker(locator, adapter.NewRegistry(), newTestLogger())
+
+			resp, err := inv.Invoke(context.Background(), apiKeyTarget("bedrock"), &infracontext.RequestContext{
+				Body: []byte(tc.body), AllowedModels: []string{model}, DefaultModel: model,
+			})
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			var completion struct {
+				ID     string `json:"id"`
+				Object string `json:"object"`
+				Model  string `json:"model"`
+			}
+			require.NoError(t, json.Unmarshal(resp.Body, &completion))
+			assert.Equal(t, "chat.completion", completion.Object)
+			assert.True(t, strings.HasPrefix(completion.ID, "chatcmpl-") && len(completion.ID) > len("chatcmpl-"), completion.ID)
+			assert.Equal(t, model, completion.Model)
+		})
+	}
+}
+
 func TestProviderInvoke_BedrockBindingDefaultSpeaksConverse(t *testing.T) {
 	const novaModel = "eu.amazon.nova-pro-v1:0"
 	const novaResponseBody = `{"output":{"message":{"role":"assistant","content":[{"text":"hi"}]}},"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1,"totalTokens":2}}`

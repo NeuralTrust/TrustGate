@@ -15,8 +15,10 @@
 package llmcost
 
 import (
+	"context"
 	"strings"
 
+	appcatalog "github.com/NeuralTrust/TrustGate/pkg/app/catalog"
 	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/routing/modelmatch"
 	infracontext "github.com/NeuralTrust/TrustGate/pkg/infra/context"
@@ -28,6 +30,17 @@ import (
 const DowngradeHeader = "X-NeuralTrust-Model-Downgraded"
 
 const downgradeArrow = "→"
+
+// ModelCatalog reports whether a provider's model catalog lists a model.
+type ModelCatalog interface {
+	Lists(ctx context.Context, providerCode, model string) appcatalog.Verdict
+}
+
+// LiveDeployments reports whether a registry's live listing names a deployment.
+// known is false when the listing cannot be read.
+type LiveDeployments interface {
+	DeploymentListed(ctx context.Context, gatewayID, registryID, providerCode, deployment string) (listed, known bool)
+}
 
 // ResolveDowngrade validates a downgrade target against the request provider and
 // the allowed models, returning the bare target model when it is usable.
@@ -55,15 +68,38 @@ func modelAllowed(model string, allowed []string) bool {
 
 // ApplyDowngrade rewrites the request body to target when the downgrade is
 // valid, returning the new model, the rewritten body, and the downgrade header.
-func ApplyDowngrade(req *infracontext.RequestContext, orig, target string) (string, []byte, map[string][]string, bool) {
+// Only a chat call is downgraded: the vectors, rankings, images or audio of
+// another model are no stand-in for the ones the client asked for. The request
+// stays on the provider routing chose, so a target that provider's catalog
+// does not list is refused rather than sent where it cannot be served; a nil
+// catalog, or one that cannot tell, does not refuse. Azure names deployments,
+// so a live listing that does not contain the target verbatim is refused the
+// same way; a listing that cannot be read does not refuse. A refused downgrade
+// reports false, and the caller answers as if the policy rejected.
+func ApplyDowngrade(
+	ctx context.Context,
+	catalog ModelCatalog,
+	live LiveDeployments,
+	req *infracontext.RequestContext,
+	orig, target string,
+) (string, []byte, map[string][]string, bool) {
 	if req == nil || req.IsBedrockNative() {
 		// The model of a native Bedrock call is in its path, which a rewritten body
 		// cannot change: forwarding the original would charge the downgraded price
 		// for the expensive model. The caller refuses instead.
 		return "", nil, nil, false
 	}
+	if !adapter.IsChatRequest(req.ProxyCapability, adapter.Format(req.SourceFormat)) {
+		return "", nil, nil, false
+	}
 	newModel, ok := ResolveDowngrade(req.Provider, target, req.AllowedModels)
 	if !ok {
+		return "", nil, nil, false
+	}
+	if catalog != nil && catalog.Lists(ctx, req.Provider, newModel) == appcatalog.VerdictAbsent {
+		return "", nil, nil, false
+	}
+	if azureDeploymentAbsent(ctx, live, req, newModel) {
 		return "", nil, nil, false
 	}
 	body := adapter.OverrideModel(req.Body, newModel)
@@ -71,4 +107,15 @@ func ApplyDowngrade(req *infracontext.RequestContext, orig, target string) (stri
 		DowngradeHeader: {orig + downgradeArrow + newModel},
 	}
 	return newModel, body, headers, true
+}
+
+func azureDeploymentAbsent(ctx context.Context, live LiveDeployments, req *infracontext.RequestContext, model string) bool {
+	if live == nil || req == nil {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(req.Provider), "azure") {
+		return false
+	}
+	listed, known := live.DeploymentListed(ctx, req.GatewayID, req.RegistryID, req.Provider, model)
+	return known && !listed
 }

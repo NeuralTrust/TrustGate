@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/domain/registry"
+	routingdomain "github.com/NeuralTrust/TrustGate/pkg/domain/routing"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 )
@@ -433,3 +434,38 @@ func TestSR1PrefillAndToolTurnIdentity(t *testing.T) {
 }
 
 var _ ComplexityScorer = (*sr1TestScorer)(nil)
+
+func TestSR1RecordsConversationTierReasons(t *testing.T) {
+	_, _, store := sr1Fixture(t)
+	routes := modelRoutes("low", "mid", "high")
+	cfg := tiersFor(routes, 0, .187, .45)
+	cfg.SR1 = &registry.SR1Config{CacheTTLSeconds: 60, EscapeHatchEnabled: true}
+	scorer := &sr1TestScorer{score: 0}
+	s := NewSmartRouting(routes, cfg, scorer, store, nil)
+	req := promptReq()
+	req.SessionID = "conversation"
+	next := func(body string) routingdomain.TierChoice {
+		t.Helper()
+		req.Body = []byte(body)
+		if got := s.Next(context.Background(), req, nil); got == nil {
+			t.Fatalf("body=%s: expected a route", body)
+		}
+		return req.RoutingDecision.Tier
+	}
+
+	first := next(`{"prompt":"hi"}`)
+	if first.Tier != 1 || first.Reason != routingdomain.TierByScore || first.Score == nil || *first.Score != 0 {
+		t.Fatalf("first turn = %+v, want tier 1 by score 0", first)
+	}
+
+	scorer.score = 1
+	kept := next(`{"prompt":"hi"}`)
+	if kept.Tier != 1 || kept.Reason != routingdomain.TierBySession || kept.Score != nil {
+		t.Fatalf("same turn = %+v, want the committed tier 1 without a score", kept)
+	}
+
+	raised := next(`{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"OK"},{"role":"user","content":"hard"}]}`)
+	if raised.Tier != 2 || raised.Reason != routingdomain.TierByEscalation || raised.Score == nil || *raised.Score != 1 {
+		t.Fatalf("harder new turn = %+v, want an escalation to tier 2 scored 1", raised)
+	}
+}

@@ -94,6 +94,9 @@ func (e *executor) clock() time.Time {
 
 func (e *executor) RunStage(ctx context.Context, in StageInput) (*StageOutcome, error) {
 	batches := e.batchesFor(in)
+	if in.Response != nil && in.Response.StreamAborted {
+		batches = abortedStreamBatches(batches)
+	}
 	outcome := &StageOutcome{}
 	if len(batches) == 0 {
 		return outcome, nil
@@ -111,6 +114,24 @@ func (e *executor) RunStage(ctx context.Context, in StageInput) (*StageOutcome, 
 		}
 	}
 	return outcome, nil
+}
+
+// abortedStreamBatches keeps, in their order, the entries that charge a stream
+// that ended before its last event.
+func abortedStreamBatches(batches [][]chainEntry) [][]chainEntry {
+	kept := make([][]chainEntry, 0, len(batches))
+	for _, batch := range batches {
+		var chargers []chainEntry
+		for _, entry := range batch {
+			if entry.chargesAborted {
+				chargers = append(chargers, entry)
+			}
+		}
+		if len(chargers) > 0 {
+			kept = append(kept, chargers)
+		}
+	}
+	return kept
 }
 
 // handsOnResponse reports whether a short-circuit at this stage is a response

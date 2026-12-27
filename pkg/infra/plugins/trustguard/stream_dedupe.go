@@ -51,7 +51,7 @@ const (
 // block. A key nobody would read a second time is dead weight on the path that
 // is holding a client's bytes.
 func streamFingerprints(mode policy.Mode, resp *GuardResponse) ([]string, int) {
-	if appplugins.Blocks(mode) && classifyGuardStatus(resp.Status) != guardStatusReport {
+	if appplugins.Blocks(mode) && resp.class() != guardStatusReport {
 		return nil, 0
 	}
 	findings := resp.Findings

@@ -477,15 +477,15 @@ func (f *forwarder) wrapStreamWithPostResponse(
 			}
 		}
 
-		if !completed {
-			return
-		}
 		if truncated {
 			f.logger.Warn("post_response skipped: streamed body exceeded buffer cap",
 				slog.Int("cap_bytes", maxPostResponseBufferBytes))
 			return
 		}
 		resp.Body = body
+		// A stream the client left, or the upstream broke, still spent the
+		// prompt and what was sent; only the plugins that charge it run.
+		resp.StreamAborted = !completed
 		// Set here, from the guard's own state, and nowhere else: post_response
 		// reads it to skip the truncated body of a stream the guard cut.
 		resp.StreamCut = cut != nil && cut()

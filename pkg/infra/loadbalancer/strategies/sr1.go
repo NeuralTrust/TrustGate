@@ -36,11 +36,11 @@ var (
 
 func (s *SmartRouting) nextSR1(ctx context.Context, req *infracontext.RequestContext, candidates []routingdomain.Route) *routingdomain.Route {
 	if s.config == nil {
-		s.record(req, false)
+		s.record(req, false, routingdomain.TierChoice{})
 		return nil
 	}
 	if req == nil {
-		return s.sr1Fallback(ctx, req, candidates, "", -1, "request unavailable")
+		return s.sr1Fallback(ctx, req, candidates, "", -1, routingdomain.TierFallbackRequestUnavailable)
 	}
 	tiers := s.config.Tiers
 	ttl := s.sr1TTL()
@@ -55,37 +55,60 @@ func (s *SmartRouting) nextSR1(ctx context.Context, req *infracontext.RequestCon
 	floor := -1
 	if req.SessionID != "" {
 		if s.sr1State == nil {
-			return s.sr1Fallback(ctx, req, candidates, key, floor, "state store unavailable")
+			return s.sr1Fallback(ctx, req, candidates, key, floor, routingdomain.TierFallbackStateUnavailable)
 		}
 		var err error
 		key, err = s.sr1Key(req)
 		if err != nil {
-			return s.sr1Fallback(ctx, req, candidates, key, floor, "invalid conversation scope")
+			return s.sr1Fallback(ctx, req, candidates, key, floor, routingdomain.TierFallbackInvalidScope)
 		}
 		decision, stateErr := s.sr1State.Probe(ctx, key, turnID, len(tiers), ttl, newUser, escapeEnabled)
 		if stateErr != nil {
-			return s.sr1Fallback(ctx, req, candidates, key, floor, "state selection unavailable")
+			return s.sr1Fallback(ctx, req, candidates, key, floor, routingdomain.TierFallbackStateUnavailable)
 		}
 		floor = decision.Rung
 		if !decision.NeedsScore {
-			return s.sr1Select(req, candidates, floor)
+			return s.sr1Select(req, candidates, floor, routingdomain.TierChoice{Reason: routingdomain.TierBySession})
 		}
 	}
 	if inputErr != nil || input == "" {
-		return s.sr1Fallback(ctx, req, candidates, key, floor, "latest user input unavailable")
+		return s.sr1Fallback(ctx, req, candidates, key, floor, routingdomain.TierFallbackInputUnavailable)
 	}
-	desired, err := s.sr1Score(ctx, input, req.GatewayID)
+	desired, score, err := s.sr1Score(ctx, input, req.GatewayID)
 	if err != nil {
-		return s.sr1Fallback(ctx, req, candidates, key, floor, err.Error())
+		return s.sr1Fallback(ctx, req, candidates, key, floor, sr1ScoreFallback(err))
 	}
 	rung := desired
+	reason := routingdomain.TierByScore
 	if key != "" {
 		rung, err = s.sr1State.Choose(ctx, key, turnID, desired, len(tiers), ttl, newUser, escapeEnabled)
 		if err != nil {
-			return s.sr1Fallback(ctx, req, candidates, key, floor, "state selection unavailable")
+			return s.sr1Fallback(ctx, req, candidates, key, floor, routingdomain.TierFallbackStateUnavailable)
 		}
+		reason = sr1CommitReason(floor, rung)
 	}
-	return s.sr1Select(req, candidates, rung)
+	return s.sr1Select(req, candidates, rung, routingdomain.TierChoice{Reason: reason, Score: &score})
+}
+
+// sr1CommitReason is why a scored turn of a conversation landed on rung: a
+// conversation with no warm commitment takes the rung its score maps to, and a
+// warm one keeps its commitment unless the escape raised it.
+func sr1CommitReason(floor, rung int) routingdomain.TierReason {
+	switch {
+	case floor < 0:
+		return routingdomain.TierByScore
+	case rung > floor:
+		return routingdomain.TierByEscalation
+	default:
+		return routingdomain.TierBySession
+	}
+}
+
+func sr1ScoreFallback(err error) routingdomain.TierFallback {
+	if errors.Is(err, errSR1ScorerUnavailable) {
+		return routingdomain.TierFallbackScorerUnavailable
+	}
+	return routingdomain.TierFallbackScoreUnavailable
 }
 
 func (s *SmartRouting) sr1Key(req *infracontext.RequestContext) (string, error) {
@@ -101,25 +124,33 @@ func (s *SmartRouting) sr1TTL() time.Duration {
 	return time.Duration(s.config.SR1.CacheTTLSeconds) * time.Second
 }
 
-func (s *SmartRouting) sr1Select(req *infracontext.RequestContext, candidates []routingdomain.Route, rung int) *routingdomain.Route {
+func (s *SmartRouting) sr1Select(req *infracontext.RequestContext, candidates []routingdomain.Route, rung int, choice routingdomain.TierChoice) *routingdomain.Route {
 	available := 0
+	selectedRung := -1
 	var selected *routingdomain.Route
 	for i, tier := range s.config.Tiers {
 		if route := sr1Route(tier, candidates); route != nil {
 			available++
 			if selected == nil && i >= rung {
-				selected = route
+				selected, selectedRung = route, i
 			}
 		}
 	}
-	s.record(req, selected != nil && available > 1)
+	if selected == nil {
+		s.record(req, false, routingdomain.TierChoice{})
+		return nil
+	}
+	choice.Tier, choice.Tiers = selectedRung+1, len(s.config.Tiers)
+	if rung >= 0 && selectedRung > rung {
+		choice.Requested = rung + 1
+	}
+	s.record(req, available > 1, choice)
 	return selected
 }
 
-func (s *SmartRouting) sr1Fallback(ctx context.Context, req *infracontext.RequestContext, candidates []routingdomain.Route, key string, floor int, reason string) *routingdomain.Route {
-	s.record(req, false)
+func (s *SmartRouting) sr1Fallback(ctx context.Context, req *infracontext.RequestContext, candidates []routingdomain.Route, key string, floor int, reason routingdomain.TierFallback) *routingdomain.Route {
 	if s.logger != nil {
-		s.warnOnce.Do(func() { s.logger.Warn("SR-1 used strongest available rung", slog.String("reason", reason)) })
+		s.warnOnce.Do(func() { s.logger.Warn("SR-1 used strongest available rung", slog.String("reason", string(reason))) })
 	}
 	if key != "" && s.sr1State != nil {
 		if stored, err := s.sr1State.Read(ctx, key, len(s.config.Tiers), s.sr1TTL()); err == nil && stored > floor {
@@ -128,19 +159,26 @@ func (s *SmartRouting) sr1Fallback(ctx context.Context, req *infracontext.Reques
 	}
 	for i := len(s.config.Tiers) - 1; i >= 0 && i >= floor; i-- {
 		if route := sr1Route(s.config.Tiers[i], candidates); route != nil {
+			s.record(req, false, routingdomain.TierChoice{
+				Tier:     i + 1,
+				Tiers:    len(s.config.Tiers),
+				Reason:   routingdomain.TierByFallback,
+				Fallback: reason,
+			})
 			return route
 		}
 	}
+	s.record(req, false, routingdomain.TierChoice{})
 	return nil
 }
 
-func (s *SmartRouting) sr1Score(ctx context.Context, input, tenantID string) (int, error) {
+func (s *SmartRouting) sr1Score(ctx context.Context, input, tenantID string) (int, float64, error) {
 	if s.scorer == nil || !s.scorer.Configured() {
-		return 0, errSR1ScorerUnavailable
+		return 0, 0, errSR1ScorerUnavailable
 	}
 	score, err := s.scorer.ScoreSR1(ctx, input, tenantID)
 	if err != nil || math.IsNaN(score) || math.IsInf(score, 0) || score < 0 || score > 1 {
-		return 0, errSR1ScoreUnavailable
+		return 0, 0, errSR1ScoreUnavailable
 	}
 	desired := 0
 	for i, tier := range s.config.Tiers {
@@ -148,7 +186,7 @@ func (s *SmartRouting) sr1Score(ctx context.Context, input, tenantID string) (in
 			desired = i
 		}
 	}
-	return desired, nil
+	return desired, score, nil
 }
 
 func sr1Route(tier registry.SmartRoutingTier, candidates []routingdomain.Route) *routingdomain.Route {

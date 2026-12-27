@@ -40,8 +40,15 @@ type ResponseContext struct {
 	// it.
 	// Nothing derived from the request or the upstream response can set it.
 	StreamFinalInspected bool
-	TargetLatency        float64
-	ProcessAt            *time.Time
+	// StreamAborted is set by the proxy, and only there, when a stream ended
+	// before its last event: the client went away or the upstream failed
+	// mid-answer. The body is what the client was sent, and only the plugins
+	// that charge for it (plugins.AbortedStreamCharger) run post_response on
+	// it. Nothing derived from the request or the upstream response can set
+	// it.
+	StreamAborted bool
+	TargetLatency float64
+	ProcessAt     *time.Time
 	// Metadata carries values plugins pass across stages within a single
 	// request (e.g. cache status on PreRequest read back on PostResponse).
 	Metadata map[string]interface{}

@@ -31,6 +31,7 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/limitper"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/plugins/llmcost"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -42,12 +43,45 @@ type Plugin struct {
 	redis    redis.UniversalClient
 	registry *adapter.Registry
 	pricing  appcatalog.PricingResolver
+	catalog  llmcost.ModelCatalog
+	live     llmcost.LiveDeployments
 	now      func() time.Time
 	unpriced *memberUnpricedLog
+	newID    func() string
+	after    afterFunc
+	spawn    func(func())
 }
 
-func New(redisClient redis.UniversalClient, registry *adapter.Registry, pricing appcatalog.PricingResolver) *Plugin {
-	return &Plugin{redis: redisClient, registry: registry, pricing: pricing, now: time.Now, unpriced: newMemberUnpricedLog()}
+// Option configures a Plugin.
+type Option func(*Plugin)
+
+// WithModelCatalog makes a downgrade refuse a target the request's provider
+// does not list, instead of sending that provider a model it cannot serve.
+func WithModelCatalog(catalog llmcost.ModelCatalog) Option {
+	return func(p *Plugin) { p.catalog = catalog }
+}
+
+// WithLiveDeployments makes an Azure downgrade refuse a target the registry's
+// live listing does not name as a deployment.
+func WithLiveDeployments(live llmcost.LiveDeployments) Option {
+	return func(p *Plugin) { p.live = live }
+}
+
+func New(redisClient redis.UniversalClient, registry *adapter.Registry, pricing appcatalog.PricingResolver, opts ...Option) *Plugin {
+	p := &Plugin{
+		redis:    redisClient,
+		registry: registry,
+		pricing:  pricing,
+		now:      time.Now,
+		unpriced: newMemberUnpricedLog(),
+		newID:    uuid.NewString,
+		after:    defaultAfterFunc,
+		spawn:    func(f func()) { go f() },
+	}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p
 }
 
 func (p *Plugin) Name() string { return PluginName }
@@ -62,6 +96,10 @@ func (p *Plugin) MutatesMetadata() bool { return false }
 // send content to a third party: what this plugin rewrites never leaves the
 // gateway.
 func (p *Plugin) RewritesLocally() bool { return true }
+
+// ChargesAbortedStreams opts into post_response on a stream the client left
+// or the upstream broke: its prompt and what was sent were spent.
+func (p *Plugin) ChargesAbortedStreams() bool { return true }
 
 func (p *Plugin) MandatoryStages() []policy.Stage {
 	return []policy.Stage{policy.StagePreRequest, policy.StagePostResponse}
@@ -85,6 +123,9 @@ func (p *Plugin) ValidateConfig(settings map[string]any) error {
 }
 
 func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplugins.Result, error) {
+	if in.Stage == policy.StagePostResponse {
+		defer reservationFrom(in.Request, in.Config.ID).settle(ctx)
+	}
 	if in.Request == nil || in.Request.Provider == "" {
 		return &appplugins.Result{StatusCode: http.StatusOK}, nil
 	}
@@ -113,6 +154,7 @@ func (p *Plugin) Execute(ctx context.Context, in appplugins.ExecInput) (*appplug
 		cfg.ruleModel = admittedRuleModel(cfg, in.Request, "token_rate_limiter.rule_model."+in.Config.ID, in.Stage)
 		cfg.hasRuleModel = true
 	}
+	cfg.partition = cfg.groupBy.Telemetry(in.Request)
 	base := newCounterBase(cfg, in.Config.ID, dimension, subject, cfg.groupBy.KeySuffix(in.Request)+counter.Suffix)
 	if counter.Dimension != "" {
 		dimension = counter.Dimension
@@ -218,7 +260,7 @@ func (p *Plugin) preRequest(
 			appplugins.SetDecision(event, mode)
 			if appplugins.Blocks(mode) {
 				if cfg.CostCap.BehaviorOnViolation == llmcost.BehaviorDowngrade {
-					newModel, body, hdr, ok := llmcost.ApplyDowngrade(req, model, cfg.CostCap.DowngradeTo)
+					newModel, body, hdr, ok := llmcost.ApplyDowngrade(ctx, p.catalog, p.live, req, model, cfg.CostCap.DowngradeTo)
 					if !ok {
 						return nil, llmcost.CostCapError(dec)
 					}
@@ -276,9 +318,19 @@ func (p *Plugin) postResponse(
 	return p.accrue(ctx, cfg, base, modelFor(cfg, req), req, resp, mode, event)
 }
 
-func setTokenExtras(event *metrics.EventContext, data TokenRateLimiterData) {
+// setTokenExtras records data on the event with the group_by counter the
+// request was counted in, a withheld header value kept out of its counter key.
+func setTokenExtras(event *metrics.EventContext, cfg *config, data TokenRateLimiterData) {
 	if event == nil {
 		return
+	}
+	if cfg != nil {
+		data.GroupBy = cfg.partition.GroupBy
+		data.GroupByHeader = cfg.partition.Header
+		data.GroupByClaim = cfg.partition.Claim
+		data.GroupByValue = cfg.partition.Value
+		data.GroupByValueWithheld = cfg.partition.ValueWithheld
+		data.CounterKey = cfg.partition.CounterKey(data.CounterKey)
 	}
 	event.SetExtras(data)
 }

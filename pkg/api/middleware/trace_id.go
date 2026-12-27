@@ -14,7 +14,10 @@
 
 package middleware
 
-import "github.com/google/uuid"
+import (
+	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
+)
 
 // HeaderTraceID is the response header the proxy sets with the request trace id.
 // A gateway-specific name avoids the upstream X-Request-Id some providers emit.
@@ -26,6 +29,32 @@ const HeaderTraceID = "X-AG-Trace-Id"
 // including one belonging to a different tenant (RUN-1138).
 func newTraceID() string {
 	return uuid.New().String()
+}
+
+// TraceIDMiddleware gives every proxy response its HeaderTraceID before the
+// auth middleware runs, so a request it refuses carries one too.
+// MetricsMiddleware keys the request's trace by the same id.
+type TraceIDMiddleware struct{}
+
+// NewTraceIDMiddleware builds the proxy plane's TraceIDMiddleware.
+func NewTraceIDMiddleware() *TraceIDMiddleware { return &TraceIDMiddleware{} }
+
+func (m *TraceIDMiddleware) Middleware() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		responseTraceID(c)
+		return c.Next()
+	}
+}
+
+// responseTraceID returns the response's HeaderTraceID, minting and setting
+// one when it has none.
+func responseTraceID(c *fiber.Ctx) string {
+	if id := string(c.Response().Header.Peek(HeaderTraceID)); id != "" {
+		return id
+	}
+	id := newTraceID()
+	c.Set(HeaderTraceID, id)
+	return id
 }
 
 // StrippedProxyResponseHeaders lists upstream headers that must not be forwarded to clients.

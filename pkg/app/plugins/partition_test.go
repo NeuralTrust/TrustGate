@@ -91,3 +91,63 @@ func TestGroupByKeySuffix(t *testing.T) {
 		t.Errorf("a long subject must be keyed by its digest, got %q", got)
 	}
 }
+
+func TestGroupByTelemetry(t *testing.T) {
+	req := &infracontext.RequestContext{
+		Headers: map[string][]string{
+			"X-Qa-Tenant":   {"acme"},
+			"Authorization": {"Bearer sk-1"},
+		},
+		CallerSubject: " ana@example.com ",
+		CallerClaims:  map[string]any{"tid": "tenant-9"},
+	}
+	cases := []struct {
+		name string
+		g    GroupBy
+		want PartitionTelemetry
+	}{
+		{name: "shared", g: GroupBy{}, want: PartitionTelemetry{}},
+		{name: "header", g: GroupBy{Mode: GroupByHeader, Header: "X-QA-Tenant"}, want: PartitionTelemetry{GroupBy: "header", Header: "X-QA-Tenant", Value: "acme"}},
+		{name: "header not sent", g: GroupBy{Mode: GroupByHeader, Header: "X-Missing"}, want: PartitionTelemetry{GroupBy: "header", Header: "X-Missing"}},
+		{name: "subject", g: GroupBy{Mode: GroupBySubject}, want: PartitionTelemetry{GroupBy: "subject", Value: "ana@example.com"}},
+		{name: "claim", g: GroupBy{Mode: GroupByClaim, Claim: "tid"}, want: PartitionTelemetry{GroupBy: "claim", Claim: "tid", Value: "tenant-9"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.g.Telemetry(req)
+			got.withheld = ""
+			if got != tc.want {
+				t.Errorf("Telemetry = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGroupByTelemetryWithholdsACredentialHeader(t *testing.T) {
+	g := GroupBy{Mode: GroupByHeader, Header: "authorization"}
+	req := &infracontext.RequestContext{Headers: map[string][]string{"Authorization": {"Bearer sk-1"}}}
+
+	got := g.Telemetry(req)
+
+	if got.Value != "" || !got.ValueWithheld || got.Header != "authorization" {
+		t.Fatalf("a credential header is named without its value, got %+v", got)
+	}
+	key := "trl:p:tokens:total:consumer:c-1" + g.KeySuffix(req) + ":w:60"
+	if redacted := got.CounterKey(key); strings.Contains(redacted, "sk-1") || redacted != "trl:p:tokens:total:consumer:c-1:hdr:[REDACTED]:w:60" {
+		t.Fatalf("CounterKey = %q", redacted)
+	}
+	if plain := (GroupBy{Mode: GroupByHeader, Header: "X-Team"}).Telemetry(&infracontext.RequestContext{Headers: map[string][]string{"X-Team": {"red"}}}); plain.CounterKey("k:hdr:red") != "k:hdr:red" {
+		t.Fatal("a key of a header that is not a credential is recorded as it is")
+	}
+}
+
+func TestGroupByTelemetryCapsTheValue(t *testing.T) {
+	g := GroupBy{Mode: GroupByHeader, Header: "X-Team"}
+	req := &infracontext.RequestContext{Headers: map[string][]string{"X-Team": {strings.Repeat("é", MaxPartitionTelemetryValueLength+10)}}}
+
+	got := g.Telemetry(req).Value
+
+	if want := strings.Repeat("é", MaxPartitionTelemetryValueLength) + "…"; got != want {
+		t.Fatalf("Value has %d characters, want the first %d and an ellipsis", len([]rune(got)), MaxPartitionTelemetryValueLength)
+	}
+}

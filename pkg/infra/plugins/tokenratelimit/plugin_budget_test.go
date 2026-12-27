@@ -515,3 +515,52 @@ func TestPlugin_BlockingDollarBudgetLeavesAGuardForGroupMembers(t *testing.T) {
 		})
 	}
 }
+
+func TestPlugin_DollarBudget_PricesTheSentModelOfAnAnswerNamingNone(t *testing.T) {
+	const sent, catalogued = "us.anthropic.claude-haiku-4-5-20251001-v1:0", "anthropic.claude-haiku-4-5-20251001-v1:0"
+	settings := map[string]any{
+		"unit":            "dollars",
+		"group_by_header": "X-QA-Tenant",
+		"aggregate":       map[string]any{"max": 1, "time_window": "1h"},
+	}
+	usage := &adapter.CanonicalUsage{InputTokens: 20, OutputTokens: 7, TotalTokens: 27}
+	tests := []struct {
+		name     string
+		metadata map[string]any
+		resp     *infracontext.ResponseContext
+	}{
+		{name: "converse answer translated without a model", resp: &infracontext.ResponseContext{StatusCode: http.StatusOK,
+			Body: []byte(`{"id":"","object":"chat.completion","model":"","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":7,"total_tokens":27}}`)}},
+		{name: "stream", metadata: map[string]any{adapter.MetadataUsageKey: usage},
+			resp: &infracontext.ResponseContext{StatusCode: http.StatusOK, Streaming: true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := catalogmocks.NewPricingResolver(t)
+			resolver.EXPECT().Resolve(mock.Anything, "bedrock", mock.Anything).RunAndReturn(
+				func(_ context.Context, _, slug string) appcatalog.Pricing {
+					if slug != catalogued {
+						return appcatalog.Pricing{}
+					}
+					return appcatalog.Pricing{Found: true, InputPrice: 0.000001, OutputPrice: 0.000005}
+				})
+			p := newTestPluginWithPricing(t, resolver)
+			req := &infracontext.RequestContext{
+				Provider: "bedrock", SourceFormat: "openai", RequestedModel: "auto", SentModel: sent,
+				Body:     []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+				Headers:  map[string][]string{"X-QA-Tenant": {"tenant-gamma"}},
+				Metadata: tc.metadata,
+			}
+			span := trace.New("t", trace.Metadata{}).StartSpan(trace.SpanPlugin, PluginName)
+			in := input(policy.StagePostResponse, settings, req, tc.resp)
+			in.Event = metrics.NewEventContext(span)
+
+			_, err := p.Execute(context.Background(), in)
+			require.NoError(t, err)
+			data, ok := span.PluginAttrsCopy().Extras.(TokenRateLimiterData)
+			require.True(t, ok)
+			assert.False(t, data.Unpriced)
+			assert.Equal(t, int64(55), data.CostMicroUSD, "20 prompt and 7 completion tokens at the sent model's price")
+		})
+	}
+}

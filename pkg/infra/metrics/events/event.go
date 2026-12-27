@@ -381,11 +381,29 @@ type Attempt struct {
 	// member's own identifier, or the client's when the route deferred to it.
 	// It is empty when the attempt failed before any answer came back.
 	SentModel string `json:"sent_model,omitempty"`
+	// Tier is the smart routing tier this attempt's route was chosen from,
+	// counted from 1 for the tier with the lowest min_score, and TierCount the
+	// number of tiers. They are set only on an attempt smart routing chose,
+	// with TierReason: score, session, escalation or fallback. TierScore is
+	// the difficulty score when this choice computed one, to three decimals.
+	// TierRequested is the tier the decision asked for when none of its routes
+	// was available and a higher tier served. TierFallback says why no tier
+	// could be decided.
+	Tier          int      `json:"tier,omitempty"`
+	TierCount     int      `json:"tier_count,omitempty"`
+	TierReason    string   `json:"tier_reason,omitempty"`
+	TierScore     *float64 `json:"tier_score,omitempty"`
+	TierRequested int      `json:"tier_requested,omitempty"`
+	TierFallback  string   `json:"tier_fallback,omitempty"`
 }
 
 type PolicyEntry struct {
-	Name       string      `json:"name"`
-	Stage      string      `json:"stage,omitempty"`
+	Name  string `json:"name"`
+	Stage string `json:"stage,omitempty"`
+	// Mode is the mode the policy ran in: enforce, observe or throttle. An
+	// observe policy only records what it would have done, so its decision
+	// is observe whenever it found something and absent otherwise.
+	Mode       string      `json:"mode,omitempty"`
 	Decision   string      `json:"decision,omitempty"`
 	LatencyMs  int64       `json:"latency_ms"`
 	StatusCode int         `json:"status_code,omitempty"`

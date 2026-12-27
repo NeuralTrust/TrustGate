@@ -114,7 +114,7 @@ func provideCatalogServices(c *container.Container) error {
 	}
 	// One instance serves both roles, so the live listing shares the filter's
 	// cache, its singleflight and its timeout budget.
-	if err := c.Provide(func(f appregistry.RuntimeFinder, source appcatalog.LiveModelSource, logger *slog.Logger) (appcatalog.LiveAvailabilityFilter, appcatalog.LiveCatalogLister) {
+	if err := c.Provide(func(f appregistry.RuntimeFinder, source appcatalog.LiveModelSource, logger *slog.Logger) (appcatalog.LiveAvailabilityFilter, appcatalog.LiveCatalogLister, appcatalog.LiveDeploymentLookup) {
 		return appcatalog.NewLiveCatalog(f, source, logger)
 	}); err != nil {
 		return err

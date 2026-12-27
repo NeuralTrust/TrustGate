@@ -1215,7 +1215,7 @@ const docTemplate = `{
         },
         "/v1/gateways/{gateway_id}/config-sync/revocations": {
             "post": {
-                "description": "Records revocations for the config-sync tokens of one gateway. jtis revokes the listed token identifiers. issued_before revokes every token of the gateway whose iat is strictly earlier than that unix time in seconds. Send either field or both. A token whose iat equals issued_before is not revoked, so send the iat of the replacement token as issued_before. jtis takes 1 to 100 entries of at most 128 bytes of printable UTF-8 each. issued_before must be greater than zero and at most 5 seconds in the future, which only absorbs clock skew. Repeating a request is safe, and a stored issued_before mark never moves backwards: it cannot be lowered or removed. Replicas pick up a revocation within one refresh interval. Only tokens bound to an instance through the instance_id claim can be revoked; the shared config-sync token cannot. Revoked tokens are refused only when the control plane runs with CONFIG_SYNC_TOKEN_REVOCATION_MODE=enforce; in shadow mode they are logged and counted. Authentication is a console JWT, and a service credential is refused.",
+                "description": "Records revocations for the config-sync tokens of one gateway. jtis revokes the listed token identifiers. issued_before revokes every token of the gateway whose iat is strictly earlier than that unix time in seconds. Send either field or both. A token whose iat equals issued_before is not revoked, so send the iat of the replacement token as issued_before. jtis takes 1 to 100 entries of at most 128 bytes of printable UTF-8 each. issued_before must be greater than zero and at most 5 seconds in the future, which only absorbs clock skew. Repeating a request is safe, and a stored issued_before mark never moves backwards: it cannot be lowered or removed. Replicas pick up a revocation within one refresh interval. Only tokens bound to an instance through the instance_id claim can be revoked; the shared config-sync token cannot. Revoked tokens are refused only when the control plane runs with CONFIG_SYNC_TOKEN_REVOCATION_MODE=enforce; in shadow mode they are logged and counted. Authentication is a console JWT or a tenant service token with the gateways write scope; a gateway-bound service credential is refused.",
                 "consumes": [
                     "application/json"
                 ],
@@ -14077,6 +14077,25 @@ const docTemplate = `{
                 },
                 "status_code": {
                     "type": "integer"
+                },
+                "tier": {
+                    "description": "Tier is the smart routing tier this attempt's route was chosen from,\ncounted from 1 for the tier with the lowest min_score, and TierCount the\nnumber of tiers. They are set only on an attempt smart routing chose,\nwith TierReason: score, session, escalation or fallback. TierScore is\nthe difficulty score when this choice computed one, to three decimals.\nTierRequested is the tier the decision asked for when none of its routes\nwas available and a higher tier served. TierFallback says why no tier\ncould be decided.",
+                    "type": "integer"
+                },
+                "tier_count": {
+                    "type": "integer"
+                },
+                "tier_fallback": {
+                    "type": "string"
+                },
+                "tier_reason": {
+                    "type": "string"
+                },
+                "tier_requested": {
+                    "type": "integer"
+                },
+                "tier_score": {
+                    "type": "number"
                 }
             }
         },
@@ -14453,6 +14472,10 @@ const docTemplate = `{
                 },
                 "latency_ms": {
                     "type": "integer"
+                },
+                "mode": {
+                    "description": "Mode is the mode the policy ran in: enforce, observe or throttle. An\nobserve policy only records what it would have done, so its decision\nis observe whenever it found something and absent otherwise.",
+                    "type": "string"
                 },
                 "name": {
                     "type": "string"
