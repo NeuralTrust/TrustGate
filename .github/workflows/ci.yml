@@ -394,6 +394,30 @@ jobs:
           test "${{ needs.functional-tests-shards.result }}" = "success"
           test "${{ needs.functional-integration-tests.result }}" = "success"
 
+  # The one check a ruleset on main can require. The test jobs can't be required
+  # by name: a shard skipped by a k8s/-only PR never reports its name, and the PR
+  # would wait for it forever. always() keeps this job from being skipped, which
+  # GitHub counts as a pass.
+  required-tests:
+    name: Required tests
+    needs: [changes, unit-tests, unit-tests-shards, metrics-module, functional-tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every test job passed or had nothing to test
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::A test job ended as '$result'."; exit 1 ;;
+            esac
+          done
+
   openapi-drift:
     needs: changes
     if: needs.changes.outputs.code == 'true'
