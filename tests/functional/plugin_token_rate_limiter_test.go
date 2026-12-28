@@ -21,7 +21,7 @@ func TestPluginE2E_TokenRateLimiter(t *testing.T) {
 		}),
 	)
 
-	body := mustJSON(t, chatRequest(false))
+	body := mustJSON(t, chatRequestCapped(8))
 	for i := 0; i < 5; i++ {
 		status, _, raw := proxyRequest(t, http.MethodPost, apiKey, path, nil, body)
 		require.Equal(t, http.StatusOK, status, "request %d should pass through, body: %s", i, raw)
