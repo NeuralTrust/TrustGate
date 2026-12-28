@@ -100,6 +100,20 @@ func TestPlaygroundResolver_ValidToken(t *testing.T) {
 	require.Equal(t, "user-1", authCtx.Subject)
 }
 
+func TestPlaygroundResolver_TokenBoundToGateway(t *testing.T) {
+	t.Parallel()
+	gw, rc := playgroundTestConsumer()
+	token := signPlaygroundClaims(t, playgroundTestSecret, &infrajwt.Claims{
+		Purpose:      infrajwt.PurposePlayground,
+		ConsumerSlug: rc.Consumer.Slug,
+		GatewayID:    gw.ID.String(),
+	})
+
+	authCtx, err := resolvePlaygroundToken(t, playgroundTestSecret, token, gw, rc)
+	require.NoError(t, err)
+	require.Equal(t, gw.ID, authCtx.GatewayID)
+}
+
 func TestPlaygroundResolver_Rejections(t *testing.T) {
 	t.Parallel()
 	gw, rc := playgroundTestConsumer()
@@ -131,6 +145,16 @@ func TestPlaygroundResolver_Rejections(t *testing.T) {
 			token: signPlaygroundClaims(t, playgroundTestSecret, &infrajwt.Claims{
 				Purpose:      infrajwt.PurposePlayground,
 				ConsumerSlug: "other-consumer",
+			}),
+			wantErr: ErrForbidden,
+		},
+		{
+			name:   "another gateway",
+			secret: playgroundTestSecret,
+			token: signPlaygroundClaims(t, playgroundTestSecret, &infrajwt.Claims{
+				Purpose:      infrajwt.PurposePlayground,
+				ConsumerSlug: rc.Consumer.Slug,
+				GatewayID:    ids.New[ids.GatewayKind]().String(),
 			}),
 			wantErr: ErrForbidden,
 		},

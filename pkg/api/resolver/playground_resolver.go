@@ -29,10 +29,10 @@ import (
 const HeaderPlaygroundToken = "X-AG-Playground-Token" // #nosec G101 -- HTTP header name, not a credential
 
 // PlaygroundIdentityResolver authenticates playground tokens: JWTs tagged with
-// purpose "playground" and bound to a single consumer slug. Signatures are
-// checked by the PlaygroundVerifier — RS256 against the control-plane issuer
-// keys (env or config-sync snapshot) or HS256 with this deployment's server
-// secret.
+// purpose "playground" and bound to a single consumer slug, and to a single
+// gateway when they carry gateway_id. Signatures are checked by the
+// PlaygroundVerifier — RS256 against the control-plane issuer keys (env or
+// config-sync snapshot) or HS256 with this deployment's server secret.
 type PlaygroundIdentityResolver struct {
 	verifier jwt.PlaygroundVerifier
 }
@@ -61,6 +61,10 @@ func (r *PlaygroundIdentityResolver) Resolve(
 		return nil, ErrForbidden
 	}
 	if claims.ConsumerSlug == "" || claims.ConsumerSlug != rc.Consumer.Slug {
+		return nil, ErrForbidden
+	}
+	// Optional: the bundled dashboard and older consoles do not send the claim.
+	if claims.GatewayID != "" && claims.GatewayID != gw.ID.String() {
 		return nil, ErrForbidden
 	}
 	return &appauth.AuthContext{
