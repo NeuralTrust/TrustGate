@@ -97,6 +97,17 @@ curl localhost:8082/healthz   # MCP
 curl localhost:8084/healthz   # agent (A2A)
 ```
 
+Each release is also a public container image, for linux/amd64:
+
+```bash
+docker pull ghcr.io/neuraltrust/trustgate:<version>   # for example v1.12.1
+```
+
+There is no `latest` tag; pick a version from the
+[releases page](https://github.com/NeuralTrust/TrustGate/releases). The image runs the LLM proxy
+by default. Pass `admin`, `mcp` or `agent` to run another plane. Every plane needs the settings in
+[Configuration](docs/configuration.md).
+
 ### 2. Your first request
 
 `first-request.sh` needs `curl`, `jq` and Python 3 with PyJWT (`pip install pyjwt`).
