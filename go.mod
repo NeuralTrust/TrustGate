@@ -111,7 +111,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sagemakerruntime v1.52.3
 	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.53.3
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.3
-	github.com/aws/smithy-go v1.32.0
+	github.com/aws/smithy-go v1.32.1
 	github.com/buger/jsonparser v1.7.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/getkin/kin-openapi v0.154.0
@@ -145,7 +145,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0
 	go.opentelemetry.io/proto/otlp v1.12.0
 	go.uber.org/dig v1.19.0
-	golang.org/x/mod v0.43.0
+	golang.org/x/mod v0.44.0
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
