@@ -26,9 +26,9 @@ jobs:
   ai-review:
     # Pinned: the shared workflow receives the API key and the App private key,
     # so a change to it lands here only through a reviewed bump of this SHA.
-    uses: NeuralTrust/workflows-oss/.github/workflows/ai-review.yml@v1.3.0
+    uses: NeuralTrust/workflows-oss/.github/workflows/ai-review.yml@v1.3.2
     with:
-      plugin_ref: review-v0.2.0
+      plugin_ref: review-v0.2.1
       mode: warn
       # The quality review comments on the PR and never blocks it.
       quality_mode: warn
