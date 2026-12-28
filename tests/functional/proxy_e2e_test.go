@@ -193,6 +193,15 @@ func chatRequest(stream bool) map[string]any {
 	return body
 }
 
+// chatRequestCapped returns an OpenAI chat body that declares max_tokens. The
+// token rate limiter holds 1024 tokens for a request that declares none until
+// post_response settles it, so a small budget can refuse the next request.
+func chatRequestCapped(maxTokens int) map[string]any {
+	body := chatRequest(false)
+	body["max_tokens"] = maxTokens
+	return body
+}
+
 // chatRequestModel returns an OpenAI chat body that requests an explicit model.
 func chatRequestModel(model string) map[string]any {
 	return map[string]any{
