@@ -196,6 +196,7 @@ func (c *Client) connect(
 	legacyFallback bool,
 	protocolVersion string,
 ) (*Session, *handshakeRoundTripper, error) {
+	callerCtx := ctx
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	ctx = context.WithValue(ctx, responseCancelKey{}, cancel)
@@ -232,6 +233,7 @@ func (c *Client) connect(
 			err = fmt.Errorf("%w: %w", appmcp.ErrUpstreamUnauthorized, err)
 		}
 		err = attachNotedFailure(attempt, err)
+		err = attachCallerCancellation(callerCtx, err)
 		return nil, attempt, err
 	}
 	return &Session{cs: cs, connection: captured.connection, url: redactURL(target.URL)}, attempt, nil
@@ -258,6 +260,19 @@ func attachNotedFailure(attempt *handshakeRoundTripper, err error) error {
 		return err
 	}
 	return fmt.Errorf("%w: %w", noted, err)
+}
+
+// attachCallerCancellation puts the caller's cancellation or deadline back on
+// the chain when the SDK's error dropped it: closing the connection of an ended
+// handshake can surface as a bare EOF, which reads as an upstream that failed.
+// An answer the upstream did give keeps its own classification.
+func attachCallerCancellation(ctx context.Context, err error) error {
+	ctxErr := ctx.Err()
+	if ctxErr == nil || errors.Is(err, ctxErr) ||
+		errors.Is(err, appmcp.ErrUpstreamUnauthorized) || errors.Is(err, ErrResponseTooLarge) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ctxErr, err)
 }
 
 func (t *capturedTransport) Connect(ctx context.Context) (sdk.Connection, error) {

@@ -19,7 +19,7 @@ import (
 	"encoding/base64"
 	"strings"
 
-	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
+	"github.com/aws/smithy-go/eventstream"
 )
 
 // NormalizeToolInput writes every string of a tool input, a JSON document, the

@@ -28,7 +28,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
+	"github.com/aws/smithy-go/eventstream"
 	"github.com/google/uuid"
 
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"

@@ -63,6 +63,11 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # From 1.12 a module compiled in one wazero runtime cannot be instantiated
+      # in another, which third_party/qjs does; compiling it per runtime costs
+      # several milliseconds a program.
+      - dependency-name: "github.com/tetratelabs/wazero"
+        versions: [">=1.12.0"]
 
   - package-ecosystem: "gomod"
     directory: "/pkg/metrics"
