@@ -21,7 +21,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
+	"github.com/aws/smithy-go/eventstream"
 )
 
 // BedrockFrameText is the text a frame carries as the view reads it: what a

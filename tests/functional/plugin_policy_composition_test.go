@@ -325,7 +325,7 @@ func TestPolicyE2E_MultiStagePluginComposesWithPreRequest(t *testing.T) {
 	rl := createScopedPolicy(t, gatewayID, "rate_limiter", rateLimitSettings(2), 10, false)
 	path, apiKey := addConsumerRoute(t, gatewayID, backendID, tok, rl)
 
-	body := mustJSON(t, chatRequest(false))
+	body := mustJSON(t, chatRequestCapped(8))
 	for i := 1; i <= 2; i++ {
 		status, headers, raw := proxyRequest(t, http.MethodPost, apiKey, path, nil, body)
 		require.Equal(t, http.StatusOK, status, "request %d should pass, body: %s", i, raw)

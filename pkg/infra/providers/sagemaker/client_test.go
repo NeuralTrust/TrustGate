@@ -38,10 +38,10 @@ import (
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers"
 	"github.com/NeuralTrust/TrustGate/pkg/infra/providers/adapter"
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/sagemakerruntime"
 	smithy "github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/eventstream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -492,9 +492,22 @@ func TestRuntime_ConcurrentStreamsThroughTheSDK(t *testing.T) {
 // find its connections still open on the next burst.
 func TestRuntimeClient_KeepsConnectionsAcrossBursts(t *testing.T) {
 	isolateAWSEnv(t)
-	var opened atomic.Int32
+	const width = 30
+	var opened, arrived atomic.Int32
+	full := make(chan struct{}, 2*width)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(30 * time.Millisecond)
+		// Answer only once the whole burst is in flight, so every burst needs
+		// exactly width connections however its goroutines are scheduled.
+		if arrived.Add(1)%width == 0 {
+			for range width {
+				full <- struct{}{}
+			}
+		}
+		select {
+		case <-full:
+		case <-time.After(10 * time.Second):
+			t.Error("the burst never had all its requests in flight")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, chatCompletion)
 	}))
@@ -513,7 +526,7 @@ func TestRuntimeClient_KeepsConnectionsAcrossBursts(t *testing.T) {
 	})
 	burst := func() {
 		var wg sync.WaitGroup
-		for range 30 {
+		for range width {
 			wg.Go(func() {
 				_, err := rt.InvokeEndpoint(context.Background(), &sagemakerruntime.InvokeEndpointInput{
 					EndpointName: aws.String("example-chat-endpoint"),
@@ -526,9 +539,9 @@ func TestRuntimeClient_KeepsConnectionsAcrossBursts(t *testing.T) {
 	}
 
 	burst()
-	first := opened.Load()
+	require.Equal(t, int32(width), opened.Load(), "each request of the first burst opens its own connection")
 	burst()
-	assert.Equal(t, first, opened.Load(), "the second burst reuses the first burst's connections")
+	assert.Equal(t, int32(width), opened.Load(), "the second burst reuses the first burst's connections")
 }
 
 func TestCompletions_AnswerNamesTheRequestedModel(t *testing.T) {

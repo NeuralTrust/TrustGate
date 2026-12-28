@@ -193,6 +193,15 @@ func chatRequest(stream bool) map[string]any {
 	return body
 }
 
+// chatRequestCapped returns an OpenAI chat body that declares max_tokens. The
+// token rate limiter holds 1024 tokens for a request that declares none until
+// post_response settles it, so a small budget can refuse the next request.
+func chatRequestCapped(maxTokens int) map[string]any {
+	body := chatRequest(false)
+	body["max_tokens"] = maxTokens
+	return body
+}
+
 // chatRequestModel returns an OpenAI chat body that requests an explicit model.
 func chatRequestModel(model string) map[string]any {
 	return map[string]any{
@@ -513,15 +522,16 @@ func TestProxyE2E_ModelPolicies(t *testing.T) {
 		assert.Equal(t, 0, up.Hits())
 	})
 
-	t.Run("empty model string is not replaced by the default and returns 403", func(t *testing.T) {
-		up := newJSONUpstream(t, "must-not-serve")
+	t.Run("empty model string gets the configured default", func(t *testing.T) {
+		up := newJSONUpstream(t, "default-served")
 		apiKey, path := setupModelPolicyRoute(t, up, []string{"gpt-4o-mini"}, "gpt-4o-mini")
 
 		status, _, body := proxyPost(t, apiKey, path, chatRequestModel(""))
 
-		assert.Equal(t, http.StatusForbidden, status, "body: %s", body)
-		assert.Contains(t, string(body), "model_not_allowed")
-		assert.Equal(t, 0, up.Hits(), "default injection only applies when the model field is absent")
+		assert.Equal(t, http.StatusOK, status, "body: %s", body)
+		assert.Equal(t, 1, up.Hits())
+		assert.Contains(t, string(up.LastBody()), `"gpt-4o-mini"`,
+			"a blank model names no model, so the default takes its place")
 	})
 
 	t.Run("non-string model is an invalid request and never reaches upstream", func(t *testing.T) {
