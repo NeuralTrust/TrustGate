@@ -182,6 +182,34 @@ func TestExchanger_Delegation_AddsActClaim(t *testing.T) {
 	}
 }
 
+// iss is the same for every gateway of a deployment, so the token names the
+// gateway that asked for it; without one there is nothing to name.
+func TestExchanger_Mint_NamesTheGateway(t *testing.T) {
+	t.Parallel()
+	gatewayID := ids.New[ids.GatewayKind]()
+	for _, pattern := range []registrydomain.MCPExchangePattern{registrydomain.ExchangeImpersonation, registrydomain.ExchangeDelegation} {
+		ex := NewExchanger(&fakeSigner{}, &stubCredentials{}, nil)
+		cfg := &registrydomain.MCPAuth{
+			Mode: registrydomain.MCPAuthModeExchange, Pattern: pattern,
+			Audience: "https://up.example.com", Actor: "agent-bot",
+		}
+		tok, err := ex.Exchange(context.Background(), userPrincipal(), gatewayID, cfg, "k")
+		if err != nil {
+			t.Fatalf("%s: Exchange: %v", pattern, err)
+		}
+		if got := decodeFakeClaims(t, tok.AccessToken)["gateway_id"]; got != gatewayID.String() {
+			t.Fatalf("%s: gateway_id = %v, want %s", pattern, got, gatewayID)
+		}
+		tok, err = ex.Exchange(context.Background(), userPrincipal(), ids.GatewayID{}, cfg, "no-gateway")
+		if err != nil {
+			t.Fatalf("%s: Exchange: %v", pattern, err)
+		}
+		if got, has := decodeFakeClaims(t, tok.AccessToken)["gateway_id"]; has {
+			t.Fatalf("%s: gateway_id = %v without a gateway", pattern, got)
+		}
+	}
+}
+
 func TestExchanger_OBO_BuildsOnBehalfOfGrant(t *testing.T) {
 	t.Parallel()
 	idp := &fakeIdP{token: &Token{AccessToken: "obo-token", TokenType: "Bearer", ExpiresAt: time.Now().Add(10 * time.Minute)}}

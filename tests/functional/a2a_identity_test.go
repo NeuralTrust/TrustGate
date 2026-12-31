@@ -88,6 +88,7 @@ func TestA2A_DelegationTokenVerifiesAgainstTheJWKS(t *testing.T) {
 	assert.Equal(t, app+":user_123", claims["sub"])
 	assert.Equal(t, map[string]any{"sub": app}, claims["act"])
 	assert.NotContains(t, claims, "orig_iss")
+	assert.Equal(t, gatewayID, claims["gateway_id"])
 
 	status, body = a2aRPC(t, AgentURL, gatewayID, path, a2aKey(key), "SendMessage", a2aMessage(version, "hi", ""))
 	require.Equal(t, http.StatusOK, status)

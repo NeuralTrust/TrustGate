@@ -232,13 +232,14 @@ exchange: `-32092` (`identity_exchange_failed`).
 |---|---|
 | `iss` | `STS_ISSUER` (`agent_token_issuer` on the gateway) |
 | `aud` | `auth.audience`, else the agent endpoint the gateway calls |
+| `gateway_id` | The `id` of the gateway that made the call. `iss` is the same for every gateway of a deployment |
 | `sub` | The caller: IdP subject, `app:<consumer_id>:<user>`, or `app:<consumer_id>` |
 | `act` | `{"sub": "app:<consumer_id>"}` when `sub` is a user; absent for the application |
 | `orig_iss` | The IdP issuer, only when an IdP authenticated the caller |
 | `scope` | The caller's scopes, when any |
 | `iat`, `exp`, `jti` | Lifetime 5 minutes |
 
-Signed RS256; keys at `https://{gateway_slug}.{AGENT_BASE_DOMAIN}/.well-known/jwks.json`. The agent verifies signature, `iss` (`agent_token_issuer`) and `aud` (its own endpoint).
+Signed RS256; keys at `https://{gateway_slug}.{AGENT_BASE_DOMAIN}/.well-known/jwks.json`. The agent verifies signature, `iss` (`agent_token_issuer`), `aud` (its own endpoint) and `gateway_id` (its own gateway). Require `gateway_id` only once every gateway pod runs a version that sends it.
 
 ## What reaches the agent
 

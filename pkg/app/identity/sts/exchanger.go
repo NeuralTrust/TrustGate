@@ -124,9 +124,9 @@ func (e *exchanger) cached(cacheKey string) (*Token, bool) {
 func (e *exchanger) exchange(ctx context.Context, principal *identity.Principal, gatewayID ids.GatewayID, cfg *registrydomain.MCPAuth) (*Token, error) {
 	switch cfg.Pattern {
 	case registrydomain.ExchangeImpersonation:
-		return e.mint(principal, cfg, false)
+		return e.mint(principal, gatewayID, cfg, false)
 	case registrydomain.ExchangeDelegation:
-		return e.mint(principal, cfg, true)
+		return e.mint(principal, gatewayID, cfg, true)
 	case registrydomain.ExchangeOBO:
 		return e.entraOBO(ctx, principal, gatewayID, cfg)
 	case registrydomain.ExchangeTokenExchange:
@@ -151,10 +151,15 @@ func (e *exchanger) sweepLocked() {
 	}
 }
 
-func (e *exchanger) mint(principal *identity.Principal, cfg *registrydomain.MCPAuth, delegation bool) (*Token, error) {
+// mint signs a token for the upstream. iss is the same for every gateway of a
+// deployment, so gateway_id is what tells the upstream which one called it.
+func (e *exchanger) mint(principal *identity.Principal, gatewayID ids.GatewayID, cfg *registrydomain.MCPAuth, delegation bool) (*Token, error) {
 	claims := jwt.MapClaims{
 		"sub": principal.Subject,
 		"aud": cfg.Audience,
+	}
+	if !gatewayID.IsNil() {
+		claims["gateway_id"] = gatewayID.String()
 	}
 	if principal.Issuer != "" {
 		claims["orig_iss"] = principal.Issuer
