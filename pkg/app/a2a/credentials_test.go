@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/NeuralTrust/TrustGate/pkg/app/a2a"
+	appconsumer "github.com/NeuralTrust/TrustGate/pkg/app/consumer"
 	"github.com/NeuralTrust/TrustGate/pkg/app/identity/sts"
 	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
 	oauthmocks "github.com/NeuralTrust/TrustGate/pkg/app/oauth/mocks"
@@ -144,6 +145,35 @@ func TestDelegationTokenIsCachedPerAudience(t *testing.T) {
 	other, _, rpcErr := creds.For(context.Background(), rc, reg, p)
 	require.Nil(t, rpcErr)
 	assert.NotEqual(t, first.Get("Authorization"), other.Get("Authorization"))
+}
+
+// One user can reach the same agent through two applications or two IdPs. A
+// cached token must not name the application or the IdP of an earlier call.
+func TestDelegationTokenNamesItsOwnApplicationAndIssuer(t *testing.T) {
+	t.Parallel()
+	signer := newSigner(t)
+	creds := a2a.NewCredentials(sts.NewExchanger(signer, nil, nil), nil, nil, false)
+	reg := a2aRegistry(t, a2a.Version10, "https://travel.example/a2a")
+	reg.A2ATarget.Auth = &registrydomain.MCPAuth{Mode: registrydomain.MCPAuthModeExchange, Pattern: registrydomain.ExchangeDelegation}
+	first, second := a2aConsumer(reg), a2aConsumer(reg)
+	second.Consumer.GatewayID = first.Consumer.GatewayID
+
+	for _, call := range []struct {
+		rc     *appconsumer.RoutableConsumer
+		issuer string
+	}{
+		{first, "https://idp-a.example"},
+		{second, "https://idp-a.example"},
+		{first, "https://idp-b.example"},
+	} {
+		header, _, rpcErr := creds.For(context.Background(), call.rc, reg,
+			&identity.Principal{Subject: "u-42", Method: identity.MethodExternalJWT, Issuer: call.issuer})
+		require.Nil(t, rpcErr)
+		claims := verify(t, signer, bearer(t, header.Get("Authorization")))
+		assert.Equal(t, map[string]any{"sub": consumerdomain.AppSubject(call.rc.Consumer.ID)}, claims["act"])
+		assert.Equal(t, call.issuer, claims["orig_iss"])
+		assert.Equal(t, call.rc.Consumer.GatewayID.String(), claims["gateway_id"])
+	}
 }
 
 func TestDelegationRefusedOnAnEphemeralKey(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	appoauth "github.com/NeuralTrust/TrustGate/pkg/app/oauth"
 	consumerdomain "github.com/NeuralTrust/TrustGate/pkg/domain/consumer"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/identity"
+	"github.com/NeuralTrust/TrustGate/pkg/domain/ids"
 	registrydomain "github.com/NeuralTrust/TrustGate/pkg/domain/registry"
 	"github.com/NeuralTrust/TrustGate/pkg/domain/secretref"
 	"golang.org/x/sync/singleflight"
@@ -173,11 +175,7 @@ func (c *Credentials) For(ctx context.Context, rc *appconsumer.RoutableConsumer,
 				cfg.Actor = app
 			}
 		}
-		var subject string
-		if p != nil {
-			subject = p.Subject
-		}
-		key := "a2a|" + reg.ID.String() + "|" + subject + "|" + cfg.Audience + "|" + string(cfg.Pattern)
+		key := exchangeCacheKey(p, reg.ID, rc.Consumer.GatewayID, &cfg)
 		token, err := c.exchanger.Exchange(ctx, p, rc.Consumer.GatewayID, &cfg, key)
 		switch {
 		case errors.Is(err, sts.ErrNoUserIdentity), errors.Is(err, sts.ErrIdentityIssuerMismatch):
@@ -189,6 +187,20 @@ func (c *Credentials) For(ctx context.Context, rc *appconsumer.RoutableConsumer,
 		return header, trace, nil
 	}
 	return nil, trace, GatewayFailure(ReasonAuthUnsupported)
+}
+
+// exchangeCacheKey covers everything the exchanged token depends on. The same
+// user can reach one agent through two applications or two IdPs, and each
+// token names its own.
+func exchangeCacheKey(p *identity.Principal, registryID ids.RegistryID, gatewayID ids.GatewayID, cfg *registrydomain.MCPAuth) string {
+	var issuer, subject string
+	if p != nil {
+		issuer, subject = p.Issuer, p.Subject
+	}
+	return strings.Join([]string{
+		"a2a", issuer, subject, registryID.String(), gatewayID.String(),
+		string(cfg.Pattern), cfg.IdentityID, cfg.Audience, cfg.Actor, cfg.Scope,
+	}, "\x00")
 }
 
 // Sign signs req with reg's cloud credential when its auth mode is cloud.
