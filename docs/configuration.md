@@ -9,7 +9,9 @@ All configuration is environment variables ([`.env.example`](../.env.example) do
 | Variable | Default | Purpose |
 |---|---|---|
 | `SERVER_ADMIN_PORT`, `SERVER_PROXY_PORT`, `SERVER_MCP_PORT`, `SERVER_AGENT_PORT` | `8080`, `8081`, `8082`, `8084` | Plane ports. |
-| `SERVER_SECRET_KEY` | — (`make up` seeds one) | Signs admin tokens and encrypts stored credentials. Use at least 32 bytes (`openssl rand -base64 32`): startup rejects a shorter key unless `APP_ENV` is `prod` or `production`. Changing it makes stored credentials unreadable. |
+| `SERVER_SECRET_KEY` | — (`make up` seeds one) | Signs admin tokens and encrypts stored credentials. Use at least 32 bytes (`openssl rand -base64 32`): startup rejects a shorter key unless `APP_ENV` is `prod` or `production`. Changing it makes stored credentials unreadable, unless `STORED_SECRETS_KEY` is set first. |
+| `STORED_SECRETS_KEY` | — (uses `SERVER_SECRET_KEY`) | Encrypts stored credentials in place of `SERVER_SECRET_KEY`, which then only signs tokens. At least 32 bytes. Every plane needs the same value. Follow the steps in `.env.example`: a replica that cannot read the new key cannot read what the others write. |
+| `STORED_SECRETS_READ_KEYS` | — | More keys stored credentials are read under, comma-separated without spaces. `SERVER_SECRET_KEY` is always read. |
 | `SERVER_ADMIN_HOST` | every interface | Bind the admin API to one address, such as `127.0.0.1`. |
 | `SERVER_ADMIN_TLS_CERT_FILE`, `SERVER_ADMIN_TLS_KEY_FILE` | unset | Serve the admin API over HTTPS. |
 | `DB_*`, `REDIS_*` | localhost | Postgres and Redis. |

@@ -30,7 +30,7 @@ const (
 )
 
 // LKGSealer compresses a snapshot with zstd, then encrypts it with AES-256-GCM
-// under a key derived from the server secret for this purpose alone. It
+// under a key derived from the stored-secrets key for this purpose alone. It
 // compresses first because ciphertext does not compress. Scope and version are
 // the additional authenticated data, so a payload copied to another row, or
 // paired with another version, fails to open.
@@ -40,7 +40,7 @@ type LKGSealer struct {
 	dec  *zstd.Decoder
 }
 
-// NewLKGSealer builds the sealer from the server secret.
+// NewLKGSealer builds the sealer from the key stored secrets are encrypted with.
 func NewLKGSealer(secret string) (*LKGSealer, error) {
 	aead, err := crypto.NewPurposeAEAD(secret, lkgPurpose)
 	if err != nil {

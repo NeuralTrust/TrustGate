@@ -267,14 +267,15 @@ func ControlConfigSync(c *container.Container) error {
 		cfg *config.Config,
 		store *lkgrepo.Repository,
 		// The encrypter is resolved first: in prod it provisions the shared
-		// SERVER_SECRET_KEY into cfg, which the LKG key is derived from.
+		// SERVER_SECRET_KEY into cfg, which the LKG key falls back to.
 		_ vaultdomain.Encrypter,
 		// The SDK installs the global MeterProvider the gauges register on.
 		_ *o11y.SDK,
 	) (*appsnapshot.Dispatcher, error) {
 		var opts []appsnapshot.DispatcherOption
 		if cfg.ConfigSync.AdminLKGEnabled {
-			sealer, err := infrasnapshot.NewLKGSealer(cfg.Server.SecretKey)
+			key, _ := cfg.Server.StoredSecretsKeys()
+			sealer, err := infrasnapshot.NewLKGSealer(key)
 			if err != nil {
 				// Without a usable secret the feature cannot encrypt; the admin
 				// keeps today's behaviour rather than failing to boot.

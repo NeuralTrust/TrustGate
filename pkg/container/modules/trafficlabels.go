@@ -121,7 +121,7 @@ func newLabelConversationBuffer(
 	_ vaultdomain.Encrypter,
 	logger *slog.Logger,
 ) trafficlabels.ConversationBuffer {
-	secret := cfg.Server.SecretKey
+	secret, _ := cfg.Server.StoredSecretsKeys()
 	if secret == "" {
 		logger.Warn("traffic labels: SERVER_SECRET_KEY is not set, Responses continuations are labeled on their new turn only")
 		return nil

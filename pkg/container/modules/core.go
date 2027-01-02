@@ -56,17 +56,19 @@ func Core(c *container.Container) error {
 }
 
 // provideFieldSealer registers the sealer the registry and auth repositories
-// encrypt stored credentials with, keyed from SERVER_SECRET_KEY (provisioned
-// the same way as for the vault cipher). It does not depend on the vault
+// encrypt stored credentials with, keyed from STORED_SECRETS_KEY or, when that
+// is unset, SERVER_SECRET_KEY (provisioned the same way as for the vault
+// cipher). It does not depend on the vault
 // cipher, so a plane that never needed the key keeps booting without one: with
 // STORED_SECRETS_ENCRYPTION_ENABLED off and no usable key the sealer is nil,
 // writes stay unencrypted and an encrypted value reads as empty (logged).
 func provideFieldSealer(c *container.Container) error {
 	return c.Provide(func(cfg *config.Config, cc cache.Client, logger *slog.Logger) (*crypto.FieldSealer, error) {
-		secret, err := resolveServerSecret(cfg, cc, logger)
+		_, err := resolveServerSecret(cfg, cc, logger)
 		if err == nil {
 			var sealer *crypto.FieldSealer
-			if sealer, err = crypto.NewFieldSealer(secret, crypto.RegistrySecretsPurpose); err == nil {
+			write, read := cfg.Server.StoredSecretsKeys()
+			if sealer, err = crypto.NewFieldSealer(write, crypto.RegistrySecretsPurpose, read...); err == nil {
 				return sealer, nil
 			}
 		}
@@ -140,11 +142,17 @@ func provideRuntimeBase(c *container.Container) error {
 	}); err != nil {
 		return err
 	}
+	return provideStoredSecretsCipher(c)
+}
+
+// provideStoredSecretsCipher registers the cipher for vault credentials and
+// registry provider credentials, with the same keys as the field sealer.
+func provideStoredSecretsCipher(c *container.Container) error {
 	return c.Provide(func(cfg *config.Config, cc cache.Client, logger *slog.Logger) (vaultdomain.Encrypter, error) {
-		secret, err := resolveServerSecret(cfg, cc, logger)
-		if err != nil {
+		if _, err := resolveServerSecret(cfg, cc, logger); err != nil {
 			return nil, err
 		}
-		return crypto.NewCipher(secret)
+		write, read := cfg.Server.StoredSecretsKeys()
+		return crypto.NewCipher(write, read...)
 	})
 }

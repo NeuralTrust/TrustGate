@@ -87,3 +87,39 @@ func TestNewCipher_RejectsShortSecret(t *testing.T) {
 		t.Fatal("NewCipher with a short secret must fail: the key derivation has no KDF cost factor")
 	}
 }
+
+func TestCipher_ReadsUnderEveryKeyAndWritesUnderTheFirst(t *testing.T) {
+	t.Parallel()
+	const newSecret, oldSecret = "new-secret-0123456789abcdef-01234", testSecret
+	oldCipher, _ := NewCipher(oldSecret)
+	newCipher, _ := NewCipher(newSecret)
+	both, err := NewCipher(newSecret, oldSecret)
+	if err != nil {
+		t.Fatalf("NewCipher: %v", err)
+	}
+
+	stored, _ := oldCipher.Encrypt("before")
+	if got, err := both.Decrypt(stored); err != nil || got != "before" {
+		t.Fatalf("Decrypt of a value under the old key = %q, %v", got, err)
+	}
+	written, _ := both.Encrypt("after")
+	if got, err := newCipher.Decrypt(written); err != nil || got != "after" {
+		t.Fatalf("a new value must open under the new key alone: %q, %v", got, err)
+	}
+	if _, err := oldCipher.Decrypt(written); err == nil {
+		t.Fatal("a new value must not open under the old key")
+	}
+
+	unknown, _ := NewCipher("other-secret-0123456789abcdef-012")
+	foreign, _ := unknown.Encrypt("x")
+	if _, err := both.Decrypt(foreign); err == nil {
+		t.Fatal("a value under a key that is not listed must fail")
+	}
+}
+
+func TestNewCipher_RefusesAShortReadKey(t *testing.T) {
+	t.Parallel()
+	if _, err := NewCipher(testSecret, "short"); err == nil {
+		t.Fatal("NewCipher with a short read key = nil error, want failure")
+	}
+}
