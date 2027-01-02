@@ -24,16 +24,17 @@ permissions:
 
 jobs:
   ai-review:
-    # Pinned: the shared workflow receives the API key and the App private key,
+    # Pinned: the shared workflow receives the API keys and the App private key,
     # so a change to it lands here only through a reviewed bump of this SHA.
-    uses: NeuralTrust/workflows-oss/.github/workflows/ai-review.yml@v1.3.2
+    uses: NeuralTrust/workflows-oss/.github/workflows/ai-review.yml@v1.4.0
     with:
-      plugin_ref: review-v0.2.1
+      plugin_ref: review-v0.3.1
       mode: warn
       # The quality review comments on the PR and never blocks it.
       quality_mode: warn
       quality_enabled: true
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       AGENTS_HUB_APP_ID: ${{ secrets.AGENTS_HUB_APP_ID }}
       AGENTS_HUB_APP_PRIVATE_KEY: ${{ secrets.AGENTS_HUB_APP_PRIVATE_KEY }}
