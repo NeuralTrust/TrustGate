@@ -100,3 +100,22 @@ func (c *Cipher) Decrypt(encoded string) (string, error) {
 	}
 	return "", fmt.Errorf("crypto: open: %w", openErr)
 }
+
+// Reencrypt returns encoded under the writing key, and whether that changed
+// it. A value already under that key, or empty, is returned as it is; one no
+// key opens is an error.
+func (c *Cipher) Reencrypt(encoded string) (string, bool, error) {
+	writer := &Cipher{aeads: c.aeads[:1]}
+	if _, err := writer.Decrypt(encoded); err == nil {
+		return encoded, false, nil
+	}
+	plain, err := c.Decrypt(encoded)
+	if err != nil {
+		return "", false, err
+	}
+	moved, err := c.Encrypt(plain)
+	if err != nil {
+		return "", false, err
+	}
+	return moved, true, nil
+}

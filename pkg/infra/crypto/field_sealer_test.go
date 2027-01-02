@@ -163,3 +163,28 @@ func TestNewFieldSealer_RefusesAShortReadKey(t *testing.T) {
 		t.Fatal("NewFieldSealer with a short read key = nil error, want failure")
 	}
 }
+
+func TestFieldSealer_Reseal(t *testing.T) {
+	t.Parallel()
+	newSecret, oldSecret := randomSecret(t), randomSecret(t)
+	oldSealer, _ := NewFieldSealer(oldSecret, RegistrySecretsPurpose)
+	newSealer, _ := NewFieldSealer(newSecret, RegistrySecretsPurpose)
+	both, _ := NewFieldSealer(newSecret, RegistrySecretsPurpose, oldSecret)
+
+	stored, _ := oldSealer.Seal("a", "value")
+	moved, changed, err := both.Reseal("a", stored)
+	if err != nil || !changed {
+		t.Fatalf("Reseal of an old value = changed %v, %v", changed, err)
+	}
+	if got, err := newSealer.Open("a", moved); err != nil || got != "value" {
+		t.Fatalf("moved value under the new key alone = %q, %v", got, err)
+	}
+	for _, same := range []string{moved, "", "never-encrypted"} {
+		if out, changed, err := both.Reseal("a", same); err != nil || changed || out != same {
+			t.Fatalf("Reseal(%q) = %q, %v, %v; want it unchanged", same, out, changed, err)
+		}
+	}
+	if _, changed, err := newSealer.Reseal("a", stored); !errors.Is(err, ErrSealedValue) || changed {
+		t.Fatalf("a value no key opens: changed %v, %v", changed, err)
+	}
+}

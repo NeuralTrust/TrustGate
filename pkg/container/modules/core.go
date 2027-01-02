@@ -148,7 +148,10 @@ func provideRuntimeBase(c *container.Container) error {
 // provideStoredSecretsCipher registers the cipher for vault credentials and
 // registry provider credentials, with the same keys as the field sealer.
 func provideStoredSecretsCipher(c *container.Container) error {
-	return c.Provide(func(cfg *config.Config, cc cache.Client, logger *slog.Logger) (vaultdomain.Encrypter, error) {
+	if err := c.Provide(func(cipher *crypto.Cipher) vaultdomain.Encrypter { return cipher }); err != nil {
+		return err
+	}
+	return c.Provide(func(cfg *config.Config, cc cache.Client, logger *slog.Logger) (*crypto.Cipher, error) {
 		if _, err := resolveServerSecret(cfg, cc, logger); err != nil {
 			return nil, err
 		}

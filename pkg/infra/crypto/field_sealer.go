@@ -147,3 +147,21 @@ func (s *FieldSealer) CanOpen(aad, stored string) bool {
 	_, err := s.OpenField(aad, stored)
 	return err == nil
 }
+
+// Reseal returns stored under the writing key, and whether that changed it. A
+// value already under that key, or not sealed at all, is returned as it is;
+// one no key opens is an error.
+func (s *FieldSealer) Reseal(aad, stored string) (string, bool, error) {
+	if !IsSealed(stored) || SealedKeyID(stored) == s.KeyID() {
+		return stored, false, nil
+	}
+	plain, err := s.Open(aad, stored)
+	if err != nil {
+		return "", false, err
+	}
+	moved, err := s.Seal(aad, plain)
+	if err != nil {
+		return "", false, err
+	}
+	return moved, true, nil
+}

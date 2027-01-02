@@ -19,3 +19,9 @@ type Encrypter interface {
 	Encrypt(plaintext string) (string, error)
 	Decrypt(ciphertext string) (string, error)
 }
+
+// Reencrypter moves a stored value onto the key new values are encrypted with.
+// It reports false for a value that is already under it.
+type Reencrypter interface {
+	Reencrypt(ciphertext string) (moved string, changed bool, err error)
+}

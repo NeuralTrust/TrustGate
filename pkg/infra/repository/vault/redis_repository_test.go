@@ -476,3 +476,65 @@ func TestRedisRepository_RequireReconnect(t *testing.T) {
 		}
 	})
 }
+
+func TestRedisRepository_ReencryptCredentials(t *testing.T) {
+	const oldSecret, newSecret = "old-secret-key-that-is-long-enough-123456", "new-secret-key-that-is-long-enough-123456"
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	newCipher := func(secret string, read ...string) *crypto.Cipher {
+		c, err := crypto.NewCipher(secret, read...)
+		if err != nil {
+			t.Fatalf("new cipher: %v", err)
+		}
+		return c
+	}
+	ctx := context.Background()
+	gw := ids.New[ids.GatewayKind]()
+
+	before := vaultrepo.NewRedisRepository(rdb, newCipher(oldSecret))
+	linked := newTestCredential(t, gw, "user-1", "github", "access-1", "refresh-1")
+	linked.OAuthClientID = "client-issued"
+	for _, cred := range []*vaultdomain.Credential{linked, newTestCredential(t, gw, "user-2", "slack", "access-2", "")} {
+		if err := before.Upsert(ctx, cred); err != nil {
+			t.Fatalf("upsert: %v", err)
+		}
+	}
+	read, err := before.Find(ctx, gw, "user-1", "github")
+	if err != nil {
+		t.Fatalf("find: %v", err)
+	}
+	foreign := vaultrepo.NewRedisRepository(rdb, newCipher("foreign-secret-key-that-is-long-enough-12"))
+	if err := foreign.Upsert(ctx, newTestCredential(t, gw, "user-3", "linear", "access-3", "refresh-3")); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if err := mr.Set("vault:broken", "not json"); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	foreignRaw, _ := mr.Get("vault:" + gw.String() + ":user-3:linear")
+
+	both := newCipher(newSecret, oldSecret)
+	repo := vaultrepo.NewRedisRepository(rdb, both)
+	moved, failed, err := repo.ReencryptCredentials(ctx, both)
+	if err != nil || moved != 2 || failed != 2 {
+		t.Fatalf("ReencryptCredentials = %d moved, %d failed, %v; want 2, 2", moved, failed, err)
+	}
+
+	after := vaultrepo.NewRedisRepository(rdb, newCipher(newSecret))
+	got, err := after.Find(ctx, gw, "user-1", "github")
+	if err != nil {
+		t.Fatalf("the new key alone must read a moved credential: %v", err)
+	}
+	if got.AccessToken != "access-1" || got.RefreshToken != "refresh-1" || got.OAuthClientID != "client-issued" {
+		t.Fatalf("moved credential = %+v", got)
+	}
+	if !got.UpdatedAt.Equal(read.UpdatedAt) {
+		t.Fatal("moving a credential must not count as an update of it")
+	}
+	if raw, _ := mr.Get("vault:" + gw.String() + ":user-3:linear"); raw != foreignRaw {
+		t.Fatal("a credential no key opens must stay as stored")
+	}
+	if moved, failed, err = repo.ReencryptCredentials(ctx, both); err != nil || moved != 0 || failed != 2 {
+		t.Fatalf("second pass = %d moved, %d failed, %v; want 0, 2", moved, failed, err)
+	}
+}
