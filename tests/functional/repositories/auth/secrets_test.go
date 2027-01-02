@@ -249,3 +249,36 @@ func TestRepository_StaleUnreadableReadDoesNotBlankAReEnteredSecret(t *testing.T
 	require.Equal(t, "re-entered-login", got.Config.OAuth2.ClientSecret)
 	require.Equal(t, "re-entered-exchange", got.Config.OAuth2.ExchangeClientSecret)
 }
+
+func TestRepository_ReencryptCredentials(t *testing.T) {
+	before, gw, conn := setupRepoConn(t)
+	ctx := context.Background()
+	gwID := seedGateway(t, gw, "reencrypt")
+	const newKey = "new-functional-secret-0123456789abcdef"
+
+	moving := oauth2AuthWithSecrets(t, gwID, "moving")
+	require.NoError(t, before.Save(ctx, moving))
+	foreign := oauth2AuthWithSecrets(t, gwID, "foreign")
+	require.NoError(t, repoWithKey(t, conn, "another-functional-secret-0123456789", true).Save(ctx, foreign))
+	foreignRaw, _ := storedConfig(t, conn, foreign.ID)
+
+	sealer, err := crypto.NewFieldSealer(newKey, crypto.RegistrySecretsPurpose, testSecretKey)
+	require.NoError(t, err)
+	both := repo.NewRepository(conn, outboxrepo.NewRepository(conn), repo.WithFieldSealer(sealer, true))
+	moved, failed, err := both.ReencryptCredentials(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, moved)
+	require.Equal(t, 1, failed)
+
+	got, err := repoWithKey(t, conn, newKey, true).FindByID(ctx, moving.ID)
+	require.NoError(t, err)
+	require.Equal(t, "login-secret-value", got.Config.OAuth2.ClientSecret)
+	require.Equal(t, "exchange-secret-value", got.Config.OAuth2.ExchangeClientSecret)
+	raw, _ := storedConfig(t, conn, foreign.ID)
+	require.Equal(t, foreignRaw, raw, "a secret no key opens stays as stored")
+
+	moved, failed, err = both.ReencryptCredentials(ctx)
+	require.NoError(t, err)
+	require.Zero(t, moved)
+	require.Equal(t, 1, failed)
+}

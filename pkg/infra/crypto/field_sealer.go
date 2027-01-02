@@ -49,16 +49,27 @@ func FieldAAD(field, rowID string) string { return field + "|" + rowID }
 // stored in place. The caller's additional authenticated data names where the
 // value lives (field and row), so a value copied anywhere else fails to open.
 type FieldSealer struct {
-	aead *PurposeAEAD
+	aead    *PurposeAEAD
+	byKeyID map[string]*PurposeAEAD
 }
 
-// NewFieldSealer derives the sealer's key from secret under purpose.
-func NewFieldSealer(secret, purpose string) (*FieldSealer, error) {
+// NewFieldSealer derives the sealer's writing key from secret under purpose.
+// Values sealed under any of readSecrets still open, so a secret can be
+// replaced without losing them.
+func NewFieldSealer(secret, purpose string, readSecrets ...string) (*FieldSealer, error) {
 	aead, err := NewPurposeAEAD(secret, purpose)
 	if err != nil {
 		return nil, err
 	}
-	return &FieldSealer{aead: aead}, nil
+	byKeyID := map[string]*PurposeAEAD{aead.KeyID(): aead}
+	for _, s := range readSecrets {
+		read, err := NewPurposeAEAD(s, purpose)
+		if err != nil {
+			return nil, err
+		}
+		byKeyID[read.KeyID()] = read
+	}
+	return &FieldSealer{aead: aead, byKeyID: byKeyID}, nil
 }
 
 // KeyID identifies the key the sealer writes with.
@@ -101,14 +112,15 @@ func (s *FieldSealer) Open(aad, stored string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%w: malformed", ErrSealedValue)
 	}
-	if kid != s.aead.KeyID() {
+	aead, ok := s.byKeyID[kid]
+	if !ok {
 		return "", fmt.Errorf("%w: sealed under key %q, current key is %q", ErrSealedValue, kid, s.aead.KeyID())
 	}
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return "", fmt.Errorf("%w: decode: %w", ErrSealedValue, err)
 	}
-	plain, err := s.aead.Open(raw, []byte(aad))
+	plain, err := aead.Open(raw, []byte(aad))
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrSealedValue, err)
 	}
@@ -129,9 +141,27 @@ func (s *FieldSealer) OpenField(aad, stored string) (string, error) {
 }
 
 // CanOpen reports whether stored reads back for aad. A value without the
-// sealed prefix always does; a sealed one only under this sealer's key, for
-// this aad.
+// sealed prefix always does; a sealed one only under a key this sealer
+// holds, for this aad.
 func (s *FieldSealer) CanOpen(aad, stored string) bool {
 	_, err := s.OpenField(aad, stored)
 	return err == nil
+}
+
+// Reseal returns stored under the writing key, and whether that changed it. A
+// value already under that key, or not sealed at all, is returned as it is;
+// one no key opens is an error.
+func (s *FieldSealer) Reseal(aad, stored string) (string, bool, error) {
+	if !IsSealed(stored) || SealedKeyID(stored) == s.KeyID() {
+		return stored, false, nil
+	}
+	plain, err := s.Open(aad, stored)
+	if err != nil {
+		return "", false, err
+	}
+	moved, err := s.Seal(aad, plain)
+	if err != nil {
+		return "", false, err
+	}
+	return moved, true, nil
 }

@@ -288,12 +288,18 @@ type allParam struct {
 	SecretEntities modules.SecretEntityListers
 }
 
-// startSecretsBackfill starts the stored-secrets backfill and returns the
-// function that stops it.
+// startSecretsBackfill starts the stored-secrets backfill and re-encryption and
+// returns the function that stops both.
 func startSecretsBackfill(c *container.Container) (func(), error) {
-	var stop func()
-	err := c.Invoke(func(p modules.SecretsBackfillParams) { stop = modules.StartSecretsBackfill(p) })
-	return stop, err
+	var stopBackfill, stopReencryption func()
+	err := c.Invoke(func(backfill modules.SecretsBackfillParams, reencryption modules.SecretsReencryptionParams) {
+		stopBackfill = modules.StartSecretsBackfill(backfill)
+		stopReencryption = modules.StartSecretsReencryption(reencryption)
+	})
+	return func() {
+		stopReencryption()
+		stopBackfill()
+	}, err
 }
 
 func runAdmin(p adminParam, logger *slog.Logger, stopBackfill func()) {
