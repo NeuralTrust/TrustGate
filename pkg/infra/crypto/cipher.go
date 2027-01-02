@@ -24,13 +24,29 @@ import (
 	"fmt"
 )
 
+// Cipher encrypts vault and registry credentials with AES-256-GCM. It writes
+// under one key and reads under every key it was built with.
 type Cipher struct {
-	aead cipher.AEAD
+	aeads []cipher.AEAD
 }
 
 const minSecretLen = 32
 
-func NewCipher(secret string) (*Cipher, error) {
+// NewCipher derives the writing key from secret. Values encrypted under any of
+// readSecrets still decrypt, so a secret can be replaced without losing them.
+func NewCipher(secret string, readSecrets ...string) (*Cipher, error) {
+	c := &Cipher{}
+	for _, s := range append([]string{secret}, readSecrets...) {
+		aead, err := newCipherAEAD(s)
+		if err != nil {
+			return nil, err
+		}
+		c.aeads = append(c.aeads, aead)
+	}
+	return c, nil
+}
+
+func newCipherAEAD(secret string) (cipher.AEAD, error) {
 	if secret == "" {
 		return nil, errors.New("crypto: encryption secret is required (set SERVER_SECRET_KEY)")
 	}
@@ -46,18 +62,19 @@ func NewCipher(secret string) (*Cipher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("crypto: %w", err)
 	}
-	return &Cipher{aead: aead}, nil
+	return aead, nil
 }
 
 func (c *Cipher) Encrypt(plaintext string) (string, error) {
 	if plaintext == "" {
 		return "", nil
 	}
-	nonce := make([]byte, c.aead.NonceSize())
+	aead := c.aeads[0]
+	nonce := make([]byte, aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return "", fmt.Errorf("crypto: nonce: %w", err)
 	}
-	sealed := c.aead.Seal(nonce, nonce, []byte(plaintext), nil)
+	sealed := aead.Seal(nonce, nonce, []byte(plaintext), nil)
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
@@ -69,13 +86,17 @@ func (c *Cipher) Decrypt(encoded string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("crypto: decode: %w", err)
 	}
-	ns := c.aead.NonceSize()
+	ns := c.aeads[0].NonceSize()
 	if len(raw) < ns {
 		return "", errors.New("crypto: ciphertext too short")
 	}
-	plain, err := c.aead.Open(nil, raw[:ns], raw[ns:], nil)
-	if err != nil {
-		return "", fmt.Errorf("crypto: open: %w", err)
+	var openErr error
+	for _, aead := range c.aeads {
+		plain, err := aead.Open(nil, raw[:ns], raw[ns:], nil)
+		if err == nil {
+			return string(plain), nil
+		}
+		openErr = err
 	}
-	return string(plain), nil
+	return "", fmt.Errorf("crypto: open: %w", openErr)
 }

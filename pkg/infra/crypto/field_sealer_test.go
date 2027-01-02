@@ -121,3 +121,45 @@ func TestFieldSealer_OpenFieldAndCanOpen(t *testing.T) {
 		t.Fatal("nil sealer: only unsealed values open")
 	}
 }
+
+func TestFieldSealer_ReadsUnderEveryKeyAndWritesUnderTheFirst(t *testing.T) {
+	t.Parallel()
+	newSecret, oldSecret := randomSecret(t), randomSecret(t)
+	oldSealer, _ := NewFieldSealer(oldSecret, RegistrySecretsPurpose)
+	newSealer, _ := NewFieldSealer(newSecret, RegistrySecretsPurpose)
+	both, err := NewFieldSealer(newSecret, RegistrySecretsPurpose, oldSecret)
+	if err != nil {
+		t.Fatalf("NewFieldSealer: %v", err)
+	}
+
+	stored, _ := oldSealer.Seal("a", "before")
+	if got, err := both.Open("a", stored); err != nil || got != "before" {
+		t.Fatalf("Open of a value under the old key = %q, %v", got, err)
+	}
+	if !both.CanOpen("a", stored) {
+		t.Fatal("CanOpen must accept a value under the old key")
+	}
+	if _, err := both.Open("b", stored); !errors.Is(err, ErrSealedValue) {
+		t.Fatalf("the old key must still bind the field: err = %v", err)
+	}
+	written, _ := both.Seal("a", "after")
+	if both.KeyID() != newSealer.KeyID() || SealedKeyID(written) != newSealer.KeyID() {
+		t.Fatalf("new values carry key %q, want the new key %q", SealedKeyID(written), newSealer.KeyID())
+	}
+	if got, err := newSealer.Open("a", written); err != nil || got != "after" {
+		t.Fatalf("a new value must open under the new key alone: %q, %v", got, err)
+	}
+
+	unknown, _ := NewFieldSealer(randomSecret(t), RegistrySecretsPurpose)
+	foreign, _ := unknown.Seal("a", "x")
+	if _, err := both.Open("a", foreign); !errors.Is(err, ErrSealedValue) {
+		t.Fatalf("a key that is not listed: err = %v", err)
+	}
+}
+
+func TestNewFieldSealer_RefusesAShortReadKey(t *testing.T) {
+	t.Parallel()
+	if _, err := NewFieldSealer(randomSecret(t), RegistrySecretsPurpose, "short"); err == nil {
+		t.Fatal("NewFieldSealer with a short read key = nil error, want failure")
+	}
+}

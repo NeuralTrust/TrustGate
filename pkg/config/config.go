@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -619,6 +620,14 @@ type ServerConfig struct {
 	// in one deploy and do not roll back past it.
 	// STORED_SECRETS_ENCRYPTION_ENABLED, default true.
 	StoredSecretsEncryptionEnabled bool
+	// StoredSecretsKey encrypts stored credentials in place of SecretKey, so the
+	// key that signs tokens can be replaced without losing them
+	// (STORED_SECRETS_KEY, at least 32 bytes). Empty uses SecretKey.
+	StoredSecretsKey string // #nosec G117 -- config struct field, not a hardcoded credential
+	// StoredSecretsReadKeys only decrypt: a new key every replica must read
+	// before any writes with it, or a replaced one that stored values may still
+	// be under (STORED_SECRETS_READ_KEYS, comma-separated, no spaces).
+	StoredSecretsReadKeys []string
 	// ConsoleEventsURL is where the control plane tells the console about a
 	// personal key the MCP Store's page created, rotated or revoked, so the
 	// console audits it and links the key to its models as it does for the
@@ -1083,6 +1092,8 @@ func getServerConfig() ServerConfig {
 		AdminTokenMaxTTL:               min(getEnvDuration("ADMIN_TOKEN_MAX_TTL", DefaultAdminTokenMaxTTL), maxAdminTokenMaxTTL),
 		OAuthInsecureCookies:           getEnvBool("MCP_OAUTH_INSECURE_COOKIES", false),
 		StoredSecretsEncryptionEnabled: getEnvBool("STORED_SECRETS_ENCRYPTION_ENABLED", defaultStoredSecretsEncryptionEnabled),
+		StoredSecretsKey:               getEnv("STORED_SECRETS_KEY", ""),
+		StoredSecretsReadKeys:          splitKeys(getEnv("STORED_SECRETS_READ_KEYS", "")),
 		ConsoleEventsURL:               strings.TrimSpace(getEnv("CONSOLE_EVENTS_URL", "")),
 		ConsoleModelRequestsURL:        strings.TrimSpace(getEnv("CONSOLE_MODEL_REQUESTS_URL", "")),
 		MCPDefaultIdP: MCPDefaultIdPConfig{
@@ -1823,6 +1834,9 @@ func (c *Config) Validate() error {
 	if err := c.validateServerSecretKey(); err != nil {
 		return err
 	}
+	if err := c.validateStoredSecretsKeys(); err != nil {
+		return err
+	}
 	if !c.ConfigSync.DataPlaneEnabled {
 		if c.Database.Host == "" {
 			return fmt.Errorf("%w: DB_HOST is required", errors.ErrInvalidConfig)
@@ -2130,6 +2144,52 @@ func (c *Config) validateRedis() error {
 		if c.SemanticCache.VectorStore == defaultSemanticCacheVectorStore {
 			return fmt.Errorf("%w: SEMANTIC_CACHE_VECTOR_STORE=%q is not supported when REDIS_CLUSTER=true (a Redis cluster cannot be relied on to serve RediSearch); use %q or %q",
 				errors.ErrInvalidConfig, defaultSemanticCacheVectorStore, "pgvector", defaultClusterSemanticCacheVectorStore)
+		}
+	}
+	return nil
+}
+
+// StoredSecretsKeys returns the key stored credentials are encrypted with and
+// the other keys they may still be read under. SecretKey is always one of them:
+// it encrypted every value written before StoredSecretsKey was set. Call it
+// once SecretKey is resolved, since prod may provision that one at boot.
+func (s ServerConfig) StoredSecretsKeys() (write string, read []string) {
+	write = s.StoredSecretsKey
+	if write == "" {
+		write = s.SecretKey
+	}
+	candidates := slices.Clone(s.StoredSecretsReadKeys)
+	if len(s.SecretKey) >= serverSecretKeyMinLen {
+		candidates = append(candidates, s.SecretKey)
+	}
+	for _, key := range candidates {
+		if key != write && !slices.Contains(read, key) {
+			read = append(read, key)
+		}
+	}
+	return write, read
+}
+
+// splitKeys does not trim the keys: one that came with a trailing newline
+// encrypted values under that exact text and must be read back the same.
+func splitKeys(raw string) []string {
+	var keys []string
+	for key := range strings.SplitSeq(raw, ",") {
+		if strings.TrimSpace(key) != "" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+func (c *Config) validateStoredSecretsKeys() error {
+	const hint = "must be at least %d bytes of random data; generate one with: openssl rand -base64 32"
+	if key := c.Server.StoredSecretsKey; key != "" && len(strings.TrimSpace(key)) < serverSecretKeyMinLen {
+		return fmt.Errorf("%w: STORED_SECRETS_KEY "+hint, errors.ErrInvalidConfig, serverSecretKeyMinLen)
+	}
+	for _, key := range c.Server.StoredSecretsReadKeys {
+		if len(strings.TrimSpace(key)) < serverSecretKeyMinLen {
+			return fmt.Errorf("%w: every key in STORED_SECRETS_READ_KEYS "+hint, errors.ErrInvalidConfig, serverSecretKeyMinLen)
 		}
 	}
 	return nil

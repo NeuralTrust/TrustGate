@@ -20,6 +20,7 @@ import (
 	stderrors "errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1182,6 +1183,87 @@ func TestValidate_ServerSecretKey(t *testing.T) {
 				t.Fatalf("unexpected validation error: %v", err)
 			}
 		})
+	}
+}
+
+func TestStoredSecretsKeys(t *testing.T) {
+	signing, encryption, other := strings.Repeat("s", 32), strings.Repeat("e", 32), strings.Repeat("o", 32)
+	tests := []struct {
+		name      string
+		server    ServerConfig
+		wantWrite string
+		wantRead  []string
+	}{
+		{name: "only the server secret", server: ServerConfig{SecretKey: signing}, wantWrite: signing},
+		{name: "a key of its own still reads what the server secret encrypted",
+			server:    ServerConfig{SecretKey: signing, StoredSecretsKey: encryption},
+			wantWrite: encryption, wantRead: []string{signing}},
+		{name: "a new key can be read before it is written with",
+			server:    ServerConfig{SecretKey: signing, StoredSecretsReadKeys: []string{encryption}},
+			wantWrite: signing, wantRead: []string{encryption}},
+		{name: "extra read keys come before the server secret",
+			server:    ServerConfig{SecretKey: signing, StoredSecretsKey: encryption, StoredSecretsReadKeys: []string{other}},
+			wantWrite: encryption, wantRead: []string{other, signing}},
+		{name: "a server secret too short to have encrypted anything is not a read key",
+			server:    ServerConfig{SecretKey: "short", StoredSecretsKey: encryption},
+			wantWrite: encryption},
+		{name: "the same key twice is read once",
+			server:    ServerConfig{SecretKey: signing, StoredSecretsKey: encryption, StoredSecretsReadKeys: []string{encryption, signing}},
+			wantWrite: encryption, wantRead: []string{signing}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			write, read := tc.server.StoredSecretsKeys()
+			if write != tc.wantWrite || !slices.Equal(read, tc.wantRead) {
+				t.Fatalf("StoredSecretsKeys() = %q, %q; want %q, %q", write, read, tc.wantWrite, tc.wantRead)
+			}
+		})
+	}
+}
+
+func TestLoadConfig_StoredSecretsKeys(t *testing.T) {
+	minimumEnv(t)
+	t.Setenv("SERVER_SECRET_KEY", testSecretKey())
+	t.Setenv("STORED_SECRETS_KEY", strings.Repeat("e", 32)+"\n")
+	t.Setenv("STORED_SECRETS_READ_KEYS", strings.Repeat("a", 32)+","+strings.Repeat("b", 32)+"\n,")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Server.StoredSecretsKey != strings.Repeat("e", 32)+"\n" {
+		t.Errorf("StoredSecretsKey must be read byte for byte, as SERVER_SECRET_KEY is: %q", cfg.Server.StoredSecretsKey)
+	}
+	if want := []string{strings.Repeat("a", 32), strings.Repeat("b", 32) + "\n"}; !slices.Equal(cfg.Server.StoredSecretsReadKeys, want) {
+		t.Errorf("StoredSecretsReadKeys = %q, want %q", cfg.Server.StoredSecretsReadKeys, want)
+	}
+}
+
+func TestValidate_StoredSecretsKeys(t *testing.T) {
+	short, long := strings.Repeat("s", serverSecretKeyMinLen-1), strings.Repeat("s", serverSecretKeyMinLen)
+	for _, env := range []string{"dev", "prod"} {
+		for name, tc := range map[string]struct {
+			key     string
+			read    []string
+			wantErr bool
+		}{
+			"unset":          {},
+			"long enough":    {key: long, read: []string{long}},
+			"short key":      {key: short, wantErr: true},
+			"short read key": {read: []string{long, short}, wantErr: true},
+		} {
+			t.Run(env+"/"+name, func(t *testing.T) {
+				cfg := postgresValid()
+				cfg.AppEnv = env
+				cfg.Server.StoredSecretsKey, cfg.Server.StoredSecretsReadKeys = tc.key, tc.read
+				err := cfg.Validate()
+				if stderrors.Is(err, errors.ErrInvalidConfig) != tc.wantErr {
+					t.Fatalf("Validate() = %v, want error %v", err, tc.wantErr)
+				}
+				if err != nil && strings.Contains(err.Error(), short) {
+					t.Fatal("the error must not print the key")
+				}
+			})
+		}
 	}
 }
 
